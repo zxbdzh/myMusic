@@ -27,7 +27,6 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.mytv.mymusic.data.ai.AiSettings
 import com.mytv.mymusic.aggregate.AggregationSettings
-import com.mytv.mymusic.aggregate.PlatformPlaybackPreference
 import com.mytv.mymusic.data.local.LocalMusicSettings
 import com.mytv.mymusic.data.local.LocalTrackDao
 import com.mytv.mymusic.data.local.LocalRefDao
@@ -1073,14 +1072,6 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
 
     suspend fun saveAggregation(value: AggregationSettings) = context.dataStore.edit {
         it[aggregationKey] = json.encodeToString(value)
-    }
-
-    suspend fun setPlatformPlayback(providerId: String, value: PlatformPlaybackPreference) = context.dataStore.edit {
-        val current = runCatching { json.decodeFromString<AggregationSettings>(it[aggregationKey].orEmpty()) }
-            .getOrDefault(AggregationSettings()).withCatalogProviders()
-        it[aggregationKey] = json.encodeToString(
-            current.copy(platformPlayback = current.platformPlayback + (providerId to value)),
-        )
     }
 
     /** 设置 › 本地音乐：在 edit 里读旧值再改，扫描写“上次扫描时间”和用户改开关同时发生也不会互相覆盖。 */

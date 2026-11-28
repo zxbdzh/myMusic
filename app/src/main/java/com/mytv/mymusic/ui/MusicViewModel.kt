@@ -31,7 +31,6 @@ import com.mytv.mymusic.aggregate.CanonicalTrack
 import com.mytv.mymusic.aggregate.CollectionMatcher
 import com.mytv.mymusic.aggregate.MatchJob
 import com.mytv.mymusic.aggregate.MatchStrictness
-import com.mytv.mymusic.aggregate.PlatformPlaybackPreference
 import com.mytv.mymusic.aggregate.PlaybackMethod
 import com.mytv.mymusic.aggregate.PlaybackMode
 import com.mytv.mymusic.aggregate.ProviderSearchState
@@ -45,8 +44,8 @@ import com.mytv.mymusic.aggregate.SourceResolver
 import com.mytv.mymusic.aggregate.TrackMatcher
 import com.mytv.mymusic.aggregate.TrackSource
 import com.mytv.mymusic.aggregate.availabilityOf
-import com.mytv.mymusic.aggregate.playbackMethodsFor
 import com.mytv.mymusic.data.APPLE_CARD_KEY
+import com.mytv.mymusic.data.APPLE_PROVIDER
 import com.mytv.mymusic.data.catalogProviderId
 import com.mytv.mymusic.data.AppSettings
 import com.mytv.mymusic.data.CachedAccountProfile
@@ -5362,8 +5361,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         //    只有 playableStream 才拿得到。不清掉的话 onMediaItemTransition 看到 url 非空
         //    就直接放片段，永远不会解析，DRM 三件套也就挂不上 MediaItem。
         return if (song.source in NEEDS_RESOLVE_ON_SWITCH ||
-            (policy.mode == PlaybackMode.Auto && candidates.size > 1) ||
-            policy.platformPlayback.keys.any { providerId -> track.sources.any { it.providerId == providerId } }
+            (policy.mode == PlaybackMode.Auto && candidates.size > 1)
         ) song.copy(url = "") else song
     }
 
@@ -5427,14 +5425,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private fun playbackNotice(result: AutoResolution, ready: Resolution.Ready): String {
-        val preferredFailure = ready.attempts.firstOrNull { attempt ->
-            settingsState.value.aggregation.platformPlayback[attempt.source.providerId]?.let {
-                it.mode == PlaybackMode.Priority && it.method == attempt.source.playbackMethod
-            } == true && attempt.source.playbackKey != ready.source.playbackKey
-        }
-        val fallback = preferredFailure?.let {
-            "${it.source.actualProviderName}（${it.reason}），已改用${ready.source.actualProviderName}"
-        } ?: result.notice.ifBlank {
+        val fallback = result.notice.ifBlank {
             if (result.autoMatched) "原音源不可用，已自动匹配到${ready.source.actualProviderName}" else ""
         }
         return listOfNotNull(fallback.takeIf { it.isNotBlank() }, "当前为试听片段".takeIf { ready.isPreview })
@@ -5500,7 +5491,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         forDownload: Boolean = false,
         excludeMethods: Set<String> = emptySet(),
         manualMethod: PlaybackMethod? = null,
-        retryPlatform: String? = null,
     ): AutoResolution {
         if (pinnedProvider != null && manualMethod != null) {
             val effective = if (pinnedProvider == LxPlatform.PROVIDER_ID) expandTrackForLx(track) else track
@@ -5525,24 +5515,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             .takeIf { it.playbackMode == PlaybackMode.Pinned }?.pinnedProvider
         val lxPinned = pinnedProvider == LxPlatform.PROVIDER_ID ||
             (pinnedProvider == null && settingsPinned == LxPlatform.PROVIDER_ID)
-        fun buildPolicy(item: CanonicalTrack): SourcePolicy {
-            val policy = resolver.buildPolicy(item, pinnedProvider, usePlatformPlayback = !forDownload)
-            val selected = retryPlatform?.takeIf { it in policy.platformPlayback } ?: return policy
-            // 按音质选中的平台起播失败时，先处理该平台的回退或固定规则，再考虑换平台。
-            return policy.copy(preferredPlatform = selected, allowedProviders = policy.allowedProviders?.plus(selected))
-        }
-        val effective = if (lxPinned && buildPolicy(track).preferredPlatform == null) {
-            expandTrackForLx(track)
-        } else track
+        fun buildPolicy(item: CanonicalTrack): SourcePolicy =
+            // 下载只接受能落盘的音频文件，不走聆澜卡密的加密流
+            resolver.buildPolicy(item, pinnedProvider, useAppleCard = !forDownload)
+        val effective = if (lxPinned) expandTrackForLx(track) else track
         val basePolicy = buildPolicy(effective)
-        val deferPreview = pinnedProvider == null && basePolicy.allowPreview && basePolicy.platformPlayback.isNotEmpty()
         // 下载只要整曲：试听片段和无损档位一样会被平台降级，回退时也优先能下整曲的源
-        fun policyFor(item: CanonicalTrack, fullOnly: Boolean = deferPreview) = buildPolicy(item).let {
-            when {
-                forDownload -> it.copy(allowPreview = false, pinnedProvider = null)
-                fullOnly -> it.copy(allowPreview = false)
-                else -> it
-            }
+        fun policyFor(item: CanonicalTrack) = buildPolicy(item).let {
+            if (forDownload) it.copy(allowPreview = false, pinnedProvider = null) else it
         }
         val initial = resolver.resolve(
             effective,
@@ -5619,10 +5599,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             if ((resolution as? Resolution.None)?.fixedSource != null) return AutoResolution(current, resolution, autoMatched = false)
             last = resolution
-        }
-        if (deferPreview && !forDownload) {
-            val preview = resolver.resolve(current, pinnedProvider, excludeProviders, policyFor(current, false), excludeMethods)
-            if (preview is Resolution.Ready) return AutoResolution(current, preview, autoMatched = false)
         }
         return AutoResolution(current, last, autoMatched = false)
     }
@@ -6189,7 +6165,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         track,
                         excludeProviders = excludedProviders,
                         excludeMethods = excluded,
-                        retryPlatform = failedSource?.providerId,
                     )
                 }
                 val at = queueIndexOf(track, index)
@@ -6373,7 +6348,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         prefetchKey = track.id
         prefetchAt = now
         val queueId = base.value.queueId
-        val playbackPreferences = settingsState.value.aggregation.platformPlayback
         AppLog.i("Crossfade", "提前解析下一首 index=$nextIndex ${track.title}")
         viewModelScope.launch {
             val local = localFileFor(track)
@@ -6394,7 +6368,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             val playerNow = controller ?: return@launch
             // 解析期间队列变了或已经切走：别把别的歌覆盖掉
-            if (base.value.queueId != queueId || settingsState.value.aggregation.platformPlayback != playbackPreferences) return@launch
+            if (base.value.queueId != queueId) return@launch
             if (playerNow.nextMediaItemIndex != nextIndex) return@launch
             if (base.value.queue.getOrNull(nextIndex)?.key != song.key) return@launch
             resolvedSources[track.id] = source
@@ -7519,13 +7493,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         app.settings.saveAggregation(settingsState.value.aggregation.copy(allowPreview = value))
     }
 
-    fun setPlatformPlayback(providerId: String, preference: PlatformPlaybackPreference) = viewModelScope.launch {
-        if (preference.method !in playbackMethodsFor(providerId)) return@launch
-        app.settings.setPlatformPlayback(providerId, preference)
-        val player = controller ?: return@launch
+    fun saveAppleCard(card: String) = viewModelScope.launch {
+        app.settings.cookie(APPLE_CARD_KEY, card)
+        resolver.clearCache()
+        // 换卡密就是换了 Apple 曲目的取流方式：别的曲目已经提前解析好的卡密地址作废，切歌时按新卡密重取
+        dropResolvedFor(APPLE_PROVIDER)
+        message(if (card.isBlank()) "已移除聆澜卡密" else "已保存聆澜卡密")
+    }
+
+    /** 丢掉非当前曲目里某个平台提前解析好的地址（本机下载保留），让切歌时按新设置重取。 */
+    private fun dropResolvedFor(providerId: String) {
+        val player = controller ?: return
         val state = base.value
-        if (player.mediaItemCount != state.queue.size) return@launch
-        // 非当前曲目可能已被提前解析。保留本机下载，其他地址在切歌时按新规则重取。
+        if (player.mediaItemCount != state.queue.size) return
         val queue = state.queue.mapIndexed { index, song ->
             val track = state.canonicalQueue.getOrNull(index)
             if (index != player.currentMediaItemIndex && song.url.isNotBlank() &&
@@ -7540,12 +7520,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         queue.forEachIndexed { index, song ->
             if (song !== state.queue[index]) player.replaceMediaItem(index, mediaItem(song))
         }
-    }
-
-    fun saveAppleCard(card: String) = viewModelScope.launch {
-        app.settings.cookie(APPLE_CARD_KEY, card)
-        resolver.clearCache()
-        message(if (card.isBlank()) "已移除聆澜卡密" else "已保存聆澜卡密")
     }
 
     fun setMatchStrictness(value: MatchStrictness) = viewModelScope.launch {

@@ -1,6 +1,7 @@
 package com.mytv.mymusic.aggregate
 
 import com.mytv.mymusic.data.APPLE_CARD_KEY
+import com.mytv.mymusic.data.APPLE_PROVIDER
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.catalogProviderId
 import com.mytv.mymusic.data.local.LOCAL_SOURCE
@@ -27,18 +28,13 @@ enum class PlaybackMethod(val label: String) {
     AppleCard("聆澜卡密"),
 }
 
+/** 一个平台能用哪些播放方式：换源面板的「仅本次换源」按它列出手动选项。 */
 fun playbackMethodsFor(providerId: String): List<PlaybackMethod> = when {
-    providerId == "apple" -> listOf(PlaybackMethod.Direct, PlaybackMethod.AppleCard)
+    providerId == APPLE_PROVIDER -> listOf(PlaybackMethod.Direct, PlaybackMethod.AppleCard)
     providerId != LOCAL_SOURCE && LxPlatform.sourceKey(providerId) != null ->
         listOf(PlaybackMethod.Direct, PlaybackMethod.Lx)
     else -> listOf(PlaybackMethod.Direct)
 }
-
-@Serializable
-data class PlatformPlaybackPreference(
-    val mode: PlaybackMode = PlaybackMode.Auto,
-    val method: PlaybackMethod = PlaybackMethod.Direct,
-)
 
 @Serializable
 enum class MatchStrictness { Strict, Balanced }
@@ -115,9 +111,10 @@ data class SourcePolicy(
      * 回退到没有播放权限的平台往往只能播试听，播一秒又断，比直接报错更难理解。
      */
     val pinnedOnly: Boolean = false,
-    val platformPlayback: Map<String, PlatformPlaybackPreference> = emptyMap(),
-    val preferredPlatform: String? = null,
+    /** 用户在「仅本次换源」里手动指定的播放方式；null 表示按平台默认方式。 */
     val manualMethod: PlaybackMethod? = null,
+    /** 配了聆澜卡密的 Apple 曲目能否走卡密取流；下载只接受可落盘的音频文件，会关掉它。 */
+    val useAppleCard: Boolean = true,
 )
 
 data class Attempt(val source: TrackSource, val reason: String)
@@ -203,20 +200,19 @@ data class AggregationSettings(
      * 不能拿 [providerPriority] 里有没有 lx 判断：它是默认顺序表，老配置本来就带着 lx。
      */
     val lxDismissed: Boolean = false,
-    val platformPlayback: Map<String, PlatformPlaybackPreference> = emptyMap(),
 ) {
+    /**
+     * 旧设置里 "apple-card"（旧聆澜卡密音源）并回 "apple" 一个平台：卡密不再是独立音源，
+     * 配了卡密就由 SourceResolver 按卡密取流。没有这类旧值时原样返回，不做无谓的写入。
+     */
     fun withCatalogProviders(): AggregationSettings {
         if (APPLE_CARD_KEY !in enabledProviders && APPLE_CARD_KEY !in providerPriority &&
             pinnedProvider != APPLE_CARD_KEY
         ) return this
-        val useCard = APPLE_CARD_KEY in enabledProviders || pinnedProvider == APPLE_CARD_KEY
         return copy(
             enabledProviders = enabledProviders.map(String::catalogProviderId).distinct(),
             providerPriority = providerPriority.map(String::catalogProviderId).distinct(),
             pinnedProvider = pinnedProvider?.catalogProviderId(),
-            platformPlayback = if (useCard && "apple" !in platformPlayback) {
-                platformPlayback + ("apple" to PlatformPlaybackPreference(PlaybackMode.Priority, PlaybackMethod.AppleCard))
-            } else platformPlayback,
         )
     }
 

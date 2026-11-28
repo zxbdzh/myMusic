@@ -381,8 +381,6 @@ class MusicActions(private val model: MusicViewModel) {
     fun setPlaybackMode(mode: PlaybackMode) = model.setPlaybackMode(mode)
     fun setPinnedProvider(id: String?) = model.setPinnedProvider(id)
     fun setPinnedOnly(value: Boolean) = model.setPinnedOnly(value)
-    fun setPlatformPlayback(providerId: String, preference: com.mytv.mymusic.aggregate.PlatformPlaybackPreference) =
-        model.setPlatformPlayback(providerId, preference)
     fun saveAppleCard(card: String) = model.saveAppleCard(card)
     fun setAllowPreview(value: Boolean) = model.setAllowPreview(value)
     fun setStrictMatch(value: Boolean) = model.setMatchStrictness(

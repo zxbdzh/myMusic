@@ -58,7 +58,6 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -630,6 +629,7 @@ internal fun PlaybackSettingsScreen(
     val lxProvider = ProviderInfo(id = LxPlatform.PROVIDER_ID, name = LxPlatform.PROVIDER_NAME)
     val pinnable = searchable + listOfNotNull(lxProvider.takeIf { lxRecords.isNotEmpty() })
     val priority = aggregation.priorityFor(searchable.map { it.id } + LxPlatform.PROVIDER_ID)
+    var editingCard by rememberSaveable { mutableStateOf(false) }
     SettingsPage(SettingsSection.Playback, embedded, onBack) {
         item(key = "volumeHead", contentType = "sectionHeader") { SectionLabel("播放音量") }
         item(key = "volume", contentType = "slider") {
@@ -767,14 +767,19 @@ internal fun PlaybackSettingsScreen(
                 },
             )
         }
-        item(key = "platformPlayback", contentType = "settingRow") {
+        // 聆澜卡密不是独立音源，是 Apple 曲目的一种取流方式：入口留在这页，配了卡密就用它取流
+        item(key = "appleCard", contentType = "settingRow") {
             ListRow(
-                title = "各平台播放方式",
-                summary = "设置平台直连、洛雪或聆澜卡密的优先与固定方式",
+                title = "聆澜卡密",
+                summary = if (state.appleCardConfigured) {
+                    "已配置：Apple 曲目优先用聆澜卡密取流，取不到再走平台直连"
+                } else {
+                    "未配置：Apple 曲目只走平台直连"
+                },
                 index = 0,
                 count = 1,
-                onClick = { onOpen(SettingsSection.PlatformPlayback) },
-                icon = Icons.Filled.SwapHoriz,
+                onClick = { editingCard = true },
+                icon = Icons.Filled.Lock,
             )
         }
         if (aggregation.playbackMode == PlaybackMode.Pinned) {
@@ -857,6 +862,41 @@ internal fun PlaybackSettingsScreen(
                 },
             )
         }
+    }
+    if (editingCard) {
+        var card by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { editingCard = false },
+            title = { Text("聆澜卡密") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = card,
+                        onValueChange = { card = it },
+                        label = { Text(if (state.appleCardConfigured) "输入新卡密以替换" else "输入卡密") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                    )
+                    SettingsNote("卡密只保存在本机。配好后 Apple 曲目先用卡密取流，卡密失效再走平台直连。")
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = card.isNotBlank(), onClick = {
+                    actions.saveAppleCard(card.trim())
+                    editingCard = false
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                if (state.appleCardConfigured) {
+                    TextButton(onClick = {
+                        actions.saveAppleCard("")
+                        editingCard = false
+                    }) { Text("移除卡密") }
+                } else {
+                    TextButton(onClick = { editingCard = false }) { Text("取消") }
+                }
+            },
+        )
     }
 }
 

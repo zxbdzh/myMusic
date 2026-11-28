@@ -2,7 +2,6 @@ package com.mytv.mymusic
 
 import com.mytv.mymusic.aggregate.AggregationSettings
 import com.mytv.mymusic.aggregate.Availability
-import com.mytv.mymusic.aggregate.PlatformPlaybackPreference
 import com.mytv.mymusic.aggregate.PlaybackMethod
 import com.mytv.mymusic.aggregate.PlaybackMode
 import com.mytv.mymusic.aggregate.Resolution
@@ -201,7 +200,8 @@ class SourceResolverTest {
     }
 
     @Test
-    fun aggregateQualityComparesThePreferredMethodFromEachPlatform() = runBlocking {
+    fun aggregateQualityComparesTheCardStreamWithOtherPlatforms() = runBlocking {
+        // 配了卡密的 Apple 曲目按卡密取流（256k），和别的平台的直连码率一起比；这里{{PERSON}}的 320k 更优
         val requested = Collections.synchronizedList(mutableListOf<String>())
         val resolver = SourceResolver(
             repository = object : MusicRepository() {
@@ -221,12 +221,7 @@ class SourceResolverTest {
                 }
             },
             cookies = { emptyMap() },
-            settings = {
-                AggregationSettings(
-                    enabledProviders = listOf("apple", "netease"),
-                    platformPlayback = mapOf("apple" to PlatformPlaybackPreference(PlaybackMode.Priority, PlaybackMethod.AppleCard)),
-                )
-            },
+            settings = { AggregationSettings(enabledProviders = listOf("apple", "netease")) },
             workDir = { File(".") },
             appleCard = { "test-card" },
         )
@@ -352,10 +347,10 @@ class SourceResolverTest {
             ),
         )
         assertTrue("独占固定源失败后不应该改用{{PERSON}}播出来", resolution is Resolution.None)
-        assertTrue(
-            "被跳过的来源要留下原因，播放页才能说明为什么没换源",
-            (resolution as Resolution.None).attempts.any { it.reason.contains("固定音源独占") },
-        )
+        val failure = resolution as Resolution.None
+        // 停在这首固定源上：fixedSource 让播放页说明原因并提供「仅本次换源」，而不是悄悄换平台
+        assertEquals("kugou", failure.fixedSource?.providerId)
+        assertTrue("没固定源失败就不该再去试别的平台", failure.attempts.none { it.source.providerId == "netease" })
     }
 
     @Test
@@ -558,11 +553,7 @@ class SourceResolverTest {
             },
             cookies = { mapOf("apple" to "test-apple-account") },
             appleCard = { "test-card" },
-            settings = {
-                AggregationSettings(
-                    platformPlayback = mapOf("apple" to PlatformPlaybackPreference(PlaybackMode.Priority, PlaybackMethod.AppleCard)),
-                )
-            },
+            settings = { AggregationSettings(enabledProviders = listOf("apple")) },
             workDir = { File(".") },
         )
 
@@ -576,14 +567,15 @@ class SourceResolverTest {
     }
 
     @Test
-    fun oldAppleCardSongRejectsFixedPreviewButCanPlayManuallyOnce() = runBlocking {
+    fun oldAppleCardSongPlaysThroughTheConfiguredCard() = runBlocking {
+        // 旧「Apple Music（卡密）」曲目：卡密配着就直接用卡密取流，歌曲身份仍是 Apple 目录里的那首
         val oldSong = song("a1", APPLE_CARD_KEY)
         val target = TrackMatcher.withSource(TrackMatcher.singleSource(oldSong, "Apple Music"), neteaseSource())
         val resolver = SourceResolver(
             repository = object : MusicRepository() {
                 override suspend fun playableAppleCardStream(
                     song: Song, card: String, workDir: File, quality: AudioQuality,
-                ) = PlayableStream(url = "https://example.com/card-trial.m4a", preview = true)
+                ) = PlayableStream(url = "https://example.com/card-full.m4a")
 
                 override suspend fun playableStream(
                     song: Song, cookie: String, workDir: File, quality: AudioQuality,
@@ -591,27 +583,46 @@ class SourceResolverTest {
             },
             cookies = { emptyMap() },
             appleCard = { "test-card" },
-            settings = {
-                AggregationSettings(
-                    platformPlayback = mapOf("apple" to PlatformPlaybackPreference(PlaybackMode.Pinned, PlaybackMethod.AppleCard)),
-                    allowPreview = true,
-                )
-            },
+            settings = { AggregationSettings(enabledProviders = listOf("apple")) },
             workDir = { File(".") },
         )
 
-        val failure = resolver.resolve(target) as Resolution.None
-        assertEquals("apple:a1", failure.fixedSource?.song?.key)
-        assertEquals("仅提供试听", failure.attempts.single().reason)
+        val ready = resolver.resolve(target) as Resolution.Ready
 
-        val manual = resolver.resolve(
-            target,
-            pinnedProvider = "apple",
-            policy = resolver.buildPolicy(target, "apple", PlaybackMethod.Direct),
-        ) as Resolution.Ready
-        assertEquals(PlaybackMethod.Direct, manual.source.playbackMethod)
-        val next = TrackMatcher.singleSource(song("a2", "apple"), "Apple Music").copy(playbackPlatform = "apple")
-        assertEquals(PlaybackMethod.AppleCard, (resolver.resolve(next) as Resolution.None).fixedSource?.playbackMethod)
+        assertEquals(PlaybackMethod.AppleCard, ready.source.playbackMethod)
+        assertEquals("apple:a1", ready.source.song.key)
+        assertEquals("https://example.com/card-full.m4a", ready.url)
+    }
+
+    @Test
+    fun oldAppleCardSongWithoutCardStaysOnDirect() = runBlocking {
+        // 没配卡密时旧卡密曲目不能靠卡密取流，退回平台直连；也说明卡密能力只看卡密有没有配
+        val oldSong = song("a1", APPLE_CARD_KEY)
+        val target = TrackMatcher.withSource(TrackMatcher.singleSource(oldSong, "Apple Music"), neteaseSource())
+        var cardCalls = 0
+        val resolver = SourceResolver(
+            repository = object : MusicRepository() {
+                override suspend fun playableAppleCardStream(
+                    song: Song, card: String, workDir: File, quality: AudioQuality,
+                ): PlayableStream {
+                    cardCalls++
+                    return PlayableStream(url = "https://example.com/card-full.m4a")
+                }
+
+                override suspend fun playableStream(
+                    song: Song, cookie: String, workDir: File, quality: AudioQuality,
+                ) = PlayableStream(url = "https://example.com/apple-full.m3u8")
+            },
+            cookies = { emptyMap() },
+            appleCard = { "" },
+            settings = { AggregationSettings(enabledProviders = listOf("apple")) },
+            workDir = { File(".") },
+        )
+
+        val ready = resolver.resolve(target) as Resolution.Ready
+
+        assertEquals(PlaybackMethod.Direct, ready.source.playbackMethod)
+        assertEquals(0, cardCalls)
     }
 
     // ---------- buildPolicy：自动播放只走已启用的音乐源 ----------

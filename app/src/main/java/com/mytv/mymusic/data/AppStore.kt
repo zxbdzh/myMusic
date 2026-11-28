@@ -25,6 +25,7 @@ import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.mytv.mymusic.data.ai.AiSettings
 import com.mytv.mymusic.aggregate.AggregationSettings
 import com.mytv.mymusic.aggregate.PlatformPlaybackPreference
 import com.mytv.mymusic.data.local.LocalMusicSettings
@@ -282,6 +283,7 @@ class SettingsStore(private val context: Context) {
     private val cookiesKey = stringPreferencesKey("cookies")
     private val cookieUpdatedAtKey = stringPreferencesKey("cookie_updated_at")
     private val favoriteSyncKey = stringPreferencesKey("favorite_sync")
+    private val aiSettingsKey = stringPreferencesKey("ai_settings")
     private val sodaSignerUrlKey = stringPreferencesKey("soda_signer_url")
     private val sodaSignerTokenKey = stringPreferencesKey("soda_signer_token")
     private val sodaSignerEnabledKey = booleanPreferencesKey("soda_signer_enabled")
@@ -402,6 +404,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             cookies = savedCredentials - APPLE_CARD_KEY,
             appleCard = savedCredentials[APPLE_CARD_KEY].orEmpty(),
             favoriteSync = favoriteSyncPreferences(values[favoriteSyncKey]),
+            ai = aiSettingsPreferences(values[aiSettingsKey]),
             sodaSignerUrl = values[sodaSignerUrlKey] ?: "",
             sodaSignerToken = values[sodaSignerTokenKey] ?: "",
             sodaSignerEnabled = values[sodaSignerEnabledKey] ?: true,
@@ -956,6 +959,13 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
     private fun favoriteSyncPreferences(raw: String?): Map<String, FavoriteSyncPreference> =
         runCatching { json.decodeFromString<Map<String, FavoriteSyncPreference>>(raw ?: "{}") }.getOrDefault(emptyMap())
 
+    private fun aiSettingsPreferences(raw: String?): AiSettings =
+        runCatching { json.decodeFromString<AiSettings>(raw ?: "") }.getOrDefault(AiSettings())
+
+    suspend fun saveAiSettings(value: AiSettings) = context.dataStore.edit {
+        it[aiSettingsKey] = json.encodeToString(value)
+    }
+
     suspend fun saveFavoriteSync(provider: String, preference: FavoriteSyncPreference): Boolean {
         var saved = false
         context.dataStore.edit { values ->
@@ -1140,6 +1150,7 @@ data class AppSettings(
     val cookies: Map<String, String> = emptyMap(),
     val appleCard: String = "",
     val favoriteSync: Map<String, FavoriteSyncPreference> = emptyMap(),
+    val ai: AiSettings = AiSettings(),
     /**
      * 汽水签名器（sodam / libmssdk 的 /sign 协议）。地址和 Token 留空表示用内置的
      * SodaM 公共签名服务；[sodaSignerEnabled] 关掉后只用公开试听流。

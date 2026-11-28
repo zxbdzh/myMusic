@@ -61,6 +61,13 @@ import com.mytv.mymusic.data.FavoriteSyncMode
 import com.mytv.mymusic.data.FavoriteSyncPreference
 import com.mytv.mymusic.data.FavoriteSyncWrite
 import com.mytv.mymusic.data.FavoriteWriteQueue
+import com.mytv.mymusic.data.ai.AiCandidates
+import com.mytv.mymusic.data.ai.AiClient
+import com.mytv.mymusic.data.ai.AiPlaylistInput
+import com.mytv.mymusic.data.ai.AiSettings
+import com.mytv.mymusic.data.ai.AiSong
+import com.mytv.mymusic.data.ai.AiSuggestion
+import com.mytv.mymusic.data.ai.AiSuggestionException
 import com.mytv.mymusic.data.canChooseFavoritePlaylist
 import com.mytv.mymusic.data.favoriteCredentialFingerprint
 import com.mytv.mymusic.data.favoriteSyncPlaylists
@@ -374,6 +381,7 @@ data class MusicUiState(
     val loginProviderId: String = "",
     val accountProfiles: Map<String, AccountProfile> = emptyMap(),
     val favoriteSync: Map<String, FavoriteSyncPreference> = emptyMap(),
+    val ai: AiSettings = AiSettings(),
     /**
      * 登录态已失效的平台（汽水扫码会话过期后会出现在这里）：账号卡显示
      * 「登录已过期，请重新扫码」，别让一行「已登录」挂在那儿。
@@ -726,6 +734,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             searchHistory = settings.searchHistory,
             accountProfiles = profiles,
             favoriteSync = settings.favoriteSync,
+            ai = settings.ai,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MusicUiState())
 
@@ -3268,6 +3277,29 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (!app.settings.saveFavoriteSync(providerId, preference)) {
             throw FavoriteSyncIssue("账号有变化，请重新打开设置")
         }
+    }
+
+    internal suspend fun saveAiSettings(settings: AiSettings) {
+        app.settings.saveAiSettings(settings)
+    }
+
+    /** 只把纯本地歌单当候选；绑定平台歌单涉及写回和只读判断，v1 先不混进来。 */
+    internal suspend fun aiSuggestPlaylist(song: Song): AiSuggestion {
+        val settings = app.settings.state.first().ai
+        val inputs = localPlaylists.value
+            .filterNot { it.bound }
+            .map { playlist ->
+                val tracks = libraryDao.entriesOnce(playlist.id)
+                    .asSequence()
+                    .take(24)
+                    .mapNotNull { entry -> runCatching { json.decodeFromString<Song>(entry.payload) }.getOrNull() }
+                    .map { "${it.name} - ${it.artist}" }
+                    .toList()
+                AiPlaylistInput(playlist.id, playlist.name, playlist.trackCount, tracks)
+            }
+        val candidates = AiCandidates.build(inputs)
+        if (candidates.isEmpty()) throw AiSuggestionException("还没有可推荐的本地歌单")
+        return AiClient().suggest(settings, AiSong(song.name, song.artist, song.album), candidates)
     }
 
     fun addSongsToLibrary(name: String, songs: List<Song>) {

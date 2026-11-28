@@ -127,6 +127,10 @@ private fun SectionContent(
             val state by app.model.state.collectAsState()
             FavoriteSyncSettingsScreen(state, actions, onBack, embedded)
         }
+        SettingsSection.Ai -> {
+            val state by app.model.state.collectAsState()
+            AiSettingsScreen(state.ai, actions, onBack, embedded)
+        }
         SettingsSection.Subsonic -> {
             val state by app.model.state.collectAsState()
             SubsonicSettingsScreen(state, onBack, embedded)

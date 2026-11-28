@@ -1,12 +1,16 @@
 package com.mytv.mymusic.data.ai
 
+import kotlinx.serialization.Serializable
+
 /** 网页搜索来源：关闭 / 聊天服务自带 / Tavily。 */
+@Serializable
 enum class AiWebSearchMode { Off, Native, Tavily }
 
 /**
  * AI 歌单推荐的配置。API Key 先跟现有 Cookie 一样存本机，设置页需要明确提示；
  * 默认关闭，不配置就不会发任何请求。
  */
+@Serializable
 data class AiSettings(
     val enabled: Boolean = false,
     val baseUrl: String = "",

@@ -1,0 +1,144 @@
+package com.mytv.mymusic.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.mytv.mymusic.data.ai.AiSettings
+import com.mytv.mymusic.data.ai.AiWebSearchMode
+import com.mytv.mymusic.ui.MusicActions
+import com.mytv.mymusic.ui.components.ConnectedToggleGroup
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun AiSettingsScreen(
+    settings: AiSettings,
+    actions: MusicActions,
+    onBack: () -> Unit,
+    embedded: Boolean = false,
+) {
+    var draft by remember { mutableStateOf(settings) }
+    var saved by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun edit(next: AiSettings) {
+        draft = next
+        saved = false
+    }
+
+    SettingsPage(SettingsSection.Ai, embedded, onBack) {
+        item(key = "aiNote", contentType = "note") {
+            SettingsNote(
+                "AI 推荐只在你点「AI 推荐」时调用。歌曲名、艺人、专辑、歌单名和少量样本会发送到你填写的地址；" +
+                    "API Key 只保存在本机设置里。",
+            )
+        }
+        item(key = "aiForm", contentType = "settingRow") {
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("启用 AI 推荐", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "在「加到歌单」里显示推荐按钮",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = draft.enabled, onCheckedChange = { edit(draft.copy(enabled = it)) })
+                }
+                OutlinedTextField(
+                    value = draft.baseUrl,
+                    onValueChange = { edit(draft.copy(baseUrl = it)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Base URL") },
+                    placeholder = { Text("https://api.openai.com/v1") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = draft.model,
+                    onValueChange = { edit(draft.copy(model = it)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Model") },
+                    placeholder = { Text("gpt-4o-mini") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = draft.apiKey,
+                    onValueChange = { edit(draft.copy(apiKey = it)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("API Key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = draft.promptTemplate,
+                    onValueChange = { edit(draft.copy(promptTemplate = it)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("分类样板（可选）") },
+                    placeholder = { Text("例如：优先按语言、年代和场景分类；不确定时不要硬选。") },
+                    minLines = 3,
+                    maxLines = 6,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { edit(draft.copy(promptTemplate = "")) }) { Text("清空样板") }
+                }
+                Text("网页搜索", style = MaterialTheme.typography.titleMedium)
+                ConnectedToggleGroup(
+                    options = AiWebSearchMode.entries,
+                    selected = draft.webSearch,
+                    onSelect = { edit(draft.copy(webSearch = it)) },
+                    label = {
+                        when (it) {
+                            AiWebSearchMode.Off -> "关闭"
+                            AiWebSearchMode.Native -> "服务自带"
+                            AiWebSearchMode.Tavily -> "Tavily"
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (draft.webSearch == AiWebSearchMode.Tavily) {
+                    OutlinedTextField(
+                        value = draft.tavilyApiKey,
+                        onValueChange = { edit(draft.copy(tavilyApiKey = it)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Tavily API Key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                    )
+                }
+                Button(
+                    onClick = {
+                        scope.launch {
+                            actions.saveAiSettings(draft)
+                            saved = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (saved) "已保存" else "保存 AI 设置") }
+            }
+        }
+        item(key = "aiPrivacy", contentType = "note") {
+            SettingsNote("网页搜索会把歌曲名和艺人发给搜索服务；不需要时可以选「关闭」。分类样板只追加规则，固定的 JSON 输出契约不会被改坏。")
+        }
+    }
+}

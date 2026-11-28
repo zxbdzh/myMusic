@@ -238,6 +238,10 @@ class MusicActions(private val model: MusicViewModel) {
         playlist: Playlist?,
         cookie: String,
     ) = model.saveFavoriteSync(providerId, mode, playlist, cookie)
+    internal suspend fun saveAiSettings(settings: com.mytv.mymusic.data.ai.AiSettings) =
+        model.saveAiSettings(settings)
+    internal suspend fun aiSuggestPlaylist(song: Song): com.mytv.mymusic.data.ai.AiSuggestion =
+        model.aiSuggestPlaylist(song)
     fun download(song: Song) = model.download(song)
     /** 收藏到平台账号（汽水的「我喜欢的音乐」）；平台没实现或没登录时由界面提示。 */
     fun collectOnPlatform(song: Song) = model.collectOnPlatform(song)
@@ -989,6 +993,7 @@ fun PlaylistPickerSheet(
     snackbar: androidx.compose.material3.SnackbarHostState? = null,
     focusId: String? = null,
     grouping: PlaylistGrouping? = null,
+    header: (@Composable () -> Unit)? = null,
 ) {
     var creating by remember { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -1120,6 +1125,7 @@ fun PlaylistPickerSheet(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
+                header?.invoke()
                 // 新建歌单固定在分组 tab 下面：任何分组里都能建，建好归「本地」组
                 com.mytv.mymusic.ui.components.ListRow(
                     title = "新建歌单",

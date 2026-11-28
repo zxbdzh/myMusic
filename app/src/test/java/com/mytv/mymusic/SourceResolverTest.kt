@@ -331,38 +331,32 @@ class SourceResolverTest {
         assertEquals(1, calls)
     }
 
-    // ---------- 固定音源独占：不回退到只能播试听的平台 ----------
+    // ---------- 首选平台：排最前，取不到按「音乐源」顺序回退 ----------
 
     @Test
-    fun pinnedOnlyStopsInsteadOfFallingBackToAnotherPlatform() = runBlocking {
-        // 固定源取不到地址时就该停：回退到别的平台往往只能播试听，播一秒又断。
+    fun pinnedProviderFallsBackToSourceOrder() = runBlocking {
+        // 首选平台只是排在候选最前：它取不到地址时按「音乐源」顺序继续，和官方语义一致
         val resolver = previewResolver(mapOf("netease:n1" to PlayableStream(url = "https://example.com/netease.mp3")))
         val resolution = resolver.resolve(
             track(listOf(TrackSource("kugou", "酷狗音乐", song("k1", "kugou")), neteaseSource())),
             policy = SourcePolicy(
                 priority = listOf("kugou", "netease"),
                 pinnedProvider = "kugou",
-                pinnedOnly = true,
                 allowedProviders = setOf("kugou", "netease"),
             ),
         )
-        assertTrue("独占固定源失败后不应该改用{{PERSON}}播出来", resolution is Resolution.None)
-        val failure = resolution as Resolution.None
-        // 停在这首固定源上：fixedSource 让播放页说明原因并提供「仅本次换源」，而不是悄悄换平台
-        assertEquals("kugou", failure.fixedSource?.providerId)
-        assertTrue("没固定源失败就不该再去试别的平台", failure.attempts.none { it.source.providerId == "netease" })
+        assertEquals("netease", (resolution as Resolution.Ready).source.providerId)
     }
 
     @Test
-    fun pinnedOnlyStillPlaysThePinnedSource() = runBlocking {
-        // 独占只排除其他平台，固定源自己照常播放。
+    fun pinnedProviderStillPlaysThePinnedSource() = runBlocking {
+        // 首选平台自己能用时仍排最前。
         val resolver = previewResolver(mapOf("kugou:k1" to PlayableStream(url = "https://example.com/kugou.mp3")))
         val resolution = resolver.resolve(
             track(listOf(TrackSource("kugou", "酷狗音乐", song("k1", "kugou")), neteaseSource())),
             policy = SourcePolicy(
                 priority = listOf("netease", "kugou"),
                 pinnedProvider = "kugou",
-                pinnedOnly = true,
                 allowedProviders = setOf("kugou", "netease"),
             ),
         )
@@ -530,26 +524,19 @@ class SourceResolverTest {
     }
 
     @Test
-    fun appleCardFailureAtStartupKeepsTheDirectMethodAvailable() = runBlocking {
-        val credentials = mutableListOf<String>()
+    fun appleCardFailureFallsBackToDirectStream() = runBlocking {
+        // 卡密取流失败（没有返回地址）时，同一首 Apple 曲目自动回退平台直连
         val apple = song("a1", "apple")
         val target = TrackMatcher.singleSource(apple, "Apple Music").copy(playbackPlatform = "apple")
         val resolver = SourceResolver(
             repository = object : MusicRepository() {
                 override suspend fun playableAppleCardStream(
                     song: Song, card: String, workDir: File, quality: AudioQuality,
-                ): PlayableStream {
-                    assertEquals(apple.key, song.key)
-                    credentials += card
-                    return PlayableStream(url = "http://127.0.0.1:1234/index.m3u8")
-                }
+                ): PlayableStream = PlayableStream(url = "")
 
                 override suspend fun playableStream(
                     song: Song, cookie: String, workDir: File, quality: AudioQuality,
-                ): PlayableStream {
-                    credentials += cookie
-                    return PlayableStream(url = "https://example.com/apple-full.m3u8")
-                }
+                ): PlayableStream = PlayableStream(url = "https://example.com/apple-full.m3u8")
             },
             cookies = { mapOf("apple" to "test-apple-account") },
             appleCard = { "test-card" },
@@ -557,13 +544,10 @@ class SourceResolverTest {
             workDir = { File(".") },
         )
 
-        val first = resolver.resolve(target) as Resolution.Ready
-        val fallback = resolver.resolve(target, excludeMethods = setOf(first.source.playbackKey)) as Resolution.Ready
+        val ready = resolver.resolve(target) as Resolution.Ready
 
-        assertEquals(PlaybackMethod.AppleCard, first.source.playbackMethod)
-        assertEquals(PlaybackMethod.Direct, fallback.source.playbackMethod)
-        assertEquals("apple:a1", fallback.source.song.key)
-        assertEquals(listOf("test-card", "test-apple-account"), credentials)
+        assertEquals(PlaybackMethod.Direct, ready.source.playbackMethod)
+        assertEquals("https://example.com/apple-full.m3u8", ready.url)
     }
 
     @Test

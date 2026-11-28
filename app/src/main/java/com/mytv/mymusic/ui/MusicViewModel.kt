@@ -397,10 +397,8 @@ data class MusicUiState(
     val sourcePickerBusy: String = "",
     val sourcePickerError: String = "",
     val sourcePickerInfo: String = "",
-    val sourcePickerOnlyOnce: Boolean = false,
     val mergeTrack: CanonicalTrack? = null,
     val playbackNotice: String = "",
-    val fixedPlaybackFailure: String = "",
     val deepLink: String = "",
 ) {
     /**
@@ -527,7 +525,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     )
     private var failoverInProgress = false
 
-    /** 失败记录按取流方式存，同平台的直连与卡密仍可互相回退。 */
+    /** 本轮播放里已经试过并失败的平台（按曲目）：换源重试要累积排除，不然会在两个源之间来回切。 */
     private val failoverExcluded = mutableMapOf<String, MutableSet<String>>()
     private var updateDownloadJob: Job? = null
     private var pendingUpdateInstall = false
@@ -539,7 +537,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var mergeTargets: Map<String, String> = emptyMap()
     private var aggregateSongs: Map<String, List<Song>> = emptyMap()
     private val pinnedProviders = mutableMapOf<String, String>()
-    private var oneTimeTrackId: String? = null
     /** 本次队列实际解析出的来源；洛雪是组合源，不能只靠歌曲 key 反查原生平台。 */
     private val resolvedSources = mutableMapOf<String, TrackSource>()
     private val prefetchedNotices = mutableMapOf<String, String>()
@@ -4238,7 +4235,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         openPlayer: Boolean,
         origin: PlaybackOrigin? = null,
         emptyQueueId: Int? = null,
-        manualMethod: PlaybackMethod? = null,
     ): Boolean {
         val player = awaitController()
         if (player == null) {
@@ -4255,30 +4251,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val ordered = if (startIndex < 0) (listOf(track) + queue).distinctBy { it.id } else queue.distinctBy { it.id }
         val local = localFileFor(track)
         var playableTrack = track
-        var ready: Resolution.Ready? = null
+        var resolvedReady: Resolution.Ready? = null
         var notice = ""
-        var fixedFailure = ""
         if (local == null) {
-            val result = resolvePlayable(track, pinnedProvider, manualMethod = manualMethod)
+            val result = resolvePlayable(track, pinnedProvider)
             // 排队触发的起播只在原队列仍为空时生效，不能盖掉解析期间的点歌或清空。
             if (!canStart()) return false
             playableTrack = result.track
-            ready = result.resolution as? Resolution.Ready
+            resolvedReady = result.resolution as? Resolution.Ready
+            val ready = resolvedReady
             if (ready == null) {
-                val reason = noSourceMessage(playableTrack, result.resolution)
-                val failure = result.resolution as? Resolution.None
-                if (failure?.fixedSource == null) {
-                    base.value = base.value.copy(playbackNotice = reason, deepLink = failure?.deepLink.orEmpty())
-                    return false
-                }
-                fixedFailure = reason
-            } else {
-                notice = playbackNotice(result, ready)
+                base.value = base.value.copy(
+                    playbackNotice = noSourceMessage(playableTrack, result.resolution),
+                    deepLink = (result.resolution as? Resolution.None)?.deepLink.orEmpty(),
+                )
+                return false
             }
+            notice = playbackNotice(result, ready)
         }
-        val source = local?.first ?: ready?.source
-        val resolvedSong = (source ?: playableTrack.primarySource ?: return false).song
-            .copy(url = local?.second ?: ready?.url.orEmpty())
+        val ready = resolvedReady
+        val source = local?.first ?: checkNotNull(ready).source
+        val resolvedSong = if (local != null) {
+            source.song.copy(url = local.second)
+        } else {
+            source.song.copy(url = checkNotNull(ready).url)
+        }
         val canonicalQueue = ordered.map { if (it.id == track.id) playableTrack else it }
         val queueSongs = canonicalQueue.map { item ->
             if (item.id == playableTrack.id) resolvedSong else preferredSong(item)
@@ -4291,24 +4288,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _playlists.update { if (it.listenActive.isEmpty()) it else it.copy(listenActive = "") }
             publishFeed()
         }
-        if (emptyQueueId != null) {
-            activeFeed = null
-            _playlists.update { if (it.listenActive.isEmpty()) it else it.copy(listenActive = "") }
-            publishFeed()
-        }
         dormant = null
-        oneTimeTrackId = playableTrack.id.takeIf { manualMethod != null }
-        pinnedProviders.clear()
-        if (pinnedProvider != null && manualMethod == null) pinnedProviders[playableTrack.id] = pinnedProvider
-        failoverExcluded.clear()
+        if (pinnedProvider != null) pinnedProviders[playableTrack.id] = pinnedProvider
         resolvedSources.clear()
         prefetchedNotices.clear()
-        if (source != null) resolvedSources[playableTrack.id] = source
+        resolvedSources[playableTrack.id] = source
         AppLog.d(
             "Player",
-            "切到《${resolvedSong.title}》${source?.actualProviderName.orEmpty()}${if (local != null) "（本机文件）" else ""}" +
+            "起播《${resolvedSong.title}》${source.actualProviderName}${if (local != null) "（本机文件）" else ""}" +
                 "，队列 ${queueSongs.size} 首，从第 ${startIndex.coerceAtLeast(0) + 1} 首",
         )
+        player.setMediaItems(queueSongs.map(::mediaItem), startIndex.coerceAtLeast(0), 0)
+        player.prepare()
+        player.play()
         val requestId = base.value.queueId + 1
         base.value = base.value.copy(
             queue = queueSongs,
@@ -4318,20 +4310,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             current = resolvedSong,
             currentTrack = playableTrack,
             currentSource = source,
-            playerOpen = fixedFailure.isNotBlank() || (openPlayer && autoOpenPlayer) || base.value.playerOpen,
+            playerOpen = (openPlayer && autoOpenPlayer) || base.value.playerOpen,
             playbackNotice = notice,
-            fixedPlaybackFailure = fixedFailure,
             error = "",
             deepLink = "",
         )
-        if (fixedFailure.isNotBlank()) player.pause()
-        player.setMediaItems(queueSongs.map(::mediaItem), startIndex.coerceAtLeast(0), 0)
-        if (fixedFailure.isNotBlank()) {
-            loadLyrics(resolvedSong)
-            return false
-        }
-        player.prepare()
-        player.play()
         verifyQueueApplied(player, requestId)
         rememberCanonical(playableTrack)
         remember("history", historySong(resolvedSong))
@@ -4374,7 +4357,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun openSource(
         track: CanonicalTrack,
         queue: List<CanonicalTrack> = _search.value.aggregateGroups,
-        onlyOnce: Boolean = false,
     ) {
         val ordered = queue.ifEmpty { listOf(track) }.let { list ->
             if (list.any { it.id == track.id }) list else listOf(track) + list
@@ -4385,7 +4367,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             sourcePickerBusy = "",
             sourcePickerError = "",
             sourcePickerInfo = "",
-            sourcePickerOnlyOnce = onlyOnce,
         )
     }
 
@@ -4402,20 +4383,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             sourcePickerBusy = "",
             sourcePickerError = "",
             sourcePickerInfo = "",
-            sourcePickerOnlyOnce = false,
         )
     }
 
-    fun chooseSource(providerId: String, remember: Boolean = false, method: PlaybackMethod? = null) {
+    fun chooseSource(providerId: String, remember: Boolean = false) {
         val track = base.value.sourcePickerTrack ?: return
         val queue = base.value.sourcePickerQueue.ifEmpty { listOf(track) }
         viewModelScope.launch {
             base.value = base.value.copy(sourcePickerBusy = providerId, sourcePickerError = "", sourcePickerInfo = "")
             if (providerId == LxPlatform.PROVIDER_ID) {
-                if (method != null) {
-                    playSourceOnce(track, queue, providerId, method)
-                    return@launch
-                }
                 if (remember) {
                     app.settings.saveAggregation(
                         settingsState.value.aggregation.copy(
@@ -4424,6 +4400,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         ),
                     )
                 }
+                pinnedProviders[track.id] = providerId
                 base.value = base.value.copy(sourcePickerTrack = null, sourcePickerQueue = emptyList(), sourcePickerBusy = "")
                 playTrack(track, queue, providerId)
                 return@launch
@@ -4454,10 +4431,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val updated = if (existing != null) track else TrackMatcher.withSource(track, source)
-            if (method != null) {
-                playSourceOnce(updated, queue, providerId, method)
-                return@launch
-            }
             if (remember) {
                 app.settings.saveAggregation(
                     settingsState.value.aggregation.copy(
@@ -4466,25 +4439,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
+            pinnedProviders[updated.id] = providerId
             base.value = base.value.copy(
                 sourcePickerTrack = null,
                 sourcePickerQueue = emptyList(),
                 sourcePickerBusy = "",
             )
             playTrack(updated, queue.map { if (it.id == updated.id) updated else it }, providerId)
-        }
-    }
-
-    private suspend fun playSourceOnce(
-        track: CanonicalTrack,
-        queue: List<CanonicalTrack>,
-        providerId: String,
-        method: PlaybackMethod,
-    ) {
-        if (startTrack(track, queue, providerId, openPlayer = true, origin = base.value.playbackOrigin, manualMethod = method)) {
-            closeSource()
-        } else {
-            base.update { it.copy(sourcePickerBusy = "", sourcePickerError = it.playbackNotice.ifBlank { "所选方式无法播放" }) }
         }
     }
 
@@ -4495,6 +4456,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             source.providerId,
             cookieFor(source.providerId),
         )
+        pinnedProviders[single.id] = source.providerId
         base.value = base.value.copy(sourcePickerTrack = null, sourcePickerQueue = emptyList(), sourcePickerError = "")
         playTrack(single, listOf(single), source.providerId)
     }
@@ -4828,15 +4790,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         when (action) {
-            "play" -> {
-                val state = base.value
-                val blocked = state.currentTrack?.takeIf { state.fixedPlaybackFailure.isNotBlank() }
-                when {
-                    player.isPlaying -> player.pause()
-                    blocked != null -> playTrack(blocked, state.canonicalQueue, openPlayer = false, playbackOrigin = state.playbackOrigin)
-                    else -> player.play()
-                }
-            }
+            "play" -> if (player.isPlaying) player.pause() else player.play()
             "next" -> {
                 // 上报要知道上一首是被「下一首」切走的，不是自己播完的
                 base.value.current?.let { PlayReportHub.userAction(it.source, PlayEndReason.Next) }
@@ -4878,10 +4832,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Throwable) {
                 false
             }
-            if (!ok) base.update { state ->
-                if (state.playbackNotice.isNotBlank() || state.fixedPlaybackFailure.isNotBlank()) state
-                else state.copy(playbackNotice = "暂时连不上播放器，请稍后再试")
-            }
+            if (!ok) base.update { it.copy(playbackNotice = "暂时连不上播放器，请稍后再试") }
         }
     }
 
@@ -5111,15 +5062,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearQueue() {
         dormant = null
-        oneTimeTrackId = null
         resolvedSources.clear()
-        prefetchedNotices.clear()
-        pinnedProviders.clear()
-        failoverExcluded.clear()
         controller?.clearMediaItems()
         controller?.stop()
         _position.value = 0
-        base.value = base.value.copy(current = null, currentTrack = null, currentSource = null, duration = 0, queue = emptyList(), canonicalQueue = emptyList(), queueId = base.value.queueId + 1, playerOpen = false, posterOpen = false, fixedPlaybackFailure = "")
+        base.value = base.value.copy(current = null, currentTrack = null, currentSource = null, duration = 0, queue = emptyList(), canonicalQueue = emptyList(), queueId = base.value.queueId + 1, playerOpen = false, posterOpen = false)
     }
 
     fun openDeepLink() {
@@ -5388,12 +5335,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun historySong(song: Song): Song = song.forStorage()
 
     private fun noSourceMessage(track: CanonicalTrack, resolution: Resolution): String {
-        val failure = resolution as? Resolution.None
-        val attempts = failure?.attempts.orEmpty()
-        failure?.fixedSource?.let { source ->
-            val reason = attempts.lastOrNull { it.source.playbackKey == source.playbackKey }?.reason ?: "没有可用的整曲"
-            return "${source.providerName}已固定为${source.playbackMethod.label}，$reason"
-        }
+        val attempts = (resolution as? Resolution.None)?.attempts.orEmpty()
         // 本地歌放不了：原因由本地音乐库给（只在原设备上 / 文件不在了），比“都没有返回地址”说得清楚
         attempts.firstOrNull { it.source.providerId == LOCAL_SOURCE }?.let { return it.reason }
         val reasons = attempts.map { it.reason }
@@ -5489,16 +5431,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         pinnedProvider: String? = null,
         excludeProviders: Set<String> = emptySet(),
         forDownload: Boolean = false,
-        excludeMethods: Set<String> = emptySet(),
-        manualMethod: PlaybackMethod? = null,
     ): AutoResolution {
-        if (pinnedProvider != null && manualMethod != null) {
-            val effective = if (pinnedProvider == LxPlatform.PROVIDER_ID) expandTrackForLx(track) else track
-            val policy = resolver.buildPolicy(effective, pinnedProvider, manualMethod)
-            val resolution = resolver.resolve(effective, pinnedProvider, policy = policy)
-            return AutoResolution(effective, resolution, autoMatched = false)
-        }
-        if (track.sources.any { it.providerId == LOCAL_SOURCE }) return resolveLocal(track, excludeProviders, excludeMethods)
+        if (track.sources.any { it.providerId == LOCAL_SOURCE }) return resolveLocal(track, excludeProviders)
         // 云听电台只能走云听：直播流和当天回听在别的平台没有对应录音，按歌名歌手自动匹配出来的是
         // 另一首歌，洛雪也无歌可递。所以候选锁死云听，取不到就原样报错，不换源、不兜底、不匹配
         if (track.sources.firstOrNull()?.providerId == YUNTING_SOURCE) {
@@ -5519,7 +5453,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // 下载只接受能落盘的音频文件，不走聆澜卡密的加密流
             resolver.buildPolicy(item, pinnedProvider, useAppleCard = !forDownload)
         val effective = if (lxPinned) expandTrackForLx(track) else track
-        val basePolicy = buildPolicy(effective)
         // 下载只要整曲：试听片段和无损档位一样会被平台降级，回退时也优先能下整曲的源
         fun policyFor(item: CanonicalTrack) = buildPolicy(item).let {
             if (forDownload) it.copy(allowPreview = false, pinnedProvider = null) else it
@@ -5529,7 +5462,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             pinnedProvider,
             excludeProviders,
             policyFor(effective),
-            excludeMethods,
         )
         if (initial is Resolution.Ready) {
             val notice = if (lxPinned && initial.source.providerId != LxPlatform.PROVIDER_ID) {
@@ -5537,20 +5469,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             } else ""
             return AutoResolution(effective, initial, autoMatched = false, notice = notice)
         }
-        if ((initial as? Resolution.None)?.fixedSource != null) return AutoResolution(effective, initial, autoMatched = false)
 
         var current = effective
         var last: Resolution = initial
         // 洛雪万能兜底：单平台歌（Apple/Spotify/汽水/B站等）原生解析失败后，按歌曲信息补配洛雪
         // 平台变体，再让洛雪伪源单独试一次——否则这些歌单永远轮不到脚本
         val lxEnabled = LxPlatform.PROVIDER_ID in aggregation.enabledProviders
-        if (lxEnabled && !lxPinned && !basePolicy.pinnedOnly) {
+        if (lxEnabled && !lxPinned) {
             val expanded = expandTrackForLx(effective)
             if (expanded.sources.size > effective.sources.size) {
                 // 排除所有原生变体（含刚补配的平台），让洛雪伪源成为唯一候选，只试脚本；
                 // 洛雪内部仍能拿到全部平台变体，脚本失败再回退原生自动匹配
                 val nativeExclude = excludeProviders + expanded.sources.map { it.providerId }
-                val lxResolution = resolver.resolve(expanded, pinnedProvider, nativeExclude, policyFor(expanded), excludeMethods)
+                val lxResolution = resolver.resolve(expanded, pinnedProvider, nativeExclude, policyFor(expanded))
                 if (lxResolution is Resolution.Ready) {
                     return AutoResolution(
                         expanded,
@@ -5567,9 +5498,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ?: return AutoResolution(effective, last, autoMatched = false)
         // 自动匹配的排除集合只看原始轨道：expand 补配出来的变体只是给洛雪的，不能把原生平台误排除
         val attempted = (effective.sources.map { it.providerId } + excludeProviders).toMutableSet()
-        val matchProviders = if (basePolicy.pinnedOnly) listOfNotNull(basePolicy.pinnedProvider).filterNot { it in attempted }
-        else autoMatchProviders(attempted)
-        for (providerId in matchProviders) {
+        for (providerId in autoMatchProviders(attempted)) {
             val result = withTimeoutOrNull(AUTO_MATCH_TIMEOUT_MS) {
                 runCatching { matchJob.matchOne(original, providerId) }.getOrElse { error ->
                     if (error is CancellationException) throw error
@@ -5592,12 +5521,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 pinnedProvider,
                 excludeProviders,
                 policyFor(current),
-                excludeMethods,
             )
             if (resolution is Resolution.Ready) {
                 return AutoResolution(current, resolution, autoMatched = true)
             }
-            if ((resolution as? Resolution.None)?.fixedSource != null) return AutoResolution(current, resolution, autoMatched = false)
             last = resolution
         }
         return AutoResolution(current, last, autoMatched = false)
@@ -5613,7 +5540,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun resolveLocal(
         track: CanonicalTrack,
         excludeProviders: Set<String>,
-        excludeMethods: Set<String>,
     ): AutoResolution {
         val source = track.sources.first { it.providerId == LOCAL_SOURCE }
         val failedBefore = LOCAL_SOURCE in excludeProviders
@@ -5653,10 +5579,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 TrackSource(providerId, providerName(providerId), song, matchScore = score, matchMethod = method),
             )
             val platformOnly = withPlatform.copy(sources = withPlatform.sources.filter { it.providerId != LOCAL_SOURCE })
-            val resolution = resolver.resolve(platformOnly, excludeProviders = exclude, excludeMethods = excludeMethods)
-            if ((resolution as? Resolution.None)?.fixedSource != null) {
-                return AutoResolution(withPlatform, resolution, autoMatched = false)
-            }
+            val resolution = resolver.resolve(platformOnly, null, exclude, resolver.buildPolicy(platformOnly, null))
             if (resolution !is Resolution.Ready) return null
             return AutoResolution(
                 withPlatform,
@@ -5885,14 +5808,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val index = controller?.currentMediaItemIndex ?: return
             val song = base.value.queue.getOrNull(index) ?: return
             val track = base.value.canonicalQueue.getOrNull(index)
-            if (track?.id != oneTimeTrackId) oneTimeTrackId = null
-            val stayingOnFailure = track?.id == base.value.currentTrack?.id && base.value.fixedPlaybackFailure.isNotBlank()
-            if (stayingOnFailure && controller?.playWhenReady != true) return
             val source = track?.let { resolvedSources[it.id] } ?: track?.sources?.find { it.song.key == song.key }
             base.value = base.value.copy(
                 currentTrack = track,
                 currentSource = source,
-                fixedPlaybackFailure = "",
                 playbackNotice = track?.id?.let(prefetchedNotices::remove) ?: base.value.playbackNotice,
             )
             staleErrorRetried = -1
@@ -5940,12 +5859,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val at = queueIndexOf(track, index)
                 if (base.value.queueId != queueId || controller?.currentMediaItemIndex != at || at < 0) return@launch
                 if (resolution == null) {
-                    val reason = noSourceMessage(result.track, result.resolution)
-                    if ((result.resolution as? Resolution.None)?.fixedSource != null) {
-                        holdPlaybackFailure(at, result.track, reason)
-                    } else {
-                        skipUnplayable(at, track.title, reason)
-                    }
+                    skipUnplayable(at, track.title, noSourceMessage(result.track, result.resolution))
                     return@launch
                 }
                 val resolved = resolution.source.song.copy(url = resolution.url)
@@ -5959,7 +5873,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     current = resolved,
                     currentTrack = result.track,
                     currentSource = resolution.source,
-                    fixedPlaybackFailure = "",
                     playbackNotice = playbackNotice(result, resolution).ifBlank { skipNotice.orEmpty() },
                 )
                 skipNotice = null
@@ -6013,22 +5926,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
         }
 
-        private fun holdPlaybackFailure(index: Int, track: CanonicalTrack, reason: String) {
-            val song = base.value.queue.getOrNull(index) ?: return
-            base.update {
-                it.copy(
-                    current = song,
-                    currentTrack = track,
-                    currentSource = null,
-                    canonicalQueue = it.canonicalQueue.mapIndexed { at, item -> if (at == index) track else item },
-                    fixedPlaybackFailure = reason,
-                    playbackNotice = "",
-                    playerOpen = true,
-                )
-            }
-            controller?.pause()
-        }
-
         /**
          * 第 [index] 首解析不出来：还停在它上面就用播放提示说明原因并跳到下一首；没有下一首，或连着跳过了整个队列 /
          * [MAX_UNPLAYABLE_SKIPS] 首（多半是断网或账号问题，再跳也是白跑），就暂停只留提示。用户已经切走时只提示，不再动播放器。
@@ -6056,9 +5953,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (base.value.queue.getOrNull(player.currentMediaItemIndex)?.url?.isNotBlank() == true) prepareIfStopped()
         }
 
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            // 已经开始播放后才结束起播重试，缓冲就绪时不能恢复刚失败过的方式。
-            if (isPlaying) {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            // 放起来了就把这一轮的排除记录清掉，下次出错重新从所有源里挑
+            if (playbackState == Player.STATE_READY) {
                 base.value.currentTrack?.id?.let(failoverExcluded::remove)
                 base.value.current?.key?.let(LxSources::clearPlaybackFailures)
             }
@@ -6081,7 +5978,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // 解析恰好赶在这个报错之前换好了地址（地址缓存命中）时，报错来自换掉的空地址，重新准备一次即可
             val queued = base.value.queue.getOrNull(index)
             if (queued != null && queued.url.isBlank()) {
-                if (base.value.fixedPlaybackFailure.isNotBlank() && controller?.playWhenReady != true) return
                 resolveQueueItem(index, track)
                 return
             }
@@ -6093,10 +5989,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             val failedSource = resolvedSources[track.id] ?: track.sources.find { it.song.key == queued?.key }
-            if (track.id == oneTimeTrackId) {
-                holdPlaybackFailure(index, track, "${failedSource?.actualProviderName ?: "所选方式"}播放失败")
-                return
-            }
             // 直播断流：别的平台没有这个台，换源没有意义；先按原台重签地址重连，短时间内连不上就停下提示。
             // HLS 清单每十秒重拉一次，网络抖动、清单刷新失败都会走到这里。
             // isLive 依赖 Song.extra；队列被重建过、extra 掉了时按云听的 m3u8 兜底认出来
@@ -6149,7 +6041,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     emptySet()
                 } else {
                     failoverExcluded.getOrPut(track.id) { mutableSetOf() }
-                        .apply { if (!customFailed) failedSource?.playbackKey?.let(::add) }
+                        .apply { if (!customFailed) failedSource?.providerId?.let(::add) }
                         .toSet()
                 }
                 AppLog.w(
@@ -6160,12 +6052,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val result = if (live) {
                     resolvePlayable(track, pinnedProvider = failedSource?.providerId)
                 } else {
-                    val excludedProviders = if (failedSource?.providerId == LOCAL_SOURCE) setOf(LOCAL_SOURCE) else emptySet()
-                    resolvePlayable(
-                        track,
-                        excludeProviders = excludedProviders,
-                        excludeMethods = excluded,
-                    )
+                    resolvePlayable(track, null, excluded)
                 }
                 val at = queueIndexOf(track, index)
                 if (base.value.queueId != queueId || at < 0 || controller?.currentMediaItemIndex != at) {
@@ -6195,7 +6082,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         current = resolved,
                         currentTrack = result.track,
                         currentSource = resolution.source,
-                        fixedPlaybackFailure = "",
                         playbackNotice = when {
                             live -> "直播中断，已重新连接"
                             else -> playbackNotice(result, resolution).ifBlank {
@@ -6206,13 +6092,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     rememberCanonical(result.track)
                     loadLyrics(resolved)
                 } else {
-                    val reason = noSourceMessage(result.track, result.resolution)
-                    if ((result.resolution as? Resolution.None)?.fixedSource != null) {
-                        holdPlaybackFailure(at, result.track, reason)
-                    } else {
-                        controller?.pause()
-                        base.value = base.value.copy(playbackNotice = reason)
-                    }
+                    controller?.pause()
+                    base.value = base.value.copy(playbackNotice = noSourceMessage(result.track, result.resolution))
                 }
                 failoverInProgress = false
             }
@@ -6709,7 +6590,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 current = current,
                 currentTrack = track,
                 currentSource = track?.sources?.find { source -> source.song.key == current.key },
-                fixedPlaybackFailure = "",
                 duration = saved.cursor.durationMs.takeIf { duration -> duration > 0 } ?: current.duration * 1000L,
                 playing = false,
                 shuffle = saved.cursor.shuffle,
@@ -6861,7 +6741,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ?: tracksFor(saved)
         val first = index.coerceIn(0, songs.lastIndex)
         var notice = ""
-        var fixed: Pair<Int, CanonicalTrack>? = null
         val found = withTimeoutOrNull(RESUME_TIMEOUT_MS) {
             for (at in first..minOf(songs.lastIndex, first + RESUME_TRIES - 1)) {
                 val track = tracks[at]
@@ -6877,34 +6756,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 notice = noSourceMessage(result.track, result.resolution)
-                if ((result.resolution as? Resolution.None)?.fixedSource != null) {
-                    fixed = at to result.track
-                    break
-                }
             }
             null
         }
-        if (dormant !== saved) return null
         if (found == null) {
-            fixed?.let { (at, track) ->
-                val song = songs[at]
-                dormant = saved.copy(cursor = saved.cursor.copy(key = song.key, index = at, positionMs = if (at == first) positionMs else 0))
-                base.update { state ->
-                    state.copy(
-                        current = song,
-                        currentTrack = track,
-                        currentSource = null,
-                        canonicalQueue = tracks.mapIndexed { index, item -> if (index == at) track else item },
-                        fixedPlaybackFailure = notice,
-                        playerOpen = true,
-                    )
-                }
-                loadLyrics(song)
-                return null
-            }
             base.update { it.copy(playbackNotice = notice.ifBlank { "暂时连不上音源，稍后再试" }) }
             return null
         }
+        // 解析期间用户在 App 里放了别的：这份队列已经不是当前的了
+        if (dormant !== saved) return null
         val queue = tracks.mapIndexed { at, track -> if (at == found.index) found.song else preferredSong(track) }
         val canonical = tracks.mapIndexed { i, track -> if (i == found.index) found.track else track }
         dormant = null
@@ -6919,7 +6779,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 currentTrack = found.track,
                 currentSource = found.source,
                 playbackNotice = found.notice.ifBlank { if (found.index != first) "已跳过《${songs[first].title}》：$notice" else "" },
-                fixedPlaybackFailure = "",
                 error = "",
             )
         }
@@ -7481,11 +7340,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 playbackMode = if (id == null) PlaybackMode.Auto else PlaybackMode.Pinned,
             )
         )
-    }
-
-    /** 固定音源是否独占。关掉时保持原来的「先固定、失败再回退」。 */
-    fun setPinnedOnly(value: Boolean) = viewModelScope.launch {
-        app.settings.saveAggregation(settingsState.value.aggregation.copy(pinnedOnly = value))
     }
 
     fun setAllowPreview(value: Boolean) = viewModelScope.launch {

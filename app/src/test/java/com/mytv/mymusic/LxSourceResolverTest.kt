@@ -115,19 +115,25 @@ class LxSourceResolverTest {
     }
 
     @Test
-    fun manualLxPickPlaysTheScriptVersion() = runBlocking {
-        // 「仅本次换源」里手动点「{{PERSON}}·洛雪」：只对这次生效，按洛雪脚本取流
+    fun pinnedLxPlaysTheScriptVersion() = runBlocking {
+        // 「首选平台」选洛雪：首选平台排最前，直接按脚本取流
         val song = Song(id = "wy", name = "晴天", source = "netease")
         val track = TrackMatcher.singleSource(song, "网易云音乐", "netease")
         val resolver = SourceResolver(
             repository = CustomRepository().apply { supported = setOf("netease") },
             cookies = { mapOf("netease" to "test-account") },
-            settings = { AggregationSettings(enabledProviders = listOf("netease")) },
+            settings = {
+                AggregationSettings(
+                    enabledProviders = listOf("netease"),
+                    playbackMode = PlaybackMode.Pinned,
+                    pinnedProvider = LxPlatform.PROVIDER_ID,
+                )
+            },
             workDir = { File(".") },
         )
 
-        val policy = resolver.buildPolicy(track, "netease", PlaybackMethod.Lx)
-        val ready = resolver.resolve(track, "netease", policy = policy) as Resolution.Ready
+        val policy = resolver.buildPolicy(track, LxPlatform.PROVIDER_ID)
+        val ready = resolver.resolve(track, LxPlatform.PROVIDER_ID, policy = policy) as Resolution.Ready
 
         assertEquals("https://cdn.example.com/full.mp3", ready.url)
         assertEquals(song.key, ready.source.song.key)
@@ -135,8 +141,8 @@ class LxSourceResolverTest {
     }
 
     @Test
-    fun pinnedOnlyLxStopsWhenTheScriptCannotPlay() = runBlocking {
-        // 「首选平台」选洛雪又开了「只用首选平台」：脚本取不到就停在这首，不再试同平台的直连
+    fun pinnedLxFallsBackToDirectWhenTheScriptCannotPlay() = runBlocking {
+        // 首选平台是洛雪、脚本又取不到时，按「音乐源」顺序回退到同平台的直连，不再停在这首
         val song = Song(id = "wy", name = "晴天", source = "netease")
         val resolver = SourceResolver(
             repository = CustomRepository().apply {
@@ -149,7 +155,6 @@ class LxSourceResolverTest {
                     enabledProviders = listOf("netease"),
                     playbackMode = PlaybackMode.Pinned,
                     pinnedProvider = LxPlatform.PROVIDER_ID,
-                    pinnedOnly = true,
                     allowPreview = true,
                 )
             },
@@ -158,16 +163,14 @@ class LxSourceResolverTest {
 
         val result = resolver.resolve(TrackMatcher.singleSource(song, "网易云音乐", "netease"))
 
-        val failure = result as Resolution.None
-        // 停在这首洛雪上：fixedSource 让播放页说明「洛雪为什么没播成」并给「仅本次换源」；
-        // 排除了「同平台直连」的尝试，独占并没有被回退绕过
-        assertEquals(LxPlatform.PROVIDER_ID, failure.fixedSource?.providerId)
-        assertTrue(failure.attempts.none { it.source.providerId != LxPlatform.PROVIDER_ID })
+        val ready = result as Resolution.Ready
+        assertEquals("netease", ready.source.providerId)
+        assertEquals("https://native.example.com/netease.mp3", ready.url)
     }
 
     @Test
     fun globalPinnedPlatformWinsOverTheOriginPlatform() = runBlocking {
-        // 全局「首选平台」是 QQ 且独占：从{{PERSON}}平台点进来的歌也只播 QQ，来源平台不再抢先
+        // 全局「首选平台」是 QQ：从{{PERSON}}平台点进来的歌也先播 QQ，来源平台不插队（#58）
         val source = nativeSource("netease", "wy")
         val grouped = TrackMatcher.withSource(
             TrackMatcher.singleSource(source.song, "网易云音乐"),
@@ -181,7 +184,6 @@ class LxSourceResolverTest {
                     enabledProviders = listOf("netease", "qq"),
                     playbackMode = PlaybackMode.Pinned,
                     pinnedProvider = "qq",
-                    pinnedOnly = true,
                 )
             },
             workDir = { File(".") },

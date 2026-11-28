@@ -757,13 +757,9 @@ internal fun PlaybackSettingsScreen(
         item(key = "modeNote", contentType = "note") {
             SettingsNote(
                 when (aggregation.playbackMode) {
-                    PlaybackMode.Auto -> "对可用的整曲按实际码率选择平台。"
-                    PlaybackMode.Priority -> "按「音乐源」页的顺序尝试已启用的平台。"
-                    PlaybackMode.Pinned -> if (aggregation.pinnedOnly) {
-                        "只使用首选平台，取不到地址时在播放页提示原因。"
-                    } else {
-                        "优先播放首选平台；失败时尝试其他已启用的平台。"
-                    }
+                    PlaybackMode.Auto -> "按码率从高到低选择播放平台。"
+                    PlaybackMode.Priority -> "按「音乐源」页排好的顺序选择播放平台。"
+                    PlaybackMode.Pinned -> "选定平台排最前，平台不可用时按「音乐源」页排好的顺序选择。"
                 },
             )
         }
@@ -790,18 +786,6 @@ internal fun PlaybackSettingsScreen(
                         MusicChip(provider.name, aggregation.pinnedProvider == provider.id) { actions.setPinnedProvider(provider.id) }
                     }
                 }
-            }
-            // 回退到别的平台只会播试听或直接中断，这里给一个明确的独占开关。
-            item(key = "pinnedOnly", contentType = "switch") {
-                SwitchRow(
-                    title = "只用首选平台",
-                    checked = aggregation.pinnedOnly,
-                    onCheckedChange = { actions.setPinnedOnly(it) },
-                    index = 1,
-                    count = 1,
-                    summary = "开启后固定源取不到地址就直接提示，不再回退到其他平台",
-                    icon = Icons.Filled.Shield,
-                )
             }
         }
         // 顺序只在「按顺序」模式下决定播放平台：按音质按码率挑、首选平台认准一个，

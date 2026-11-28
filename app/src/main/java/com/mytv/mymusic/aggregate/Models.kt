@@ -1,11 +1,8 @@
 package com.mytv.mymusic.aggregate
 
 import com.mytv.mymusic.data.APPLE_CARD_KEY
-import com.mytv.mymusic.data.APPLE_PROVIDER
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.catalogProviderId
-import com.mytv.mymusic.data.local.LOCAL_SOURCE
-import com.mytv.mymusic.data.lx.LxPlatform
 import kotlinx.serialization.Serializable
 import java.util.Locale
 
@@ -21,19 +18,14 @@ enum class MatchMethod { Isrc, Meta, Manual, Native }
 @Serializable
 enum class PlaybackMode { Auto, Priority, Pinned }
 
+/**
+ * 一个候选的取流方式。只剩「直连」和「聆澜卡密」：卡密按是否配置自动参与 Apple 曲目的候选，
+ * 不再有按平台的播放方式设置或「仅本次换源」里的手动选择。
+ */
 @Serializable
 enum class PlaybackMethod(val label: String) {
     Direct("平台直连"),
-    Lx("洛雪"),
     AppleCard("聆澜卡密"),
-}
-
-/** 一个平台能用哪些播放方式：换源面板的「仅本次换源」按它列出手动选项。 */
-fun playbackMethodsFor(providerId: String): List<PlaybackMethod> = when {
-    providerId == APPLE_PROVIDER -> listOf(PlaybackMethod.Direct, PlaybackMethod.AppleCard)
-    providerId != LOCAL_SOURCE && LxPlatform.sourceKey(providerId) != null ->
-        listOf(PlaybackMethod.Direct, PlaybackMethod.Lx)
-    else -> listOf(PlaybackMethod.Direct)
 }
 
 @Serializable
@@ -89,13 +81,9 @@ data class TrackSource(
         song.ext.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT),
     ).joinToString(" · ").ifBlank { "音质未知" }
     val actualProviderName: String get() {
-        val name = when (playbackMethod) {
-            PlaybackMethod.Direct -> providerName
-            PlaybackMethod.Lx -> PlaybackMethod.Lx.label
-            PlaybackMethod.AppleCard -> "$providerName · ${PlaybackMethod.AppleCard.label}"
-        }
+        if (playbackMethod == PlaybackMethod.AppleCard) return "$providerName · ${PlaybackMethod.AppleCard.label}"
         val script = song.extra["lx_source"]?.takeIf { it.isNotBlank() }
-        return if (script == null) name else "$name · $script"
+        return if (script == null) providerName else "$providerName · $script"
     }
 }
 
@@ -106,13 +94,6 @@ data class SourcePolicy(
     val allowPreview: Boolean = false,
     /** 自动播放的候选白名单；null 表示不限制，兼容手写策略与现有单测。 */
     val allowedProviders: Set<String>? = null,
-    /**
-     * 固定音源是否独占：只在 [pinnedProvider] 取流，失败就停，不再回退别的平台。
-     * 回退到没有播放权限的平台往往只能播试听，播一秒又断，比直接报错更难理解。
-     */
-    val pinnedOnly: Boolean = false,
-    /** 用户在「仅本次换源」里手动指定的播放方式；null 表示按平台默认方式。 */
-    val manualMethod: PlaybackMethod? = null,
     /** 配了聆澜卡密的 Apple 曲目能否走卡密取流；下载只接受可落盘的音频文件，会关掉它。 */
     val useAppleCard: Boolean = true,
 )
@@ -131,7 +112,6 @@ sealed interface Resolution {
     data class None(
         val attempts: List<Attempt>,
         val deepLink: String = "",
-        val fixedSource: TrackSource? = null,
     ) : Resolution
 }
 
@@ -187,11 +167,6 @@ data class AggregationSettings(
     val playbackMode: PlaybackMode = PlaybackMode.Auto,
     val providerPriority: List<String> = listOf("netease", "qq", "kugou", "kuwo", "migu", "lx", "apple"),
     val pinnedProvider: String? = null,
-    /**
-     * 「固定音源」是否独占：只在 [pinnedProvider] 取流，失败就停，不再回退别的平台。
-     * 默认关，保持原有「先固定、再回退」的行为。
-     */
-    val pinnedOnly: Boolean = false,
     val allowPreview: Boolean = false,
     val matchStrictness: MatchStrictness = MatchStrictness.Strict,
     val showUnavailable: Boolean = true,

@@ -284,6 +284,7 @@ class MusicActions(private val model: MusicViewModel) {
     val boundAccess: kotlinx.coroutines.flow.StateFlow<Map<String, BoundPlaylistAccess>>
         get() = model.boundAccess
     fun playDownload(record: DownloadRecord) = model.playDownloaded(record)
+    fun playDownloads(records: List<DownloadRecord>) = model.playDownloaded(records)
     fun deleteDownload(record: DownloadRecord) = model.deleteDownload(record)
     fun restoreEntry(entry: com.mytv.mymusic.data.PlaylistEntryEntity) =
         model.insertPlaylistEntry(entry.playlistId, entry.position, entry.songKey, entry.payload)
@@ -371,6 +372,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun setCrossfadeMode(value: CrossfadeMode) = model.setCrossfadeMode(value)
     fun setReduceMotion(value: Boolean) = model.setReduceMotion(value)
     fun setVolumeNormalization(value: Boolean) = model.setVolumeNormalization(value)
+    fun setPlayerVolume(value: Int) = model.setPlayerVolume(value)
     fun setAudioQuality(value: AudioQuality) = model.setAudioQuality(value)
     fun toggleAggregateProvider(id: String) = model.toggleAggregateProvider(id)
     fun moveSource(id: String, delta: Int) = model.moveSource(id, delta)

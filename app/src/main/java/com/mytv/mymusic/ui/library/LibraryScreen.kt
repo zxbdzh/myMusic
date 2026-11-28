@@ -361,14 +361,17 @@ private fun PlaylistSourceTabs(
 ) {
     if (!playlists.hasPlatformSources) return
     // 歌单库的「本地」固定出现（哪怕暂时没有本地歌单），平台分组只在有绑定歌单时才有 tab
-    PlaylistGroupTabs(
-        groups = listOf("") + playlists.groups.keys.filter { it.isNotBlank() },
-        selected = playlists.source,
-        providers = providers,
-        onSelect = playlists.selectSource,
-        modifier = modifier,
-        focus = focus,
-    )
+    Column(modifier) {
+        PlaylistGroupTabs(
+            groups = listOf("") + playlists.groups.keys.filter { it.isNotBlank() },
+            selected = playlists.source,
+            providers = providers,
+            onSelect = playlists.selectSource,
+            focus = focus,
+        )
+        // tab 行下面留一口气，不要和内页第一张卡片贴在一起
+        Spacer(Modifier.height(12.dp))
+    }
 }
 
 private fun LazyListScope.libraryEntryItems(

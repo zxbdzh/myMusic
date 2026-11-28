@@ -381,6 +381,7 @@ data class MusicUiState(
     val loginProviderId: String = "",
     val accountProfiles: Map<String, AccountProfile> = emptyMap(),
     val favoriteSync: Map<String, FavoriteSyncPreference> = emptyMap(),
+    val favoriteSyncEnabled: Boolean = true,
     val ai: AiSettings = AiSettings(),
     /**
      * 登录态已失效的平台（汽水扫码会话过期后会出现在这里）：账号卡显示
@@ -734,6 +735,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             searchHistory = settings.searchHistory,
             accountProfiles = profiles,
             favoriteSync = settings.favoriteSync,
+            favoriteSyncEnabled = settings.favoriteSyncEnabled,
             ai = settings.ai,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MusicUiState())
@@ -3283,6 +3285,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         app.settings.saveAiSettings(settings)
     }
 
+    internal suspend fun setFavoriteSyncEnabled(enabled: Boolean) {
+        app.settings.favoriteSyncEnabled(enabled)
+    }
+
     /** 本地歌单和绑定平台歌单都参与候选；绑定歌单只读样本，实际加歌仍走原有的绑定歌单写入流程。 */
     internal suspend fun aiSuggestPlaylist(song: Song): AiSuggestion {
         val settings = app.settings.state.first().ai
@@ -3703,12 +3709,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (add) uploadPrompt("已加入收藏", listOf(song))?.let { _events.tryEmit(it) }
 
         val target = previous?.let { runCatching { it.song(json) }.getOrNull() } ?: song
-        val write = FavoriteSyncWrite.forSong(
-            target,
-            NativeProviders.get(target.source),
-            settings.cookies[target.source].orEmpty(),
-            settings.favoriteSync[target.source] ?: FavoriteSyncPreference(),
-        )
+        val write = if (settings.favoriteSyncEnabled) {
+            FavoriteSyncWrite.forSong(
+                target,
+                NativeProviders.get(target.source),
+                settings.cookies[target.source].orEmpty(),
+                settings.favoriteSync[target.source] ?: FavoriteSyncPreference(),
+            )
+        } else {
+            null
+        }
         val platformJob = enqueueFavoriteWrite(write, target, add, reportFailure)
         FavoriteChange(previous?.let { FavoriteUndo(it, now, write) }, platformJob)
     }

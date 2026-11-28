@@ -238,6 +238,7 @@ class MusicActions(private val model: MusicViewModel) {
         playlist: Playlist?,
         cookie: String,
     ) = model.saveFavoriteSync(providerId, mode, playlist, cookie)
+    internal suspend fun setFavoriteSyncEnabled(enabled: Boolean) = model.setFavoriteSyncEnabled(enabled)
     internal suspend fun saveAiSettings(settings: com.mytv.mymusic.data.ai.AiSettings) =
         model.saveAiSettings(settings)
     internal suspend fun aiSuggestPlaylist(song: Song): com.mytv.mymusic.data.ai.AiSuggestion =

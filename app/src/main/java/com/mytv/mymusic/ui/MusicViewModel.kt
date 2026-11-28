@@ -3283,11 +3283,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         app.settings.saveAiSettings(settings)
     }
 
-    /** 只把纯本地歌单当候选；绑定平台歌单涉及写回和只读判断，v1 先不混进来。 */
+    /** 本地歌单和绑定平台歌单都参与候选；绑定歌单只读样本，实际加歌仍走原有的绑定歌单写入流程。 */
     internal suspend fun aiSuggestPlaylist(song: Song): AiSuggestion {
         val settings = app.settings.state.first().ai
         val inputs = localPlaylists.value
-            .filterNot { it.bound }
             .map { playlist ->
                 val tracks = libraryDao.entriesOnce(playlist.id)
                     .asSequence()
@@ -3298,7 +3297,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 AiPlaylistInput(playlist.id, playlist.name, playlist.trackCount, tracks)
             }
         val candidates = AiCandidates.build(inputs)
-        if (candidates.isEmpty()) throw AiSuggestionException("还没有可推荐的本地歌单")
+        if (candidates.isEmpty()) throw AiSuggestionException("还没有可推荐的歌单")
         return AiClient().suggest(settings, AiSong(song.name, song.artist, song.album), candidates)
     }
 

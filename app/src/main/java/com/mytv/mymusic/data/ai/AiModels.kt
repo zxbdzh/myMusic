@@ -2,9 +2,9 @@ package com.mytv.mymusic.data.ai
 
 import kotlinx.serialization.Serializable
 
-/** 网页搜索来源：关闭 / 聊天服务自带 / Tavily。 */
+/** 网页搜索来源：关闭 / 聊天服务自带 / Tavily / AnySearch。 */
 @Serializable
-enum class AiWebSearchMode { Off, Native, Tavily }
+enum class AiWebSearchMode { Off, Native, Tavily, AnySearch }
 
 /**
  * AI 歌单推荐的配置。API Key 先跟现有 Cookie 一样存本机，设置页需要明确提示；
@@ -20,6 +20,7 @@ data class AiSettings(
     val promptTemplate: String = "",
     val webSearch: AiWebSearchMode = AiWebSearchMode.Off,
     val tavilyApiKey: String = "",
+    val anySearchApiKey: String = "",
 ) {
     val configured: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
 }

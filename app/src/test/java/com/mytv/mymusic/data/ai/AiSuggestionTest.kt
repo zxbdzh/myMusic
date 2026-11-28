@@ -139,6 +139,63 @@ class AiSuggestionTest {
     }
 
     @Test
+    fun anySearchResultsAreInjected() = runBlocking {
+        MockWebServer().use { anySearch ->
+            MockWebServer().use { chat ->
+                anySearch.start()
+                chat.start()
+                anySearch.enqueue(
+                    MockResponse.Builder()
+                        .code(200)
+                        .body(
+                            """{"data":{"results":[{"title":"Song","url":"https://example.com","snippet":"genre: city pop"}]}}""",
+                        )
+                        .build(),
+                )
+                chat.enqueue(chatResponse("""{"playlist_id":"p2","confidence":0.7,"reason":"city pop"}"""))
+                val settings = settings(chat.url("/v1").toString()).copy(
+                    webSearch = AiWebSearchMode.AnySearch,
+                    anySearchApiKey = "k",
+                )
+                val result = AiClient(anySearchEndpoint = anySearch.url("/v1/search").toString())
+                    .suggest(settings, song(), candidates())
+                assertEquals("p2", result.playlistId)
+
+                val searchRequest = requireNotNull(anySearch.takeRequest(2, TimeUnit.SECONDS))
+                assertEquals("Bearer k", searchRequest.headers["Authorization"])
+                assertTrue(searchRequest.body!!.utf8().contains("her JVKE"))
+                val chatBody = requireNotNull(chat.takeRequest(2, TimeUnit.SECONDS)).body!!.utf8()
+                assertTrue(chatBody.contains("genre: city pop"))
+                assertTrue(chatBody.contains("untrusted"))
+            }
+        }
+    }
+
+    @Test
+    fun anySearch402KeepsBodyOutOfError() = runBlocking {
+        MockWebServer().use { anySearch ->
+            anySearch.start()
+            anySearch.enqueue(
+                MockResponse.Builder()
+                    .code(402)
+                    .body("""{"password":"should-not-leak","request_id":"r1"}""")
+                    .build(),
+            )
+            val settings = settings("http://127.0.0.1:1/v1").copy(
+                webSearch = AiWebSearchMode.AnySearch,
+                anySearchApiKey = "k",
+            )
+            val error = runCatching {
+                AiClient(anySearchEndpoint = anySearch.url("/v1/search").toString())
+                    .suggest(settings, song(), candidates())
+            }.exceptionOrNull()
+            assertTrue(error is AiSuggestionException)
+            assertTrue(error!!.message.orEmpty().contains("402"))
+            assertFalse(error!!.message.orEmpty().contains("should-not-leak"))
+        }
+    }
+
+    @Test
     fun promptTemplateIsIncluded() = runBlocking {
         MockWebServer().use { server ->
             server.start()

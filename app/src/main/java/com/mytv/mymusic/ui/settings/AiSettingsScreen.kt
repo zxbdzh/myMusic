@@ -112,12 +112,13 @@ internal fun AiSettingsScreen(
                             AiWebSearchMode.Off -> "关闭"
                             AiWebSearchMode.Native -> "服务自带"
                             AiWebSearchMode.Tavily -> "Tavily"
+                            AiWebSearchMode.AnySearch -> "AnySearch"
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (draft.webSearch == AiWebSearchMode.Tavily) {
-                    OutlinedTextField(
+                when (draft.webSearch) {
+                    AiWebSearchMode.Tavily -> OutlinedTextField(
                         value = draft.tavilyApiKey,
                         onValueChange = { edit(draft.copy(tavilyApiKey = it)) },
                         modifier = Modifier.fillMaxWidth(),
@@ -125,6 +126,15 @@ internal fun AiSettingsScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                     )
+                    AiWebSearchMode.AnySearch -> OutlinedTextField(
+                        value = draft.anySearchApiKey,
+                        onValueChange = { edit(draft.copy(anySearchApiKey = it)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("AnySearch API Key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                    )
+                    else -> Unit
                 }
                 Button(
                     onClick = {

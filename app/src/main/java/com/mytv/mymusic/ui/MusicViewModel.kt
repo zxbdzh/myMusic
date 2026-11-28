@@ -191,7 +191,6 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -3662,6 +3661,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val favoriteMutex = Mutex()
     private val favoriteWrites = FavoriteWriteQueue(viewModelScope)
     private val aiClassifyJobs = ConcurrentHashMap<String, Job>()
+    /** AI 曲风歌单只在本机增删，和平台歌单写回分开，避免网络慢时卡住收藏。 */
+    private val aiPlaylistMutex = Mutex()
 
     fun toggleFavorite(song: Song) = viewModelScope.launch { changeFavorite(favoriteWriteSong(song)) }
 
@@ -3731,7 +3732,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             emptyList()
         } else {
             // 先停掉还在跑的自动分类，免得移出之后又被异步加回去
-            aiClassifyJobs.remove(target.key)?.cancelAndJoin()
+            aiClassifyJobs.remove(target.key)?.cancel()
             removeFromAiGenrePlaylists(target)
         }
         val write = if (settings.favoriteSyncEnabled) {
@@ -3772,7 +3773,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun addToAiGenrePlaylist(song: Song, genre: AiGenre) {
-        playlistMutex.withLock {
+        aiPlaylistMutex.withLock {
             if (app.database.dao().savedSong("favorite", song.key) == null) return@withLock
             val existing = libraryDao.playlistsOnce()
                 .firstOrNull { !it.bound && it.deletedAt == null && it.name == genre.playlistName }
@@ -3799,7 +3800,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 取消收藏时把歌从所有 AI 曲风歌单移出，返回原条目供撤销恢复。 */
-    private suspend fun removeFromAiGenrePlaylists(song: Song): List<AiFavoriteRemoval> = playlistMutex.withLock {
+    private suspend fun removeFromAiGenrePlaylists(song: Song): List<AiFavoriteRemoval> = aiPlaylistMutex.withLock {
         val removals = mutableListOf<AiFavoriteRemoval>()
         val now = System.currentTimeMillis()
         libraryDao.playlistsOnce()
@@ -3822,7 +3823,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun restoreAiFavorite(removals: List<AiFavoriteRemoval>) {
         if (removals.isEmpty()) return
-        playlistMutex.withLock {
+        aiPlaylistMutex.withLock {
             removals.groupBy { it.playlistId }.forEach { (playlistId, items) ->
                 if (libraryDao.playlistOnce(playlistId) == null) return@forEach
                 val entries = libraryDao.entriesOnce(playlistId).toMutableList()

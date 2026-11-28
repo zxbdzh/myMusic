@@ -46,8 +46,8 @@ internal fun AiSettingsScreen(
     SettingsPage(SettingsSection.Ai, embedded, onBack) {
         item(key = "aiNote", contentType = "note") {
             SettingsNote(
-                "AI 推荐只在你点「AI 推荐」时调用。歌曲名、艺人、专辑、歌单名和少量样本会发送到你填写的地址；" +
-                    "API Key 只保存在本机设置里。",
+                "点「AI 推荐」时才会请求模型；开启「收藏时自动分曲风」后，每次收藏还会额外调用一次。" +
+                    "歌曲名、艺人、专辑、歌单名和少量样本会发送到你填写的地址；API Key 只保存在本机设置里。",
             )
         }
         item(key = "aiForm", contentType = "settingRow") {
@@ -65,6 +65,25 @@ internal fun AiSettingsScreen(
                         )
                     }
                     Switch(checked = draft.enabled, onCheckedChange = { edit(draft.copy(enabled = it)) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("收藏时自动分曲风", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            when {
+                                !draft.enabled -> "先开启 AI 推荐"
+                                !draft.configured -> "先填写 Base URL 和 Model"
+                                else -> "收藏后自动加入「AI 曲风 · 曲风」歌单，取消收藏会移出"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = draft.autoClassifyOnFavorite,
+                        onCheckedChange = { edit(draft.copy(autoClassifyOnFavorite = it)) },
+                        enabled = draft.enabled && draft.configured,
+                    )
                 }
                 OutlinedTextField(
                     value = draft.baseUrl,
@@ -95,7 +114,7 @@ internal fun AiSettingsScreen(
                     onValueChange = { edit(draft.copy(promptTemplate = it)) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("分类样板（可选）") },
-                    placeholder = { Text("例如：优先按语言、年代和场景分类；不确定时不要硬选。") },
+                    placeholder = { Text("例如：不确定时归入其他；粤语流行归流行。") },
                     minLines = 3,
                     maxLines = 6,
                 )

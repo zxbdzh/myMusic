@@ -34,29 +34,33 @@ class AiClient(
         if (!settings.configured) throw AiSuggestionException("请先在设置中填写 AI 地址和模型")
         if (candidates.isEmpty()) return AiSuggestion("", 0.0, "")
 
-        val web = when (settings.webSearch) {
-            AiWebSearchMode.Tavily -> searchTavily(settings.tavilyApiKey, song)
-            AiWebSearchMode.AnySearch -> searchAnySearch(settings.anySearchApiKey, song)
-            else -> emptyList()
-        }
-        val content = complete(
-            settings = settings,
-            song = song,
-            candidates = candidates,
-            web = web,
-            nativeWeb = settings.webSearch == AiWebSearchMode.Native,
-        )
+        val content = complete(settings, messages(settings, song, candidates), nativeWeb(settings))
         return AiPrompt.parse(content, candidates)
     }
 
-    private suspend fun complete(
+    /** 收藏自动分类：只让模型从固定曲风里选一个，避免自由文本把歌单越分越碎。 */
+    suspend fun classifyGenre(settings: AiSettings, song: AiSong): AiGenreSuggestion {
+        if (!settings.enabled) throw AiSuggestionException("AI 推荐未开启")
+        if (!settings.configured) throw AiSuggestionException("请先在设置中填写 AI 地址和模型")
+        val web = webResults(settings, song)
+        val messages = buildJsonArray {
+            add(message("system", AiPrompt.genreSystemPrompt(settings.promptTemplate)))
+            if (web.isNotEmpty()) {
+                add(message("system", AiPrompt.webGuard()))
+                add(message("system", AiPrompt.webContext(web)))
+            }
+            add(message("user", AiPrompt.genreUserPrompt(song)))
+        }
+        return AiPrompt.parseGenre(complete(settings, messages, nativeWeb(settings)))
+    }
+
+    private suspend fun messages(
         settings: AiSettings,
         song: AiSong,
         candidates: List<AiCandidate>,
-        web: List<AiWebResult>,
-        nativeWeb: Boolean,
-    ): String {
-        val messages = buildJsonArray {
+    ): JsonArray {
+        val web = webResults(settings, song)
+        return buildJsonArray {
             add(message("system", AiPrompt.systemPrompt(settings.promptTemplate)))
             if (web.isNotEmpty()) {
                 add(message("system", AiPrompt.webGuard()))
@@ -64,6 +68,23 @@ class AiClient(
             }
             add(message("user", AiPrompt.userPrompt(song, candidates)))
         }
+    }
+
+    private suspend fun webResults(settings: AiSettings, song: AiSong): List<AiWebResult> =
+        when (settings.webSearch) {
+            AiWebSearchMode.Tavily -> searchTavily(settings.tavilyApiKey, song)
+            AiWebSearchMode.AnySearch -> searchAnySearch(settings.anySearchApiKey, song)
+            else -> emptyList()
+        }
+
+    private fun nativeWeb(settings: AiSettings): Boolean =
+        settings.webSearch == AiWebSearchMode.Native
+
+    private suspend fun complete(
+        settings: AiSettings,
+        messages: JsonArray,
+        nativeWeb: Boolean,
+    ): String {
         val headers = mutableMapOf("Content-Type" to "application/json; charset=utf-8")
         if (settings.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${settings.apiKey}"
 

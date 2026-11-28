@@ -204,6 +204,9 @@ sealed interface UiEvent {
      * [ids] 是要提示上传的那几首的本地身份，点了打开上传面板。只提示，从不自动上传。
      */
     data class UploadPrompt(val text: String, val ids: List<String>) : UiEvent
+
+    /** 收藏自动分了曲风：提示条带“撤销”，点了把歌从对应曲风歌单移出。 */
+    data class AiClassified(val text: String, val playlistId: String, val song: Song) : UiEvent
 }
 
 data class LinkPreview(val link: Boolean, val text: String)

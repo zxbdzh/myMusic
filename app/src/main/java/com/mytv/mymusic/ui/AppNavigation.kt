@@ -329,6 +329,16 @@ fun MyMusicApp(model: MusicViewModel) {
                     )
                     if (result == SnackbarResult.ActionPerformed) model.openUploadSheet(event.ids)
                 }
+                is UiEvent.AiClassified -> launch {
+                    val result = snackbar.showSnackbar(
+                        message = event.text,
+                        actionLabel = "撤销",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        actions.removeSongFromPlaylist(event.playlistId, event.song)
+                    }
+                }
             }
         }
     }

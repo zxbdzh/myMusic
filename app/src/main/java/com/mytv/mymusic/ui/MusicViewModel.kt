@@ -61,8 +61,10 @@ import com.mytv.mymusic.data.FavoriteSyncMode
 import com.mytv.mymusic.data.FavoriteSyncPreference
 import com.mytv.mymusic.data.FavoriteSyncWrite
 import com.mytv.mymusic.data.FavoriteWriteQueue
+import com.mytv.mymusic.data.ai.AI_GENRE_PLAYLIST_PREFIX
 import com.mytv.mymusic.data.ai.AiCandidates
 import com.mytv.mymusic.data.ai.AiClient
+import com.mytv.mymusic.data.ai.AiGenre
 import com.mytv.mymusic.data.ai.AiPlaylistInput
 import com.mytv.mymusic.data.ai.AiSettings
 import com.mytv.mymusic.data.ai.AiSong
@@ -189,6 +191,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -3644,12 +3647,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         songs.firstOrNull()?.let { play(it, songs) }
     }
 
-    internal class FavoriteUndo(val saved: SavedSong, val removedAt: Long, val write: FavoriteSyncWrite?)
+    internal class FavoriteUndo(
+        val saved: SavedSong,
+        val removedAt: Long,
+        val write: FavoriteSyncWrite?,
+        val aiRemovals: List<AiFavoriteRemoval> = emptyList(),
+    )
+
+    /** 取消收藏时从 AI 曲风歌单移出的原条目；撤销收藏按原位置插回。 */
+    internal class AiFavoriteRemoval(val playlistId: String, val entry: PlaylistEntryEntity)
 
     private class FavoriteChange(val undo: FavoriteUndo?, val platformJob: Job?)
 
     private val favoriteMutex = Mutex()
     private val favoriteWrites = FavoriteWriteQueue(viewModelScope)
+    private val aiClassifyJobs = ConcurrentHashMap<String, Job>()
 
     fun toggleFavorite(song: Song) = viewModelScope.launch { changeFavorite(favoriteWriteSong(song)) }
 
@@ -3681,6 +3693,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (!restored) return@withLock
             app.sync.onLocalChange()
+            restoreAiFavorite(undo.aiRemovals)
             runCatching { undo.saved.song(json) }.getOrNull()?.let { song ->
                 enqueueFavoriteWrite(undo.write, song, add = true) { message(it, error = true) }
             }
@@ -3713,6 +3726,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (add) uploadPrompt("已加入收藏", listOf(song))?.let { _events.tryEmit(it) }
 
         val target = previous?.let { runCatching { it.song(json) }.getOrNull() } ?: song
+        val aiRemovals = if (add) {
+            scheduleAiFavoriteClassify(target, settings.ai)
+            emptyList()
+        } else {
+            // 先停掉还在跑的自动分类，免得移出之后又被异步加回去
+            aiClassifyJobs.remove(target.key)?.cancelAndJoin()
+            removeFromAiGenrePlaylists(target)
+        }
         val write = if (settings.favoriteSyncEnabled) {
             FavoriteSyncWrite.forSong(
                 target,
@@ -3724,7 +3745,100 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
         val platformJob = enqueueFavoriteWrite(write, target, add, reportFailure)
-        FavoriteChange(previous?.let { FavoriteUndo(it, now, write) }, platformJob)
+        FavoriteChange(previous?.let { FavoriteUndo(it, now, write, aiRemovals) }, platformJob)
+    }
+
+    /** 收藏后的自动分类不挡收藏本身：失败只记日志，用户仍可手动用「AI 推荐」。 */
+    private fun scheduleAiFavoriteClassify(song: Song, settings: AiSettings) {
+        aiClassifyJobs.remove(song.key)?.cancel()
+        if (!settings.enabled || !settings.configured || !settings.autoClassifyOnFavorite) return
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            val suggestion = try {
+                AiClient().classifyGenre(settings, AiSong(song.name, song.artist, song.album))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AppLog.w("AiClassify", "classify failed for ${song.key}: ${error.message}")
+                return@launch
+            }
+            // 等模型返回时用户可能已经取消收藏，不能把歌又加回去
+            if (app.database.dao().savedSong("favorite", song.key) == null) return@launch
+            addToAiGenrePlaylist(song, suggestion.genre)
+        }
+        aiClassifyJobs[song.key] = job
+        job.invokeOnCompletion {
+            if (aiClassifyJobs[song.key] === job) aiClassifyJobs.remove(song.key)
+        }
+    }
+
+    private suspend fun addToAiGenrePlaylist(song: Song, genre: AiGenre) {
+        playlistMutex.withLock {
+            if (app.database.dao().savedSong("favorite", song.key) == null) return@withLock
+            val existing = libraryDao.playlistsOnce()
+                .firstOrNull { !it.bound && it.deletedAt == null && it.name == genre.playlistName }
+            val entries = existing?.let { libraryDao.entriesOnce(it.id) }.orEmpty()
+            if (entries.any { it.songKey == song.key }) return@withLock
+            val id = existing?.id ?: UUID.randomUUID().toString()
+            if (existing == null) {
+                val now = System.currentTimeMillis()
+                libraryDao.putPlaylist(
+                    PlaylistEntity(
+                        id = id,
+                        name = genre.playlistName,
+                        createdAt = now,
+                        updatedAt = now,
+                        dirty = true,
+                    )
+                )
+            }
+            libraryDao.replaceEntries(id, prependPlaylistEntries(id, entries, listOf(song), ::entryOf))
+            libraryDao.markDirty(id, System.currentTimeMillis())
+            app.sync.onLocalChange()
+            _events.tryEmit(UiEvent.AiClassified("AI 已归入「${genre.playlistName}」", id, song))
+        }
+    }
+
+    /** 取消收藏时把歌从所有 AI 曲风歌单移出，返回原条目供撤销恢复。 */
+    private suspend fun removeFromAiGenrePlaylists(song: Song): List<AiFavoriteRemoval> = playlistMutex.withLock {
+        val removals = mutableListOf<AiFavoriteRemoval>()
+        val now = System.currentTimeMillis()
+        libraryDao.playlistsOnce()
+            .filter { !it.bound && it.deletedAt == null && it.name.startsWith(AI_GENRE_PLAYLIST_PREFIX) }
+            .forEach { playlist ->
+                val entries = libraryDao.entriesOnce(playlist.id)
+                val matched = entries.filter { it.songKey == song.key }
+                if (matched.isEmpty()) return@forEach
+                libraryDao.replaceEntries(
+                    playlist.id,
+                    entries.filterNot { it.songKey == song.key }
+                        .mapIndexed { index, entry -> entry.copy(position = index) },
+                )
+                libraryDao.markDirty(playlist.id, now)
+                matched.forEach { removals += AiFavoriteRemoval(playlist.id, it) }
+            }
+        if (removals.isNotEmpty()) app.sync.onLocalChange()
+        removals
+    }
+
+    private suspend fun restoreAiFavorite(removals: List<AiFavoriteRemoval>) {
+        if (removals.isEmpty()) return
+        playlistMutex.withLock {
+            removals.groupBy { it.playlistId }.forEach { (playlistId, items) ->
+                if (libraryDao.playlistOnce(playlistId) == null) return@forEach
+                val entries = libraryDao.entriesOnce(playlistId).toMutableList()
+                for (item in items.sortedBy { it.entry.position }) {
+                    if (entries.any { it.songKey == item.entry.songKey }) continue
+                    val at = item.entry.position.coerceIn(0, entries.size)
+                    entries.add(at, item.entry.copy(position = at))
+                }
+                libraryDao.replaceEntries(
+                    playlistId,
+                    entries.withIndex().map { (index, entry) -> entry.copy(position = index) },
+                )
+                libraryDao.markDirty(playlistId, System.currentTimeMillis())
+            }
+            app.sync.onLocalChange()
+        }
     }
 
     private fun enqueueFavoriteWrite(

@@ -224,6 +224,47 @@ class AiSuggestionTest {
         assertEquals(AiCandidates.MAX_SAMPLE_CHARS, result.first().samples.first().length)
     }
 
+    @Test
+    fun parsesGenreAndRejectsUnknown() {
+        val parsed = AiPrompt.parseGenre("""{"genre":"电子","confidence":0.8,"reason":"合成器"}""")
+        assertEquals(AiGenre.Electronic, parsed.genre)
+        assertEquals(0.8, parsed.confidence, 0.001)
+
+        val fenced = AiPrompt.parseGenre(
+            """
+            ```json
+            {"genre":"R&B","confidence":0.5,"reason":"节奏"}
+            ```
+            """.trimIndent(),
+        )
+        assertEquals(AiGenre.Rnb, fenced.genre)
+
+        val error = runCatching { AiPrompt.parseGenre("""{"genre":"随便编的"}""") }.exceptionOrNull()
+        assertTrue(error is AiSuggestionException)
+    }
+
+    @Test
+    fun genrePlaylistNameUsesFixedPrefix() {
+        assertEquals("AI 曲风 · 摇滚", AiGenre.Rock.playlistName)
+        assertTrue(AiGenre.Rock.playlistName.startsWith(AI_GENRE_PLAYLIST_PREFIX))
+    }
+
+    @Test
+    fun classifyGenreSendsTemplateAndParsesResult() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(chatResponse("""{"genre":"爵士","confidence":0.9,"reason":"摇摆节奏"}"""))
+            val settings = settings(server.url("/v1").toString()).copy(promptTemplate = "不确定时归入其他")
+            val result = AiClient().classifyGenre(settings, song())
+            assertEquals(AiGenre.Jazz, result.genre)
+            assertEquals(0.9, result.confidence, 0.001)
+
+            val body = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body!!.utf8()
+            assertTrue(body.contains("不确定时归入其他"))
+            assertTrue(body.contains("爵士"))
+        }
+    }
+
     private fun settings(baseUrl: String) =
         AiSettings(enabled = true, baseUrl = baseUrl, model = "test-model")
 

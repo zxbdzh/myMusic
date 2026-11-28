@@ -70,12 +70,9 @@ class SourceResolver(
         val preferred = track.playbackPlatform?.takeIf { it in preferences }
         // 自动播放只允许已启用的音乐源；用户显式固定的平台和本地源永远允许
         val allowed = (available.filter { it in current.enabledProviders } + listOfNotNull(pinned, preferred) + LOCAL_SOURCE).toSet()
-        val origin = if (track.playbackPlatform == null && current.playbackMode == PlaybackMode.Priority && preferences.isNotEmpty()) {
-            null
-        } else track.sources.firstOrNull()?.providerId
         return SourcePolicy(
             mode = current.playbackMode,
-            priority = current.playbackOrder(available, origin, pinned),
+            priority = current.playbackOrder(available, pinned),
             pinnedProvider = pinned,
             allowPreview = current.allowPreview,
             allowedProviders = allowed,

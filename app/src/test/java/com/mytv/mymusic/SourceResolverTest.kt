@@ -647,14 +647,16 @@ class SourceResolverTest {
     }
 
     @Test
-    fun enabledOriginIsPlacedFirstByBuildPolicy() {
+    fun buildPolicyKeepsTheEnabledOrderEvenForTheOriginPlatform() {
+        // 这首歌从酷狗列表点进来（第一个源是酷狗），「按顺序」仍先试用户排在前面的{{PERSON}}：
+        // 来源平台不再插到用户顺序之前
         val netease = TrackSource("netease", "网易云音乐", song("n1", "netease", url = "https://example.com/a.mp3"))
         val kugou = TrackSource("kugou", "酷狗音乐", song("k1", "kugou", url = "https://example.com/c.mp3"))
         val target = track(listOf(kugou, netease))
         val resolver = policyResolver(AggregationSettings(enabledProviders = listOf("netease", "kugou")))
         val policy = resolver.buildPolicy(target)
-        assertEquals(listOf("kugou", "netease"), policy.priority)
-        assertEquals(listOf("kugou", "netease"), resolver.orderCandidates(target, null, emptySet(), policy).map { it.providerId })
+        assertEquals(listOf("netease", "kugou"), policy.priority)
+        assertEquals(listOf("netease", "kugou"), resolver.orderCandidates(target, null, emptySet(), policy).map { it.providerId })
     }
 
     // ---------- 手写策略：云听这类没有开关的音源由调用方显式放行 ----------

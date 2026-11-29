@@ -183,8 +183,11 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import androidx.work.WorkInfo
 import com.mytv.mymusic.BackgroundWork
+import com.mytv.mymusic.data.share.ShareLinkCheck
 import com.mytv.mymusic.data.share.SharePublishEvent
+import com.mytv.mymusic.data.share.SharePublishPhase
 import com.mytv.mymusic.data.share.SharePublishState
+import com.mytv.mymusic.data.share.ShareState
 import com.mytv.mymusic.data.share.reduce
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -7059,95 +7062,197 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         app.secretStore.removeSecret(com.mytv.mymusic.data.share.shareTokenName(origin))
     }
 
-    private var sharePublishJob: Job? = null
-    private val _sharePublish = MutableStateFlow(SharePublishState())
+    private val sharePublishJobs = mutableMapOf<String, Job>()
 
-    /** 分享页「在线听歌」区块的状态：由发布任务的事件推进，离开分享页也继续。 */
-    internal val sharePublish: StateFlow<SharePublishState> = _sharePublish
+    /** 按内容快照分开的发布状态：换歌/改选句/改片段后不会看到上一份内容的「可收听」。 */
+    private val _sharePublish = MutableStateFlow<Map<String, SharePublishState>>(emptyMap())
+    internal val sharePublish: StateFlow<Map<String, SharePublishState>> = _sharePublish
+
+    private fun sharePublishState(key: String): SharePublishState =
+        _sharePublish.value[key] ?: SharePublishState(snapshotKey = key)
+
+    /** 状态机的唯一入口：读当前快照、推进事件、写回；返回推进后的状态。 */
+    private fun dispatchShare(key: String, event: SharePublishEvent): SharePublishState {
+        val next = sharePublishState(key).reduce(event) {
+            com.mytv.mymusic.data.share.newShareIdempotencyKey()
+        }
+        _sharePublish.update { it + (key to next) }
+        return next
+    }
 
     /**
-     * 发布一次在线分享：先在应用进程里准备音频（与下载同一条取流路径），再交给 WorkManager 上传。
+     * 发布一次在线分享：先查服务端有没有同一份内容，再在应用进程里准备音频（与下载同一条取流路径），
+     * 最后交给 WorkManager 上传。
      *
      * 准备阶段要用当前登录态与解析器，离不开应用进程；上传阶段不依赖界面，用户离开分享页也能继续。
+     * 同一内容正在发布或已经可收听时直接返回，连点不会建出第二份分享。
      */
-    internal fun publishShare(
-        song: Song,
-        lines: List<com.mytv.mymusic.data.share.ShareLyricSource>,
-        selectedIndexes: Set<Int>,
-        template: com.mytv.mymusic.data.ShareCardStyle,
-        mode: com.mytv.mymusic.data.share.ShareMode,
-        clip: com.mytv.mymusic.data.share.ShareClipRange?,
-    ) = viewModelScope.launch {
-        // 服务端解码失败常常是这一次传上去的文件不完整：自动重下一次（新幂等键）再试一遍
-        runPublish(song, lines, selectedIndexes, template, mode, clip, allowServerRetry = true)
+    internal fun publishShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = viewModelScope.launch {
+        val key = draft.contentKey()
+        val state = sharePublishState(key)
+        if (state.busy) {
+            message("这条分享正在发布，完成后会自动更新")
+            return@launch
+        }
+        if (state.phase == SharePublishPhase.Ready && state.url.isNotBlank()) {
+            message("听歌链接已经可用")
+            return@launch
+        }
+        runPublish(draft, key, automaticRetry = false, allowProcessingRetry = true)
+    }
+
+    /**
+     * 进入分享页时先问一次服务端：同一份内容已经发布过就直接显示原链接，不重复下载和上传。
+     * 这里失败保持安静（界面仍是「未发布」），用户点发布时再显示具体原因。
+     */
+    internal fun restoreShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = viewModelScope.launch {
+        val key = draft.contentKey()
+        val state = sharePublishState(key)
+        if (state.busy || state.phase == SharePublishPhase.Ready) return@launch
+        val origin = com.mytv.mymusic.data.share.normalizeShareServerUrl(settingsState.value.share.serverUrl) ?: return@launch
+        val token = app.secretStore.secret(com.mytv.mymusic.data.share.shareTokenName(origin)).orEmpty()
+        if (token.isBlank()) return@launch
+        // 封面取图失败（网络、解码）不能打断查复用；没有封面也能匹配无封面的旧分享
+        val cover = runCatching { com.mytv.mymusic.data.share.prepareShareCover(app, draft.song) }.getOrNull()
+        val metadata = runCatching { com.mytv.mymusic.data.share.buildShareMetadata(draft, cover?.hash) }.getOrNull() ?: return@launch
+        val reused = runCatching {
+            com.mytv.mymusic.data.share.ShareServiceClient(origin, token, http).reuse(metadata)
+        }.getOrNull() ?: return@launch
+        if (reused.state == ShareState.Ready && reused.url.isNotBlank()) {
+            cover?.file?.delete()
+            dispatchShare(key, SharePublishEvent.Restored(key, reused.id, reused.url))
+        }
+    }
+
+    /**
+     * 领取链接前再向服务端确认一次：已撤销/过期的地址不能交给系统分享面板。
+     * 明确失效时顺便把这次内容标成过期，界面重试会生成新链接；网络原因返回 [ShareLinkCheck.Unknown]，
+     * 不贸然重发。
+     */
+    internal suspend fun verifyShareLink(key: String, shareId: String, url: String): ShareLinkCheck {
+        if (shareId.isBlank() || url.isBlank()) return ShareLinkCheck.Invalid
+        val origin = com.mytv.mymusic.data.share.normalizeShareServerUrl(settingsState.value.share.serverUrl)
+            ?: return ShareLinkCheck.Unknown
+        val token = app.secretStore.secret(com.mytv.mymusic.data.share.shareTokenName(origin)).orEmpty()
+        if (token.isBlank()) return ShareLinkCheck.Unknown
+        val detail = runCatching {
+            com.mytv.mymusic.data.share.ShareServiceClient(origin, token, http).get(shareId)
+        }.getOrElse { return ShareLinkCheck.Unknown }
+        if (detail.state == ShareState.Ready && detail.url == url) return ShareLinkCheck.Valid
+        dispatchShare(key, SharePublishEvent.Expire)
+        return ShareLinkCheck.Invalid
     }
 
     private suspend fun runPublish(
-        song: Song,
-        lines: List<com.mytv.mymusic.data.share.ShareLyricSource>,
-        selectedIndexes: Set<Int>,
-        template: com.mytv.mymusic.data.ShareCardStyle,
-        mode: com.mytv.mymusic.data.share.ShareMode,
-        clip: com.mytv.mymusic.data.share.ShareClipRange?,
-        allowServerRetry: Boolean,
+        draft: com.mytv.mymusic.data.share.SharePublishDraft,
+        key: String,
+        automaticRetry: Boolean,
+        allowProcessingRetry: Boolean,
     ) {
         val context = getApplication<Application>()
         val origin = com.mytv.mymusic.data.share.normalizeShareServerUrl(settingsState.value.share.serverUrl)
         if (origin == null) {
+            dispatchShare(key, SharePublishEvent.Failed("先在设置 › 在线分享里填写分享服务地址", key))
             message("先在设置 › 在线分享里填写分享服务地址", error = true)
             return
         }
-        val metadata = runCatching {
-            com.mytv.mymusic.data.share.buildShareMetadata(
-                song = song,
-                style = template,
-                lines = lines,
-                selectedIndexes = selectedIndexes,
-                durationMs = song.duration.coerceAtLeast(0) * 1000L,
-                mode = mode,
-                clip = clip,
-                // 音质沿用下载设置，不再单独做选择面板
-                quality = AudioQuality.normalize(settingsState.value.audioQuality) ?: AudioQuality.Auto,
-            )
-        }.getOrElse { error ->
-            message(error.message?.takeIf { it.isNotBlank() } ?: "分享内容不完整", error = true)
+        val token = app.secretStore.secret(com.mytv.mymusic.data.share.shareTokenName(origin)).orEmpty()
+        if (token.isBlank()) {
+            dispatchShare(key, SharePublishEvent.Failed("先在设置 › 在线分享里保存服务令牌", key))
+            message("先在设置 › 在线分享里保存服务令牌", error = true)
             return
         }
 
-        // 状态机自己决定复用还是新键（失败后重试沿用原键），这里只读回它定下的那个
-        _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.Start) {
-            com.mytv.mymusic.data.share.newShareIdempotencyKey()
+        // 服务端处理失败后的自动重试不再查复用：同一幂等键会命中那条 failed 记录并允许重传音频
+        val before = sharePublishState(key)
+        val started = if (automaticRetry) {
+            dispatchShare(key, SharePublishEvent.Restart)
+        } else {
+            dispatchShare(key, SharePublishEvent.Start(key))
         }
-        val idempotencyKey = _sharePublish.value.idempotencyKey
-        message("正在准备音频…")
-        val audio = runCatching { prepareShareAudio(song, context) }
+        // 状态机对「已经在发布/已可收听」会原样返回；必须确认真的发生了阶段转换，
+        // 否则并发调用会拿着同一个键再准备、再入队，界面和任务都对不上。
+        val accepted = if (automaticRetry) {
+            before.phase != SharePublishPhase.Preparing && started.phase == SharePublishPhase.Preparing
+        } else {
+            before.phase != SharePublishPhase.Checking && started.phase == SharePublishPhase.Checking
+        }
+        if (!accepted) {
+            return
+        }
+
+        // 封面是可选的：取不到就发不带封面的快照，不能因为封面把整次分享卡死
+        val cover = runCatching { com.mytv.mymusic.data.share.prepareShareCover(app, draft.song) }.getOrNull()
+        val metadata = runCatching { com.mytv.mymusic.data.share.buildShareMetadata(draft, cover?.hash) }
             .getOrElse { error ->
-                _sharePublish.value = _sharePublish.value.reduce(
-                    SharePublishEvent.Failed(error.message?.takeIf { it.isNotBlank() } ?: "音频准备失败"),
-                )
-                message(error.message?.takeIf { it.isNotBlank() } ?: "音频准备失败", error = true)
+                cover?.file?.delete()
+                val reason = error.message?.takeIf { it.isNotBlank() } ?: "分享内容不完整"
+                dispatchShare(key, SharePublishEvent.Failed(reason, key))
+                message(reason, error = true)
                 return
             }
+
+        if (!automaticRetry) {
+            val client = com.mytv.mymusic.data.share.ShareServiceClient(origin, token, http)
+            val reused = try {
+                client.reuse(metadata)
+            } catch (error: com.mytv.mymusic.data.share.ShareServiceException) {
+                // 查询失败时不能盲目再传一份，否则超时/断网会在服务端留下重复分享
+                cover?.file?.delete()
+                val reason = error.message?.takeIf { it.isNotBlank() } ?: "检查已有分享失败"
+                dispatchShare(key, SharePublishEvent.Failed(reason, key))
+                message(reason, error = true)
+                return
+            }
+            if (reused?.state == ShareState.Ready && reused.url.isNotBlank()) {
+                cover?.file?.delete()
+                dispatchShare(key, SharePublishEvent.Ready(reused.id, reused.url))
+                message("这份内容已经发布过，直接使用原链接")
+                return
+            }
+            val preparing = dispatchShare(key, SharePublishEvent.ReuseMissed)
+            if (preparing.phase != SharePublishPhase.Preparing) {
+                cover?.file?.delete()
+                return
+            }
+        }
+
+        message("正在准备音频…")
+        val audio = runCatching { prepareShareAudio(draft.song, context) }
+            .getOrElse { error ->
+                cover?.file?.delete()
+                val reason = error.message?.takeIf { it.isNotBlank() } ?: "音频准备失败"
+                dispatchShare(key, SharePublishEvent.Failed(reason))
+                message(reason, error = true)
+                return
+            }
+        val uploading = dispatchShare(key, SharePublishEvent.AudioReady)
+        if (uploading.phase != SharePublishPhase.Uploading) {
+            audio.delete()
+            cover?.file?.delete()
+            return
+        }
         val workId = com.mytv.mymusic.data.share.SharePublishWorker.enqueue(
             context,
             com.mytv.mymusic.data.share.SharePublishRequest(
                 serverUrl = origin,
-                idempotencyKey = idempotencyKey,
+                idempotencyKey = uploading.idempotencyKey,
                 metadata = metadata,
                 audioPath = audio.absolutePath,
                 audioType = com.mytv.mymusic.data.share.shareMediaType(audio.path),
+                coverPath = cover?.file?.absolutePath,
+                coverType = cover?.mimeType,
             ),
         )
         if (workId == null) {
-            _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.Failed("后台任务没能启动，稍后再试"))
+            audio.delete()
+            cover?.file?.delete()
+            dispatchShare(key, SharePublishEvent.Failed("后台任务没能启动，稍后再试"))
             message("后台任务没能启动，稍后再试", error = true)
             return
         }
-        observeSharePublish(context, workId, allowServerRetry) {
-            // 第二次走新的幂等键：同键会命中服务端那份失败记录，重传也救不回来
-            runPublish(song, lines, selectedIndexes, template, mode, clip, allowServerRetry = false)
-        }
-        message("已开始上传「${song.title}」，可以离开这一页")
+        observeSharePublish(context, key, workId, draft, allowProcessingRetry)
+        message("已开始上传「${draft.song.title}」，可以离开这一页")
     }
 
     private val _shareList = MutableStateFlow(com.mytv.mymusic.data.share.ShareListUi())
@@ -7182,18 +7287,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (token.isBlank() || id.isBlank()) return@launch
         runCatching { com.mytv.mymusic.data.share.ShareServiceClient(origin, token, http).revoke(id) }
             .onFailure { message(it.message ?: "撤销失败", error = true) }
+        // 同一 id 在分享页还有状态时一起改成已撤销，不能留着可复制的旧地址
+        _sharePublish.update { states ->
+            states.mapValues { (_, state) -> if (state.shareId == id) state.reduce(SharePublishEvent.Revoke) else state }
+        }
         loadShares()
     }
 
-    /** 跟着后台任务更新分享页的状态：成功回传链接，还在处理就等转码完成，失败给原因。 */
+    /** 跟着后台任务更新对应内容的状态：成功回传链接，还在处理就等转码完成，失败给原因。 */
     private fun observeSharePublish(
         context: Application,
+        key: String,
         workId: java.util.UUID,
-        allowServerRetry: Boolean,
-        retry: suspend () -> Unit,
+        draft: com.mytv.mymusic.data.share.SharePublishDraft,
+        allowProcessingRetry: Boolean,
     ) {
-        sharePublishJob?.cancel()
-        sharePublishJob = viewModelScope.launch {
+        // 同一内容重复发布时只保留最新一次观察；旧任务若还在跑，服务端会按幂等键合并
+        sharePublishJobs.remove(key)?.cancel()
+        val job = viewModelScope.launch {
             val manager = BackgroundWork.get(context) ?: return@launch
             manager.getWorkInfoByIdFlow(workId).collect { info ->
                 if (info == null) return@collect
@@ -7201,18 +7312,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     WorkInfo.State.SUCCEEDED -> {
                         val url = info.outputData.getString(com.mytv.mymusic.data.share.SharePublishWorker.KEY_URL).orEmpty()
                         val shareId = info.outputData.getString(com.mytv.mymusic.data.share.SharePublishWorker.KEY_SHARE_ID).orEmpty()
-                        _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.ServerAccepted)
+                        val accepted = dispatchShare(key, SharePublishEvent.ServerAccepted(shareId))
+                        // 状态机可能已经不接受这次 Accepted（例如被并发事件推到失败），
+                        // 但 Worker 的输出仍然是这次拿到的 id，用它继续轮询/报错更准确
+                        val effectiveId = shareId.ifBlank { accepted.shareId }
                         if (url.isNotBlank()) {
-                            _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.Ready(url))
-                        } else if (shareId.isNotBlank()) {
+                            dispatchShare(key, SharePublishEvent.Ready(effectiveId, url))
+                        } else if (effectiveId.isNotBlank()) {
                             // 整曲分享在服务端还要校验与转码，链接不会立刻就有，按 id 轮询到出结果
-                            awaitShareReady(shareId, allowServerRetry, retry)
+                            awaitShareReady(key, effectiveId, draft, allowProcessingRetry)
                         } else {
-                            _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.Failed("服务端没有返回链接"))
+                            dispatchShare(key, SharePublishEvent.Failed("服务端没有返回链接"))
                         }
                     }
 
-                    WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> _sharePublish.value = _sharePublish.value.reduce(
+                    WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> dispatchShare(
+                        key,
                         SharePublishEvent.Failed(
                             info.outputData.getString(com.mytv.mymusic.data.share.SharePublishWorker.KEY_ERROR)
                                 .orEmpty()
@@ -7224,35 +7339,58 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        sharePublishJobs[key] = job
+        job.invokeOnCompletion { sharePublishJobs.remove(key, job) }
     }
 
     /**
      * 上传成功后的处理阶段：每 3 秒问一次服务端，最长等 3 分钟。
      *
-     * 服务端解码失败多半是这次传上去的文件不完整，允许时重下一次再试；再失败才落到界面上。
+     * 服务端解码失败多半是这次传上去的文件不完整：允许时用**同一个幂等键**重下一次再传
+     * （服务端允许 failed 记录再上传），只自动重试一次，再失败才落到界面上。
      */
-    private suspend fun awaitShareReady(shareId: String, allowServerRetry: Boolean, retry: suspend () -> Unit) {
-        val origin = com.mytv.mymusic.data.share.normalizeShareServerUrl(settingsState.value.share.serverUrl) ?: return
+    private suspend fun awaitShareReady(
+        key: String,
+        shareId: String,
+        draft: com.mytv.mymusic.data.share.SharePublishDraft,
+        allowProcessingRetry: Boolean,
+    ) {
+        val origin = com.mytv.mymusic.data.share.normalizeShareServerUrl(settingsState.value.share.serverUrl)
+        if (origin == null) {
+            dispatchShare(key, SharePublishEvent.Failed("分享服务地址已清空，链接无法继续准备"))
+            return
+        }
         val token = app.secretStore.secret(com.mytv.mymusic.data.share.shareTokenName(origin)).orEmpty()
-        if (token.isBlank()) return
+        if (token.isBlank()) {
+            dispatchShare(key, SharePublishEvent.Failed("分享服务令牌已移除，链接无法继续准备"))
+            return
+        }
         val client = com.mytv.mymusic.data.share.ShareServiceClient(origin, token, http)
         repeat(60) {
             delay(3_000)
             val detail = runCatching { client.get(shareId) }.getOrNull()
-            if (detail?.url?.isNotBlank() == true) {
-                _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.Ready(detail.url))
+            if (detail?.state == ShareState.Ready && detail.url.isNotBlank()) {
+                dispatchShare(key, SharePublishEvent.Ready(detail.id, detail.url))
                 return
             }
-            if (detail?.status == "failed") {
-                if (allowServerRetry) {
-                    retry()
+            if (detail?.state == ShareState.Revoked || detail?.state == ShareState.Expired) {
+                dispatchShare(key, SharePublishEvent.Failed("分享已经${detail.state?.label}，重新生成一条吧"))
+                return
+            }
+            if (detail?.state == ShareState.Failed) {
+                if (allowProcessingRetry) {
+                    // 不能在当前观察协程里直接重跑：新一轮 observe 会取消「当前任务」，
+                    // 把自己刚发起的重试一起取消掉。放到独立协程里，让本轮先正常结束。
+                    viewModelScope.launch {
+                        runPublish(draft, key, automaticRetry = true, allowProcessingRetry = false)
+                    }
                 } else {
-                    _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.Failed("服务端处理失败，重试一次仍不行"))
+                    dispatchShare(key, SharePublishEvent.Failed("服务端处理失败，重试一次仍不行"))
                 }
                 return
             }
         }
-        _sharePublish.value = _sharePublish.value.reduce(SharePublishEvent.Failed("服务端处理超时，稍后到「我的分享」里看"))
+        dispatchShare(key, SharePublishEvent.Failed("服务端处理超时，稍后到「我的分享」里看"))
     }
 
     /**
@@ -7263,6 +7401,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun prepareShareAudio(song: Song, context: Application): File {
         val directory = File(context.cacheDir, "share").apply { mkdirs() }
+        // 上次进程被杀留下的半截文件（没有走到 Worker 的 finally）不能一直占空间
+        val stale = System.currentTimeMillis() - SHARE_TEMP_KEEP_MS
+        directory.listFiles()?.filter { it.name.startsWith("share-") && it.lastModified() < stale }?.forEach { it.delete() }
         val preparer = com.mytv.mymusic.data.share.ShareAudioPreparer(directory, http)
         var provider = ""
         suspend fun attempt(): File {
@@ -8551,6 +8692,9 @@ internal fun AppSettings.toAppearance() = Appearance(
     reduceMotion = reduceMotion,
     lastSeed = lastSeed,
 )
+
+/** 分享临时音频的保留时间：只需要跨过一次发布，超过一天的一定是进程被杀留下的残片。 */
+private const val SHARE_TEMP_KEEP_MS = 24 * 3600_000L
 
 /** 从分享链接的域名猜所属平台，返回 provider id，猜不出返回空串。 */
 internal fun linkProviderId(link: String): String {

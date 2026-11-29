@@ -16,79 +16,138 @@ import org.junit.Test
  */
 class SharePublishStateTest {
 
-    private val idle = SharePublishState()
+    private val key = "content-key-1"
+    private val idle = SharePublishState(snapshotKey = key)
 
-    private fun SharePublishState.start(key: String = "key-1") =
-        reduce(SharePublishEvent.Start) { key }
+    private fun SharePublishState.start(snapshot: String = key, keyGen: String = "key-1") =
+        reduce(SharePublishEvent.Start(snapshot)) { keyGen }
 
     @Test
-    fun startMovesToUploadingWithAFreshKey() {
+    fun startChecksForReuseBeforeDownloading() {
         val state = idle.start()
-        assertEquals(SharePublishPhase.Uploading, state.phase)
+        assertEquals(SharePublishPhase.Checking, state.phase)
         assertEquals(0f, state.progress, 0f)
         assertEquals("key-1", state.idempotencyKey)
         assertEquals(1, state.attempts)
+        assertTrue(state.busy)
+        assertFalse(state.canPublish)
     }
 
     @Test
-    fun startIsIgnoredWhilePublishing() {
+    fun reuseMissThenAudioReadyMovesThroughPreparingToUploading() {
+        val preparing = idle.start()
+            .reduce(SharePublishEvent.ReuseMissed)
+        assertEquals(SharePublishPhase.Preparing, preparing.phase)
+
+        val uploading = preparing.reduce(SharePublishEvent.AudioReady)
+        assertEquals(SharePublishPhase.Uploading, uploading.phase)
+        assertEquals("key-1", uploading.idempotencyKey)
+    }
+
+    @Test
+    fun startIsIgnoredWhilePublishingOrReady() {
         // 连点两次不能建出两个分享：键和阶段都不能变
         val uploading = idle.start()
-        val again = uploading.reduce(SharePublishEvent.Start) { "key-2" }
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
+        val again = uploading.start(keyGen = "key-2")
         assertEquals("key-1", again.idempotencyKey)
         assertEquals(SharePublishPhase.Uploading, again.phase)
 
-        val processing = uploading.reduce(SharePublishEvent.ServerAccepted)
-        assertEquals("key-1", processing.reduce(SharePublishEvent.Start) { "key-3" }.idempotencyKey)
+        val processing = uploading.reduce(SharePublishEvent.ServerAccepted("share-1"))
+        assertEquals("key-1", processing.start(keyGen = "key-3").idempotencyKey)
+
+        val ready = processing.reduce(SharePublishEvent.Ready("share-1", "https://share.example/s/token"))
+        assertEquals(ready, ready.start(keyGen = "key-4"))
     }
 
     @Test
     fun progressIsClampedAndOnlyDuringUploading() {
         val uploading = idle.start()
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
         assertEquals(0.42f, uploading.reduce(SharePublishEvent.Progress(0.42f)).progress, 0.0001f)
         assertEquals(1f, uploading.reduce(SharePublishEvent.Progress(1.7f)).progress, 0.0001f)
         assertEquals(0f, uploading.reduce(SharePublishEvent.Progress(-0.3f)).progress, 0.0001f)
 
         // 服务端接管后进度不再由客户端上报
-        val processing = uploading.reduce(SharePublishEvent.ServerAccepted)
+        val processing = uploading.reduce(SharePublishEvent.ServerAccepted("share-1"))
         assertEquals(1f, processing.reduce(SharePublishEvent.Progress(0.1f)).progress, 0.0001f)
     }
 
     @Test
-    fun serverAcceptanceMovesToProcessing() {
+    fun serverAcceptanceCarriesTheShareId() {
         val state = idle.start()
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
             .reduce(SharePublishEvent.Progress(0.8f))
-            .reduce(SharePublishEvent.ServerAccepted)
+            .reduce(SharePublishEvent.ServerAccepted("share-1"))
         assertEquals(SharePublishPhase.Processing, state.phase)
         assertEquals(1f, state.progress, 0f)
+        assertEquals("share-1", state.shareId)
     }
 
     @Test
     fun readyCarriesTheLink() {
         val state = idle.start()
-            .reduce(SharePublishEvent.ServerAccepted)
-            .reduce(SharePublishEvent.Ready("https://share.example/s/token"))
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
+            .reduce(SharePublishEvent.ServerAccepted("share-1"))
+            .reduce(SharePublishEvent.Ready("share-1", "https://share.example/s/token"))
         assertEquals(SharePublishPhase.Ready, state.phase)
         assertEquals("https://share.example/s/token", state.url)
+        assertEquals("share-1", state.shareId)
         assertTrue(state.canRevoke)
         assertFalse(state.canPublish)
     }
 
     @Test
+    fun reuseHitCanCarryTheReadyLinkWhileChecking() {
+        // 点发布先进入 Checking；命中服务端已有分享时直接从 Checking 落到 Ready
+        val state = idle.start().reduce(SharePublishEvent.Ready("share-1", "https://share.example/s/reused"))
+        assertEquals(SharePublishPhase.Ready, state.phase)
+        assertEquals("https://share.example/s/reused", state.url)
+    }
+
+    @Test
     fun retryFromTheFailureScreenReusesTheSameKey() {
         // 分享页的「重试」走的是新的发布请求：失败态必须能重新开始，而且沿用同一个幂等键
-        val failed = idle.start("key-1")
+        val failed = idle.start()
+            .reduce(SharePublishEvent.ReuseMissed)
             .reduce(SharePublishEvent.Failed("网络中断"))
-        val again = failed.start("key-2")
-        assertEquals(SharePublishPhase.Uploading, again.phase)
+        val again = failed.start(keyGen = "key-2")
+        assertEquals(SharePublishPhase.Checking, again.phase)
         assertEquals("key-1", again.idempotencyKey)
         assertEquals(2, again.attempts)
         assertEquals("", again.error)
     }
 
     @Test
+    fun automaticServerRetryKeepsTheKeyInsteadOfCreatingASecondShare() {
+        // 服务端处理失败时允许用同一幂等键重传；换新键会在服务端留下第二份分享
+        val processing = idle.start("key-1")
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
+            .reduce(SharePublishEvent.ServerAccepted("share-1"))
+        val retried = processing.reduce(SharePublishEvent.Restart)
+        assertEquals(SharePublishPhase.Preparing, retried.phase)
+        assertEquals("key-1", retried.idempotencyKey)
+        assertEquals(2, retried.attempts)
+    }
+
+    @Test
+    fun restartIsIgnoredOutsideProcessing() {
+        val uploading = idle.start()
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
+        assertEquals(uploading, uploading.reduce(SharePublishEvent.Restart))
+    }
+
+    @Test
     fun failureKeepsTheKeySoRetryDoesNotDuplicate() {
         val failed = idle.start()
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
             .reduce(SharePublishEvent.Progress(0.6f))
             .reduce(SharePublishEvent.Failed("网络中断"))
         assertEquals(SharePublishPhase.Failed, failed.phase)
@@ -96,7 +155,7 @@ class SharePublishStateTest {
         assertEquals("key-1", failed.idempotencyKey)
 
         val retried = failed.reduce(SharePublishEvent.Retry)
-        assertEquals(SharePublishPhase.Uploading, retried.phase)
+        assertEquals(SharePublishPhase.Checking, retried.phase)
         assertEquals("key-1", retried.idempotencyKey)
         assertEquals(2, retried.attempts)
         assertEquals(0f, retried.progress, 0f)
@@ -104,10 +163,18 @@ class SharePublishStateTest {
     }
 
     @Test
+    fun reuseCheckFailureLandsOnTheDraftContent() {
+        // 还没 Start 就查复用失败：失败必须挂在这次内容上，界面才知道该重试哪一份
+        val failed = idle.reduce(SharePublishEvent.Failed("检查已有分享失败", key))
+        assertEquals(SharePublishPhase.Failed, failed.phase)
+        assertEquals(key, failed.snapshotKey)
+        assertTrue(failed.canPublish)
+    }
+
+    @Test
     fun revokeClearsTheLinkAndBlocksFurtherRevoke() {
         val revoked = idle.start()
-            .reduce(SharePublishEvent.ServerAccepted)
-            .reduce(SharePublishEvent.Ready("https://share.example/s/token"))
+            .reduce(SharePublishEvent.Ready("share-1", "https://share.example/s/token"))
             .reduce(SharePublishEvent.Revoke)
         assertEquals(SharePublishPhase.Revoked, revoked.phase)
         assertEquals("", revoked.url)
@@ -122,8 +189,7 @@ class SharePublishStateTest {
     @Test
     fun expireClearsTheLink() {
         val expired = idle.start()
-            .reduce(SharePublishEvent.ServerAccepted)
-            .reduce(SharePublishEvent.Ready("https://share.example/s/token"))
+            .reduce(SharePublishEvent.Ready("share-1", "https://share.example/s/token"))
             .reduce(SharePublishEvent.Expire)
         assertEquals(SharePublishPhase.Expired, expired.phase)
         assertEquals("", expired.url)
@@ -134,28 +200,42 @@ class SharePublishStateTest {
     fun startAfterRevokeCreatesANewShare() {
         // 撤销后重新发布是另一份分享，必须换新的幂等键
         val revoked = idle.start("key-1")
-            .reduce(SharePublishEvent.ServerAccepted)
-            .reduce(SharePublishEvent.Ready("https://share.example/s/old"))
+            .reduce(SharePublishEvent.Ready("share-1", "https://share.example/s/old"))
             .reduce(SharePublishEvent.Revoke)
-        val republished = revoked.reduce(SharePublishEvent.Start) { "key-2" }
-        assertEquals(SharePublishPhase.Uploading, republished.phase)
+        val republished = revoked.reduce(SharePublishEvent.Start(key)) { "key-2" }
+        assertEquals(SharePublishPhase.Checking, republished.phase)
         assertEquals("key-2", republished.idempotencyKey)
         assertEquals("", republished.url)
     }
 
     @Test
+    fun readyWithoutALinkIsIgnored() {
+        // 没拿到链接就不能显示「可收听」，否则界面会给出一个空地址
+        val checking = idle.start()
+        assertEquals(checking, checking.reduce(SharePublishEvent.Ready("share-1", "")))
+    }
+
+    @Test
     fun restoredReuseSkipsUploading() {
         // 进入分享页时服务端已有同一份内容：直接可收听，不需要再传
-        val restored = idle.reduce(SharePublishEvent.Restored("https://share.example/s/existing"))
+        val restored = idle.reduce(
+            SharePublishEvent.Restored(key, "share-1", "https://share.example/s/existing"),
+        )
         assertEquals(SharePublishPhase.Ready, restored.phase)
         assertEquals("https://share.example/s/existing", restored.url)
+        assertEquals("share-1", restored.shareId)
         assertEquals(0, restored.attempts)
     }
 
     @Test
     fun restoredIsIgnoredOncePublishingStarted() {
         val uploading = idle.start()
-        assertEquals(uploading, uploading.reduce(SharePublishEvent.Restored("https://share.example/s/other")))
+            .reduce(SharePublishEvent.ReuseMissed)
+            .reduce(SharePublishEvent.AudioReady)
+        assertEquals(
+            uploading,
+            uploading.reduce(SharePublishEvent.Restored(key, "share-x", "https://share.example/s/other")),
+        )
     }
 
     @Test
@@ -166,4 +246,3 @@ class SharePublishStateTest {
         assertTrue(key != newShareIdempotencyKey())
     }
 }
-

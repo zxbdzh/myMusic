@@ -20,16 +20,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mytv.mymusic.data.share.ShareDefaultView
 import com.mytv.mymusic.data.share.ShareMode
 import com.mytv.mymusic.data.share.SharePublishPhase
 import com.mytv.mymusic.data.share.SharePublishState
 import com.mytv.mymusic.ui.components.ConnectedToggleGroup
 
 /**
- * 分享页的「在线听歌」区块：模式（整曲 / 片段）、发布状态与听歌链接。
+ * 分享页的「在线听歌」区块：模式（整曲 / 片段）、打开方式、发布状态与听歌链接。
  *
  * 没配置分享服务时整块不出现（[configured] 为 false），不在分享页催用户去配置。
- * 状态词与「我的分享」一致：上传中 / 准备中 / 可收听 / 失败。
+ * 状态词与「我的分享」一致：检查中 / 准备音频 / 上传中 / 准备中 / 可收听 / 失败。
  */
 @Composable
 internal fun ShareOnlineSection(
@@ -37,14 +38,21 @@ internal fun ShareOnlineSection(
     configured: Boolean,
     clipAvailable: Boolean,
     durationLabel: String,
+    sizeLabel: String,
+    qualityLabel: String,
     mode: ShareMode,
+    defaultView: ShareDefaultView,
+    qrUsesListen: Boolean,
     onMode: (ShareMode) -> Unit,
+    onDefaultView: (ShareDefaultView) -> Unit,
     onAdjustClip: () -> Unit,
     onPublish: () -> Unit,
-    onCopyLink: (String) -> Unit,
+    // 复制前由调用方先向服务端确认这条链接还有效，组件本身只负责发出口令
+    onCopyLink: () -> Unit,
 ) {
     if (!configured) return
     val scheme = MaterialTheme.colorScheme
+    val busy = publish.busy
     Surface(shape = RoundedCornerShape(18.dp), color = scheme.surfaceContainerLow) {
         Column(
             Modifier.fillMaxWidth().padding(14.dp),
@@ -57,43 +65,85 @@ internal fun ShareOnlineSection(
             }
 
             ConnectedToggleGroup(
-                // 片段模式需要可靠时间戳：不可用时只留整曲，并把原因写在下面
+                // 片段模式需要可靠时间戳：不可用时只留整曲，并把原因写在下面；
+                // 发布中不允许改内容，否则任务结果会和界面对不上
                 options = if (clipAvailable) listOf(ShareMode.Full, ShareMode.Clip) else listOf(ShareMode.Full),
-                selected = mode,
-                onSelect = onMode,
+                // 时间轴不可用时即使会话里残留 Clip 也不能显示成已选片段
+                selected = if (clipAvailable) mode else ShareMode.Full,
+                onSelect = { next -> if (!busy) onMode(next) },
                 label = { if (it == ShareMode.Full) "整曲" else "片段" },
                 compact = true,
             )
 
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("打开时", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                Spacer(Modifier.width(10.dp))
+                ConnectedToggleGroup(
+                    options = ShareDefaultView.entries,
+                    selected = defaultView,
+                    onSelect = { next -> if (!busy) onDefaultView(next) },
+                    label = { it.label },
+                    compact = true,
+                )
+            }
+
             when (publish.phase) {
-                SharePublishPhase.Uploading -> {
+                SharePublishPhase.Checking -> {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("上传中… 离开这一页也会继续", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                    Text("正在检查这份内容有没有发布过…", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                }
+
+                SharePublishPhase.Preparing -> {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("正在准备音频…", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                }
+
+                SharePublishPhase.Uploading -> {
+                    LinearProgressIndicator(
+                        progress = { publish.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "上传中 ${(publish.progress * 100).toInt()}% · 离开这一页也会继续",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceVariant,
+                    )
                 }
 
                 SharePublishPhase.Processing -> {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("服务端准备中…", fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                    Text("服务端准备中… 完成后链接会出现在这里", fontSize = 12.sp, color = scheme.onSurfaceVariant)
                 }
 
                 SharePublishPhase.Ready -> {
                     Text(publish.url, fontSize = 12.sp, color = scheme.primary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onCopyLink(publish.url) }) { Text("复制链接") }
+                        Button(onClick = onCopyLink) { Text("复制链接") }
+                        if (mode == ShareMode.Clip) {
+                            TextButton(onClick = onAdjustClip) { Text("调整片段") }
+                        }
                     }
                     Text(durationLabel, fontSize = 11.5.sp, color = scheme.onSurfaceVariant)
                 }
 
                 SharePublishPhase.Failed -> {
-                    Text(publish.error.ifBlank { "上传失败" }, fontSize = 12.sp, color = scheme.error)
-                    Button(onClick = onPublish) { Text("重试") }
+                    Text(publish.error.ifBlank { "发布失败" }, fontSize = 12.sp, color = scheme.error)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onPublish) { Text("重试") }
+                        if (mode == ShareMode.Clip) {
+                            TextButton(onClick = onAdjustClip) { Text("调整片段") }
+                        }
+                    }
+                    Text("$sizeLabel · $qualityLabel", fontSize = 11.5.sp, color = scheme.onSurfaceVariant)
                 }
 
                 else -> {
-                    Text(durationLabel, fontSize = 12.sp, color = scheme.onSurfaceVariant)
+                    Text("$durationLabel · $sizeLabel · $qualityLabel", fontSize = 12.sp, color = scheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onPublish) {
-                            Text(if (publish.phase == SharePublishPhase.Idle) "生成听歌链接" else "重新生成听歌链接")
+                            Text(
+                                if (publish.phase == SharePublishPhase.Idle) "生成听歌链接" else "重新生成听歌链接",
+                            )
                         }
                         if (mode == ShareMode.Clip) {
                             TextButton(onClick = onAdjustClip) { Text("调整片段") }
@@ -102,8 +152,18 @@ internal fun ShareOnlineSection(
                 }
             }
 
+            if (busy) {
+                Text("发布完成前不能改分享内容；离开这一页任务会继续。", fontSize = 11.5.sp, color = scheme.onSurfaceVariant)
+            }
             if (!clipAvailable) {
                 Text("这首歌词没有时间轴，只能整曲分享。", fontSize = 11.5.sp, color = scheme.onSurfaceVariant)
+            }
+            if (qrUsesListen) {
+                Text(
+                    if (publish.phase == SharePublishPhase.Ready) "卡片二维码使用在线听歌链接。" else "生成听歌链接后，卡片二维码会换成在线听歌链接。",
+                    fontSize = 11.5.sp,
+                    color = scheme.onSurfaceVariant,
+                )
             }
         }
     }

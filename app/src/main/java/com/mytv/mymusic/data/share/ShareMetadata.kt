@@ -52,11 +52,20 @@ internal data class ShareLyricLine(
 
 /** 逐字时间。只有来源给了真实逐字时间才发，推算出来的不能冒充。 */
 @Serializable
-internal data class ShareLyricWord(
+data class ShareLyricWord(
     val text: String,
     val startMs: Long,
     val endMs: Long,
 )
+
+/**
+ * 听歌页打开时默认展示哪一页。`Lyrics` 不传字段，交给服务端用默认值（桌面版也这么做，
+ * 这样同一份内容在两端算出的请求快照一致）。
+ */
+enum class ShareDefaultView(val wire: String?, val label: String) {
+    Lyrics(null, "歌词"),
+    Stage("stage", "舞台"),
+}
 
 /** 服务端只认这三档；应用内的音质枚举要落到其中一档再发。 */
 @Serializable
@@ -131,6 +140,9 @@ enum class ShareState(val wire: String, val label: String) {
         fun of(wire: String): ShareState? = entries.firstOrNull { it.wire == wire.trim().lowercase() }
     }
 }
+
+/** 领取链接前的再次确认结果：网络原因不能当成链接失效，避免无谓地重新上传。 */
+enum class ShareLinkCheck { Valid, Invalid, Unknown }
 
 /** 创建/查询接口的响应。`url` 只在就绪后有值，`error` 只在失败时有值。 */
 @Serializable

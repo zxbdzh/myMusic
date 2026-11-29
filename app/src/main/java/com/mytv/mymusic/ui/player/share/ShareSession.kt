@@ -9,10 +9,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import com.mytv.mymusic.data.ShareCardPalette
 import com.mytv.mymusic.data.Song
+import com.mytv.mymusic.data.share.ShareDefaultView
 import com.mytv.mymusic.data.share.ShareMode
 
 /** 一次分享里现在是哪一页：选句层、分享页、片段编辑页。 */
 internal enum class SharePage { Pick, Share, Clip }
+
+/**
+ * 卡片二维码指向哪里。默认跟桌面一样优先放原曲页面；没有平台链接时只能不显示，
+ * 在线听歌链接要等发布成功才有地址，发布前卡片上会先留空。
+ */
+internal enum class ShareQrTarget(val label: String) {
+    Off("不显示"),
+    Song("原曲页面"),
+    Listen("听歌链接"),
+}
 
 /**
  * 一次分享：长按那一刻拍的快照，之后切歌、歌词重新解析、换动画都不影响这次分享（稿子「不影响播放」）。
@@ -48,13 +59,24 @@ internal class ShareSession(
     /** 在线听歌：整曲还是片段。片段范围在片段编辑页里改。 */
     var onlineMode by mutableStateOf(ShareMode.Full)
 
-    /** 片段范围（毫秒）。首次进编辑页或换选句时由 [shareClipRange] 重算。 */
+    /** 听歌页打开时默认展示歌词还是舞台；歌词是服务端默认值，不额外带字段。 */
+    var defaultView by mutableStateOf(ShareDefaultView.Lyrics)
+
+    /** 卡片右下角二维码指向哪里。 */
+    var qrTarget by mutableStateOf(if (link.isNotBlank()) ShareQrTarget.Song else ShareQrTarget.Off)
+
+    /**
+     * 片段范围（毫秒）。首次进编辑页或换选句时由 [shareClipRange] 重算；
+     * [clipSelection] 记住这份范围是按哪一组选句算/确认的，重进编辑页不再无条件覆盖用户拖过的结果。
+     */
     var clipStartMs by mutableLongStateOf(0L)
     var clipEndMs by mutableLongStateOf(0L)
-
-    /** 范围是否已经按选句算过：没算过时进编辑页先算一次。 */
-    var clipInitialized by mutableStateOf(false)
+    var clipSelection by mutableStateOf<Set<Int>>(emptySet())
 
     /** 有没有副行（翻译 / 罗马音）：没有就不显示「译文」开关。 */
     val hasSubline: Boolean = lines.any { it.sub.isNotBlank() }
+
+    /** 当前范围是不是按现在这组选句给的；换选句后要重算。 */
+    val clipMatchesSelection: Boolean
+        get() = clipSelection == selected && clipEndMs > clipStartMs
 }

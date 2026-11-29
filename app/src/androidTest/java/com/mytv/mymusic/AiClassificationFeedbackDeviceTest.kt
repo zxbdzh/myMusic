@@ -93,7 +93,8 @@ class AiClassificationFeedbackDeviceTest {
         compose.onNodeWithText("已收藏，AI 正在为「${song.title}」分类…").assertIsDisplayed()
         server.release.countDown()
         val event = result.await() as UiEvent.AiClassified
-        assertTrue(event.text.contains(AiGenre.Jazz.playlistName))
+        // 本地歌的来源显示为「本地」，提示里带平台前缀（见 AiClassifyTextTest）
+        assertEquals("AI 已归入「本地 · ${AiGenre.Jazz.playlistName}」", event.text)
         compose.waitUntil(5_000) { model.aiClassifying.value.isEmpty() }
     }
 

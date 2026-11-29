@@ -37,3 +37,20 @@
   未设 `APP_ID_SUFFIX` 时任务会直接失败。
 - 仓库没有 release keystore 时使用 debug 签名；任务会校验 `APP_ID_SUFFIX`，未设置直接失败。
 - 不要把 `app/build/outputs/apk/release/` 里的普通包改名当作共存包发出去。
+
+## 更新源
+
+- 更新清单与下载页的仓库由构建期 `BuildConfig.UPDATE_REPOSITORY` 决定，见
+  `app/build.gradle.kts`：官方包是 `mytv-android/myMusic`，共存包（`APP_ID_SUFFIX=.coexist`）
+  是 `zxbdzh/myMusic`。两边签名不同，共存包去官方 Releases 只会装不上。
+- 改仓库名只改 `app/build.gradle.kts` 的 `UPSTREAM_REPOSITORY` / `FORK_REPOSITORY`，
+  `UpdateRepository` 里的两个 URL 由它推导，不要各自写死。
+
+## 发版（GitHub Actions）
+
+- 官方包只在 `mytv-android/myMusic` 发布；fork 上的 `coexist-release` job 发共存包，
+  标签前缀 `coexist-v<versionName>.<versionCode>`，不复用官方 `v` 标签。
+- 共存包 versionCode 默认 `100000 + run_number`，避免与本地 `coexist.ps1` 的小号撞车；
+  发布前会和已有 `coexist-v*` 标签比一次，号更小直接失败。
+- fork 需要配置 `SIGNING_PROPERTIES`、`SIGN_KEY` 两个 secret（与官方包同一套），
+  缺任一项会直接失败，不会用 debug 签名凑一版发布。

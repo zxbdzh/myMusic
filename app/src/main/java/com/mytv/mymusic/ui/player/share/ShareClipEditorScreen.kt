@@ -236,8 +236,9 @@ internal fun ShareClipEditorScreen(
             releasePlayer()
         }
         if (headMs < newStart || headMs >= newEnd) {
-            headMs = newStart
             pausePreview()
+            // pausePreview 会把播放头记成播放器当前位置；范围变了就明确回到新起点
+            headMs = newStart
         }
         if (prepared) runCatching { player?.seekTo(headMs.toInt()) }
     }

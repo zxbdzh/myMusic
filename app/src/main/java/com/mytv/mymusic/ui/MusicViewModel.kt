@@ -237,6 +237,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.supervisorScope
@@ -3677,6 +3678,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val favoriteMutex = Mutex()
     private val favoriteWrites = FavoriteWriteQueue(viewModelScope)
     private val aiClassifyJobs = ConcurrentHashMap<String, Job>()
+    private val _aiClassifying = MutableStateFlow<Map<String, String>>(emptyMap())
+    val aiClassifying = _aiClassifying.asStateFlow()
     /** AI 曲风歌单只在本机增删，和平台歌单写回分开，避免网络慢时卡住收藏。 */
     private val aiPlaylistMutex = Mutex()
 
@@ -3749,6 +3752,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             // 先停掉还在跑的自动分类，免得移出之后又被异步加回去
             aiClassifyJobs.remove(target.key)?.cancel()
+            _aiClassifying.update { it - target.key }
             removeFromAiGenrePlaylists(target)
         }
         val write = if (settings.favoriteSyncEnabled) {
@@ -3765,27 +3769,39 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         FavoriteChange(previous?.let { FavoriteUndo(it, now, write, aiRemovals) }, platformJob)
     }
 
-    /** 收藏后的自动分类不挡收藏本身：失败只记日志，用户仍可手动用「AI 推荐」。 */
+    /** 收藏先落库，分类期间持续显示进度；分类失败也要明确告诉用户收藏已保留。 */
     private fun scheduleAiFavoriteClassify(song: Song, settings: AiSettings) {
         aiClassifyJobs.remove(song.key)?.cancel()
+        _aiClassifying.update { it - song.key }
         if (!settings.enabled || !settings.configured || !settings.autoClassifyOnFavorite) return
-        val job = viewModelScope.launch(Dispatchers.IO) {
-            val suggestion = try {
-                AiClient().classifyGenre(settings, AiSong(song.name, song.artist, song.album))
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val startedAt = System.currentTimeMillis()
+            try {
+                val suggestion = AiClient().classifyGenre(settings, AiSong(song.name, song.artist, song.album))
+                // 等模型返回时用户可能已经取消收藏，不能把歌又加回去
+                if (!isActive || app.database.dao().savedSong("favorite", song.key) == null) return@launch
+                addToAiGenrePlaylist(song, suggestion.genre)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                if (!isActive) return@launch
                 AppLog.w("AiClassify", "classify failed for ${song.key}: ${error.message}")
-                return@launch
+                _events.tryEmit(UiEvent.AiClassificationFailed(song.title))
+            } finally {
+                // 很快返回时也留一点时间让用户看见进度；取消收藏会取消这个后台等待。
+                val remaining = 650L - (System.currentTimeMillis() - startedAt)
+                if (isActive && remaining > 0) delay(remaining)
             }
-            // 等模型返回时用户可能已经取消收藏，不能把歌又加回去
-            if (app.database.dao().savedSong("favorite", song.key) == null) return@launch
-            addToAiGenrePlaylist(song, suggestion.genre)
         }
         aiClassifyJobs[song.key] = job
+        _aiClassifying.update { it + (song.key to song.title) }
         job.invokeOnCompletion {
-            if (aiClassifyJobs[song.key] === job) aiClassifyJobs.remove(song.key)
+            // 回到收藏入口所在的主线程清理，旧任务结束不能抹掉同一首歌的新任务进度。
+            viewModelScope.launch {
+                if (aiClassifyJobs.remove(song.key, job)) _aiClassifying.update { it - song.key }
+            }
         }
+        job.start()
     }
 
     private suspend fun addToAiGenrePlaylist(song: Song, genre: AiGenre) {

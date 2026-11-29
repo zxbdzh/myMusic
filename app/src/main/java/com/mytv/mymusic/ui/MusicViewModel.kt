@@ -192,12 +192,14 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import androidx.work.WorkInfo
 import com.mytv.mymusic.BackgroundWork
+import com.mytv.mymusic.data.share.SHARE_AUDIO_MAX_KBPS
 import com.mytv.mymusic.data.share.ShareLinkCheck
 import com.mytv.mymusic.data.share.SharePublishEvent
 import com.mytv.mymusic.data.share.SharePublishPhase
 import com.mytv.mymusic.data.share.SharePublishState
 import com.mytv.mymusic.data.share.ShareState
 import com.mytv.mymusic.data.share.reduce
+import com.mytv.mymusic.data.share.reusableShareAudio
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -7467,7 +7469,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 failShare(key, error.message?.takeIf { it.isNotBlank() } ?: "音频准备失败")
                 return false
             }
-            audio = prepared.file
+            audio = prepared.file.takeIf { prepared.owned }
             // 上传的总字节以真实整曲文件为准，不按片段比例估
             if (dispatchShare(
                     key,
@@ -7617,8 +7619,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
-    /** 准备出来的分享音频：临时文件 + 实际取到的音质（平台可能给不了标准档）。 */
-    private class PreparedShareAudio(val file: File, val qualityLabel: String)
+    /**
+     * 准备出来的分享音频：文件 + 实际取到的音质。
+     *
+     * [owned] 为 false 表示这是用户自己下载的那份（复用），任何路径都不能删它；
+     * 为 true 的是这次发布临时下载的工作文件，失败、停止、完成都要清掉。
+     */
+    private class PreparedShareAudio(val file: File, val qualityLabel: String, val owned: Boolean = true)
+
+    /**
+     * 已经下载好的同一首歌（码率不大于分享档）直接拿来上传：分享前不必再整曲下一遍。
+     *
+     * 这是 #638「上传很慢」里最实的一段——分享档要下的那份文件本机已经有了。
+     * 只复用「不大于分享档」的下载：无损 / 320k 上传只会更慢，也不能替用户放大上传体积。
+     */
+    private fun downloadedShareAudio(song: Song): PreparedShareAudio? {
+        val record = downloads.value.firstOrNull { it.key == song.key && it.state == DOWNLOAD_DONE } ?: return null
+        val stored = runCatching { json.decodeFromString<Song>(record.payload) }.getOrNull()
+        val file = reusableShareAudio(song.key, record, stored?.bitrate ?: 0, SHARE_AUDIO_MAX_KBPS) ?: return null
+        val label = stored?.bitrate?.takeIf { it > 0 }?.let { "复用已下载文件 · $it kbps" } ?: "复用已下载文件"
+        return PreparedShareAudio(file, label, owned = false)
+    }
 
     /**
      * 取流地址与下载完全一致（含 Subsonic 的鉴权地址、B 站防盗链请求头），
@@ -7633,6 +7654,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         onProgress: (Long, Long) -> Unit = { _, _ -> },
         onCall: ((okhttp3.Call) -> Unit)? = null,
     ): PreparedShareAudio {
+        // 本机已经下载过这首、而且不大于分享档：直接上传这份，分享前不用再整曲下一遍
+        downloadedShareAudio(song)?.let { return it }
         val directory = File(app.cacheDir, "share").apply { mkdirs() }
         // 上次进程被杀留下的半截文件（没有走到 finally）不能一直占空间
         val stale = System.currentTimeMillis() - SHARE_TEMP_KEEP_MS

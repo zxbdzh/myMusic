@@ -134,6 +134,15 @@ class ShareModelTest {
     }
 
     @Test
+    fun onlineLinkShareTextAppendsTheListenLink() {
+        val rows = listOf(ShareRow.Line("a", "甲"), ShareRow.Line("b", ""))
+        // 系统分享的正文只带听歌页，不把原平台链接混进来
+        assertEquals("a\nb\n\nT · A\n\nhttps://share.example/s/token", shareTextWithOnlineLink(rows, false, "T", "A", "https://share.example/s/token"))
+        // 没有歌词时也不能只剩两个空行
+        assertEquals("https://share.example/s/token", shareTextWithOnlineLink(emptyList(), false, "", "", "https://share.example/s/token"))
+    }
+
+    @Test
     fun shareFileNameIsSafe() {
         val utc = TimeZone.getTimeZone("UTC")
         val at = 1_763_472_896_000L // 2025-11-18 13:34:56 UTC

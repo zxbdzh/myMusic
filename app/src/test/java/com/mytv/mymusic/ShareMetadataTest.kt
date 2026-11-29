@@ -4,13 +4,17 @@ import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.ShareCardStyle
 import com.mytv.mymusic.data.native.AudioQuality
 import com.mytv.mymusic.data.share.ShareClipRange
+import com.mytv.mymusic.data.share.ShareDefaultView
 import com.mytv.mymusic.data.share.ShareLyricSource
+import com.mytv.mymusic.data.share.ShareLyricWord
 import com.mytv.mymusic.data.share.ShareMode
 import com.mytv.mymusic.data.share.ShareQuality
 import com.mytv.mymusic.data.share.buildShareMetadata
+import com.mytv.mymusic.data.share.contentKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -102,6 +106,22 @@ class ShareMetadataTest {
     }
 
     @Test
+    fun timestampsBeyondSongDurationAreClampedIntoTheValidRange() {
+        // 个别来源的行时间会超过歌曲长度；服务端要求 atMs < endMs ≤ durationMs，本地先夹住
+        val metadata = buildShareMetadata(
+            song = song,
+            style = ShareCardStyle.Rushed,
+            quality = AudioQuality.High,
+            lines = listOf(ShareLyricSource(text = "late", atMs = 300_000)),
+            selectedIndexes = setOf(0),
+            durationMs = 228_000,
+            mode = ShareMode.Full,
+        )
+        assertEquals(227_999L, metadata.lyrics[0].atMs)
+        assertEquals(228_000L, metadata.lyrics[0].endMs)
+    }
+
+    @Test
     fun selectedIndexesAreSortedAndOutOfRangeRejected() {
         val metadata = buildShareMetadata(
             song = song,
@@ -183,10 +203,51 @@ class ShareMetadataTest {
     }
 
     @Test
-    fun blankSourceUrlIsOmitted() {
-        // 空串会被服务端当成非法 URL（400），无链接的本地歌必须不带这个字段
+    fun wordTimingsAreClampedToTheLineAndDriveStageEnd() {
+        // 逐字时间越界会让服务端拒绝整条快照；本地先夹进这一句的显示区间
+        val timed = listOf(
+            ShareLyricSource(
+                text = "第一句",
+                atMs = 10_000,
+                words = listOf(
+                    ShareLyricWord("first", 9_000, 11_500),
+                    ShareLyricWord("second", 11_600, 40_000),
+                ),
+            ),
+            ShareLyricSource(text = "第二句", atMs = 30_000),
+        )
         val metadata = buildShareMetadata(
-            song = song.copy(link = ""),
+            song = song,
+            style = ShareCardStyle.Rushed,
+            quality = AudioQuality.High,
+            lines = timed,
+            selectedIndexes = setOf(0),
+            durationMs = 228_000,
+            mode = ShareMode.Full,
+        )
+        val words = metadata.lyrics[0].words.orEmpty()
+        assertEquals(10_000L, words[0].startMs)
+        assertEquals(11_500L, words[0].endMs)
+        assertEquals(30_000L, words[1].endMs)
+        assertEquals(30_000L, metadata.lyrics[0].stageEndMs)
+        assertNull(metadata.lyrics[1].words)
+    }
+
+    @Test
+    fun defaultViewFollowsTheSnapshot() {
+        val stage = buildShareMetadata(
+            song = song,
+            style = ShareCardStyle.Rushed,
+            quality = AudioQuality.High,
+            lines = lines,
+            selectedIndexes = setOf(0),
+            durationMs = 228_000,
+            mode = ShareMode.Full,
+            defaultView = ShareDefaultView.Stage,
+        )
+        assertEquals("stage", stage.defaultView)
+        val lyrics = buildShareMetadata(
+            song = song,
             style = ShareCardStyle.Rushed,
             quality = AudioQuality.High,
             lines = lines,
@@ -194,6 +255,71 @@ class ShareMetadataTest {
             durationMs = 228_000,
             mode = ShareMode.Full,
         )
-        assertNull(metadata.sourceUrl)
+        assertNull(lyrics.defaultView)
+    }
+
+    @Test
+    fun contentKeyIsSafeWhenTheSongHasNoDuration() {
+        // 直播/时长未知时分享页仍会组合；身份键不能因为快照不合法把界面崩掉
+        val draft = com.mytv.mymusic.data.share.SharePublishDraft(
+            song = song,
+            style = ShareCardStyle.Rushed,
+            quality = AudioQuality.High,
+            lines = lines,
+            selectedIndexes = setOf(0),
+            durationMs = 0,
+            mode = ShareMode.Full,
+        )
+        val key = draft.contentKey()
+        assertTrue(key.isNotBlank())
+        assertEquals(key, draft.contentKey())
+        assertTrue(key != draft.copy(selectedIndexes = setOf(0, 1)).contentKey())
+    }
+
+    @Test
+    fun contentKeyTracksTheVisibleSnapshotButNotTheCover() {
+        // 封面是异步取的，不能让封面哈希把「正在发布的任务」和界面上的内容拆成两份
+        val base = buildShareMetadata(
+            song = song,
+            style = ShareCardStyle.Rushed,
+            quality = AudioQuality.High,
+            lines = lines,
+            selectedIndexes = setOf(0),
+            durationMs = 228_000,
+            mode = ShareMode.Full,
+        )
+        assertEquals(base.contentKey(), base.copy(coverHash = "a".repeat(64)).contentKey())
+
+        // 选句、默认页、模板任一变化都是另一份内容，不能复用旧链接
+        assertTrue(
+            base.contentKey() != base.copy(selectedLineIndexes = listOf(0, 1)).contentKey(),
+        )
+        assertTrue(
+            base.contentKey() != base.copy(defaultView = "stage").contentKey(),
+        )
+        assertTrue(
+            base.contentKey() != base.copy(template = "spotify").contentKey(),
+        )
+    }
+
+    @Test
+    fun blankSourceUrlIsOmitted() {
+        // 空串会被服务端当成非法 URL（400），无链接的本地歌必须不带这个字段
+        fun urlOf(link: String): String? = buildShareMetadata(
+            song = song.copy(link = link),
+            style = ShareCardStyle.Rushed,
+            quality = AudioQuality.High,
+            lines = lines,
+            selectedIndexes = setOf(0),
+            durationMs = 228_000,
+            mode = ShareMode.Full,
+        ).sourceUrl
+
+        assertNull(urlOf(""))
+        // 服务端拒绝带 userinfo / @ 或非 http(s) 的地址；宁可不发原曲链接也不能整条分享失败
+        assertNull(urlOf("file:///sdcard/a.mp3"))
+        assertNull(urlOf("https://user@example.com/song/1"))
+        assertNull(urlOf("https://example.com/@someone/song"))
+        assertEquals("https://example.com/song/1", urlOf("https://example.com/song/1"))
     }
 }

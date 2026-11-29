@@ -329,19 +329,23 @@ class MusicActions(private val model: MusicViewModel) {
     fun saveShareToken(token: String) = model.saveShareToken(token)
     fun removeShareToken() = model.removeShareToken()
 
-    /** 分享页「在线听歌」区块的状态流。 */
-    fun sharePublishState(): kotlinx.coroutines.flow.StateFlow<com.mytv.mymusic.data.share.SharePublishState> =
+    /**
+     * 分享页「在线听歌」区块的状态：按内容快照分开。界面先算出当前分享的
+     * [com.mytv.mymusic.data.share.SharePublishDraft.contentKey]，再从这里取对应条目，
+     * 换歌/改选句后不会读到上一份内容的「可收听」。
+     */
+    fun sharePublishStates(): kotlinx.coroutines.flow.StateFlow<Map<String, com.mytv.mymusic.data.share.SharePublishState>> =
         model.sharePublish
 
-    /** 发布一次在线分享：准备音频后交给后台任务上传。 */
-    fun publishShare(
-        song: com.mytv.mymusic.data.Song,
-        lines: List<com.mytv.mymusic.data.share.ShareLyricSource>,
-        selectedIndexes: Set<Int>,
-        template: com.mytv.mymusic.data.ShareCardStyle,
-        mode: com.mytv.mymusic.data.share.ShareMode,
-        clip: com.mytv.mymusic.data.share.ShareClipRange?,
-    ) = model.publishShare(song, lines, selectedIndexes, template, mode, clip)
+    /** 进入分享页时先查服务端是否已有同一份内容；命中就显示原链接。 */
+    fun restoreShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.restoreShare(draft)
+
+    /** 发布一次在线分享：查复用、准备音频后交给后台任务上传。 */
+    fun publishShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.publishShare(draft)
+
+    /** 领取听歌链接前再确认服务端仍然有效；网络原因返回 Unknown，不贸然重发。 */
+    suspend fun verifyShareLink(key: String, shareId: String, url: String): com.mytv.mymusic.data.share.ShareLinkCheck =
+        model.verifyShareLink(key, shareId, url)
 
     /** 「我的分享」列表状态与动作。 */
     fun shareListState(): kotlinx.coroutines.flow.StateFlow<com.mytv.mymusic.data.share.ShareListUi> = model.shareList

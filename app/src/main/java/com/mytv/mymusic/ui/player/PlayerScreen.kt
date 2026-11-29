@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.automirrored.filled.Comment
@@ -151,6 +152,12 @@ import kotlin.coroutines.cancellation.CancellationException
  *
  * @param sheetOpen 播放页上开着队列或定时面板（换源面板从 [MusicUiState.sourcePickerTrack] 自己判断）：期间不进入空闲。
  */
+/**
+ * 播放页里请求打开歌词分享的回调。电视控制条和手机「更多」菜单都从这里取，
+ * 避免把同一条信令一层层穿过三套播放器布局。
+ */
+internal val LocalShareLyricsRequest = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
 @Composable
 fun PlayerScreen(
     state: MusicUiState,
@@ -185,8 +192,9 @@ fun PlayerScreen(
     var animationOpen by rememberSaveable { mutableStateOf(false) }
     // 「加到歌单」面板：打开那一刻的这首。面板开着时切了歌，勾的还是打开时那首，不会悄悄改到下一首上
     var playlistSong by remember { mutableStateOf<Song?>(null) }
-    // 歌词分享：全屏歌词长按任意一句进选句层，再进分享页；会话是长按那一刻的快照。电视不做分享
-    val shareAllowed = !window.isTv
+    // 歌词分享：全屏歌词长按任意一句进选句层，再进分享页；会话是长按那一刻的快照。
+    // 电视没有长按手势，入口放在控制条的「分享歌词」；分享页里电视只保留听歌链接。
+    val shareAllowed = true
     var share by remember { mutableStateOf<ShareSession?>(null) }
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
@@ -297,26 +305,27 @@ fun PlayerScreen(
 
     val haptics = LocalHapticFeedback.current
     val seedColor = LocalSeedColor.current
+    // 长按和「更多 › 分享歌词」/电视控制条共用一个入口：都按当前句开局，选句层里再增减
+    fun openShare(hit: Int? = null) {
+        val lines = pickLines(lyrics.displayLines())
+        if (lines.isEmpty()) return
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        share = ShareSession(
+            song = song,
+            link = shareLink(song, state.currentTrack),
+            lines = lines,
+            synced = lyrics.synced,
+            seed = seedColor,
+            initial = initialPick(lines, hit, active.value),
+        )
+        // 专注栏、标题、底部按钮在压暗层下面淡出
+        idle.sleep()
+    }
     SideEffect {
         // 只在全屏歌词页（桌面姿态是上半屏放歌词时）、有歌词且不在加载时能长按选句；平板非专注时右栏那列歌词不是入口
         pickProbe.enabled = shareAllowed && share == null && !lyricsLoading && lyrics.raw.isNotBlank() &&
             (if (tabletop) tabletopShown == TabletopTop.Lyrics else lyricsMode)
-        pickProbe.onRequest = { hit ->
-            val lines = pickLines(lyrics.displayLines())
-            if (lines.isNotEmpty()) {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                share = ShareSession(
-                    song = song,
-                    link = shareLink(song, state.currentTrack),
-                    lines = lines,
-                    synced = lyrics.synced,
-                    seed = seedColor,
-                    initial = initialPick(lines, hit, active.value),
-                )
-                // 专注栏、标题、底部按钮在压暗层下面淡出
-                idle.sleep()
-            }
-        }
+        pickProbe.onRequest = { hit -> openShare(hit) }
     }
 
     // 播放页退出（含退场动画）时清掉上报的底部控件高度，更新胶囊不再为已经不存在的控件让位
@@ -405,7 +414,10 @@ fun PlayerScreen(
         // 盖着的这层读屏也不该再读到
         val stageAlpha = animateFloatAsState(if (share != null) 0.2f else 1f, shareFade, label = "shareStageAlpha")
         val stageCover = if (share != null) Modifier.clearAndSetSemantics {} else Modifier
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed }) {
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
+            LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed },
+            LocalShareLyricsRequest provides { openShare() },
+        ) {
             when {
                 window.isTv -> TvPlayer(
                     song = song,
@@ -658,6 +670,15 @@ internal fun MoreMenu(
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
         DropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) })
+            // 电视没有长按手势、手机也想更好找：菜单直接进分享选句层，按当前唱到的那句开局
+            val shareLyrics = LocalShareLyricsRequest.current
+            if (shareLyrics != null) {
+                DropdownMenuItem(
+                    text = { Text("分享歌词") },
+                    leadingIcon = { Icon(Icons.Filled.Share, null) },
+                    onClick = { open = false; shareLyrics() },
+                )
+            }
             if (!context.isTelevision()) {
                 DropdownMenuItem(
                     text = { Text(if (floatingLyrics) "关闭桌面歌词" else "开启桌面歌词") },

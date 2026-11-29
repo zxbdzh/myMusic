@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Share
 import com.mytv.mymusic.ui.artist.splitArtistNames
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -466,6 +467,10 @@ private fun TvDock(
                     state = if (addedToPlaylist) "已在歌单里" else "不在歌单里",
                     modifier = Modifier.focusRequester(addFocus),
                 )
+                // 电视没有长按歌词的手势，分享入口放在控制条上；分享页里只保留听歌链接
+                LocalShareLyricsRequest.current?.let { shareLyrics ->
+                    DockAction(Icons.Filled.Share, "分享歌词", shareLyrics)
+                }
                 DockAction(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", onOpenQueue)
                 DockAction(Icons.Filled.GridView, "海报墙", actions::openPosterWall)
                 DockAction(Icons.Filled.SwapHoriz, "换音源", onOpenSource)

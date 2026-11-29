@@ -33,6 +33,7 @@ import com.mytv.mymusic.data.ShareTextFormat
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.local.LOCAL_SOURCE
 import com.mytv.mymusic.ui.LyricLine
+import com.mytv.mymusic.ui.LyricWord
 import com.mytv.mymusic.ui.player.stage.StageRandom
 import com.mytv.mymusic.ui.player.stage.modes.CineramaSegmenter
 import com.mytv.mymusic.ui.player.stage.modes.CineramaWordSegmenter
@@ -52,7 +53,15 @@ import kotlin.random.Random
  * 未同步的纯文本歌词 [timeMs] 是 −1。
  */
 @Immutable
-internal data class PickLine(val order: Int, val source: Int, val timeMs: Long, val text: String, val sub: String)
+internal data class PickLine(
+    val order: Int,
+    val source: Int,
+    val timeMs: Long,
+    val text: String,
+    val sub: String,
+    /** 来源给的逐字时间；只用于在线分享快照，卡片本身不显示逐字。 */
+    val words: List<LyricWord> = emptyList(),
+)
 
 /** 一次最多选几句（稿子：最多 8 句）。 */
 internal const val SHARE_MAX_LINES = 8
@@ -61,7 +70,9 @@ internal const val SHARE_MAX_LINES = 8
 internal fun pickLines(lines: List<LyricLine>): List<PickLine> {
     val out = ArrayList<PickLine>(lines.size)
     lines.forEachIndexed { index, line ->
-        if (line.text.isNotBlank()) out += PickLine(out.size, index, line.timeMs, line.text.trim(), line.translation.trim())
+        if (line.text.isNotBlank()) {
+            out += PickLine(out.size, index, line.timeMs, line.text.trim(), line.translation.trim(), line.words)
+        }
     }
     return out
 }
@@ -146,6 +157,22 @@ internal fun shareText(
         ShareTextFormat.WithLink -> listOf("", songLine(title, artist)) + listOfNotNull(link.takeIf { it.isNotBlank() })
     }
     return (lyric + tail).joinToString("\n").trimEnd()
+}
+
+/**
+ * 「图片 + 听歌链接」分享给系统面板的文字：歌词、歌名歌手，再空一行附在线链接。
+ *
+ * 不把原平台链接混进来：接收者点开应该直接听歌，而不是跳到另一个平台的歌曲页。
+ */
+internal fun shareTextWithOnlineLink(
+    rows: List<ShareRow>,
+    withSub: Boolean,
+    title: String,
+    artist: String,
+    url: String,
+): String {
+    val base = shareText(rows, withSub, ShareTextFormat.WithSong, title, artist, "").trimEnd()
+    return if (base.isBlank()) url else "$base\n\n$url"
 }
 
 private fun songLine(title: String, artist: String): String = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" · ")

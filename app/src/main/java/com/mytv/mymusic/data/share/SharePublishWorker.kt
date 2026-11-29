@@ -54,22 +54,35 @@ internal class SharePublishWorker(context: Context, params: WorkerParameters) : 
         val request = inputData.getString(KEY_REQUEST)
             ?.let { runCatching { shareJson.decodeFromString<SharePublishRequest>(it) }.getOrNull() }
             ?: return Result.failure()
-        val origin = normalizeShareServerUrl(request.serverUrl) ?: return Result.failure()
+        val audio = File(request.audioPath)
+        val cover = request.coverPath?.let(::File)?.takeIf { it.isFile }
+        // 配置在发布途中被清掉时任务直接失败，不会再有下一次运行；临时文件要在这里清掉
+        fun discardTemps() {
+            audio.delete()
+            cover?.delete()
+        }
+        val origin = normalizeShareServerUrl(request.serverUrl) ?: run {
+            discardTemps()
+            return Result.failure()
+        }
         val token = (applicationContext as? MyMusicApp)?.secretStore
             ?.secret(shareTokenName(origin))
             .orEmpty()
         if (token.isBlank()) {
             AppLog.w(TAG, "还没有保存分享服务令牌，放弃发布")
+            discardTemps()
             return Result.failure()
         }
-
-        val audio = File(request.audioPath)
-        val cover = request.coverPath?.let(::File)?.takeIf { it.isFile }
         // 上传百分比：-1 表示还不知道总长，通知栏显示转圈
         val progress = MutableStateFlow(-1)
         val title = request.metadata.title
+        // Result.retry() 会让 WorkManager 重新执行同一个任务、读同一批输入；这时临时文件必须还在。
+        // 只有成功或最终失败才清理，否则重试拿到的就是已经被删掉的路径。
+        var retry = false
         return try {
             coroutineScope {
+                // 先亮出前台通知：网络慢时第一个上传字节可能很久才来，不能一直什么都不显示
+                show("正在上传「$title」")
                 val ticker = launch(start = CoroutineStart.UNDISPATCHED) {
                     progress.filter { it >= 0 }.distinctUntilChanged().collect { percent ->
                         show("正在上传「$title」", percent)
@@ -105,16 +118,21 @@ internal class SharePublishWorker(context: Context, params: WorkerParameters) : 
             AppLog.w(TAG, "发布分享失败：${error.message}")
             // 网络抖动与服务端忙重试有意义；4xx 重试也只是再被拒一次
             when (error.kind) {
-                ShareServiceErrorKind.Network, ShareServiceErrorKind.TooManyRequests -> Result.retry()
+                ShareServiceErrorKind.Network, ShareServiceErrorKind.TooManyRequests -> {
+                    retry = true
+                    Result.retry()
+                }
                 else -> Result.failure(workDataOf(KEY_ERROR to (error.code.ifBlank { error.message })))
             }
         } catch (error: Exception) {
             AppLog.w(TAG, "发布分享出错：${error.message}")
             Result.failure(workDataOf(KEY_ERROR to (error.message ?: error.javaClass.simpleName)))
         } finally {
-            // 临时工作文件只服务这一次发布
-            audio.delete()
-            cover?.delete()
+            // 临时工作文件只服务这一次发布；重试时要留给下一次运行
+            if (!retry) {
+                audio.delete()
+                cover?.delete()
+            }
         }
     }
 

@@ -340,8 +340,11 @@ class MusicActions(private val model: MusicViewModel) {
     /** 进入分享页时先查服务端是否已有同一份内容；命中就显示原链接。 */
     fun restoreShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.restoreShare(draft)
 
-    /** 发布一次在线分享：查复用、准备音频后交给后台任务上传。 */
+    /** 开始准备分享卡片：查复用、准备音频、上传，进度直接写进 [sharePublishStates]。 */
     fun publishShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.publishShare(draft)
+
+    /** 停止这次发布：取消协程并掐断 OkHttp 连接，不转到后台继续。 */
+    fun cancelSharePublish(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.cancelSharePublish(draft)
 
     /** 领取听歌链接前再确认服务端仍然有效；网络原因返回 Unknown，不贸然重发。 */
     suspend fun verifyShareLink(key: String, shareId: String, url: String): com.mytv.mymusic.data.share.ShareLinkCheck =

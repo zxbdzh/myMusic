@@ -16,16 +16,6 @@ import com.mytv.mymusic.data.share.ShareMode
 internal enum class SharePage { Pick, Share, Clip }
 
 /**
- * 卡片二维码指向哪里。默认跟桌面一样优先放原曲页面；没有平台链接时只能不显示，
- * 在线听歌链接要等发布成功才有地址，发布前卡片上会先留空。
- */
-internal enum class ShareQrTarget(val label: String) {
-    Off("不显示"),
-    Song("原曲页面"),
-    Listen("听歌链接"),
-}
-
-/**
  * 一次分享：长按那一刻拍的快照，之后切歌、歌词重新解析、换动画都不影响这次分享（稿子「不影响播放」）。
  *
  * @param link 平台上这首歌的链接（[shareLink]），没有为空串。
@@ -62,8 +52,14 @@ internal class ShareSession(
     /** 听歌页打开时默认展示歌词还是舞台；歌词是服务端默认值，不额外带字段。 */
     var defaultView by mutableStateOf(ShareDefaultView.Lyrics)
 
-    /** 卡片右下角二维码指向哪里。 */
-    var qrTarget by mutableStateOf(if (link.isNotBlank()) ShareQrTarget.Song else ShareQrTarget.Off)
+    /**
+     * 卡片右下角二维码指向哪里。这是卡片的主设置：分享文字与保存的图片都按它统一输出。
+     * 进页面时由 [defaultQrTarget] 给默认值；用户手动选过以后（[qrTargetPinned]）不再覆盖。
+     */
+    var qrTarget by mutableStateOf(ShareQrTarget.Off)
+
+    /** 用户手动点过二维码目标：之后即使配置变化也不改他的选择。 */
+    var qrTargetPinned by mutableStateOf(false)
 
     /**
      * 片段范围（毫秒）。首次进编辑页或换选句时由 [shareClipRange] 重算；

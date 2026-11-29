@@ -18,6 +18,9 @@ data class ShareLyricSource(
  *
  * 它同时是「同一份内容」的身份依据：卡片样式、选句、片段、音质、默认页任何一项变了，
  * 服务端看到的就是另一份快照，不能复用旧链接，界面也不能显示旧链接的「可收听」。
+ *
+ * [serverUrl] 只参与本地身份键（[contentKey]），不进服务端元数据：同一首歌在两台自建服务上
+ * 是不同的分享，本地状态不能互相顶掉。
  */
 data class SharePublishDraft(
     val song: Song,
@@ -30,23 +33,30 @@ data class SharePublishDraft(
     val clip: ShareClipRange? = null,
     val cardSquare: Boolean = false,
     val defaultView: ShareDefaultView = ShareDefaultView.Lyrics,
+    /** 当前分享服务的地址（只用于本地身份键，会先规范化成 origin）。 */
+    val serverUrl: String = "",
 ) {
     /**
      * 内容身份键。刻意**不含封面哈希**：封面是异步取的，界面在封面回来之前就要能绑定到
      * 这次发布的状态；同一首歌换封面属于极少数情况，重发一次不会误导用户。
      *
+     * 含服务 origin：换地址后旧服务器的「可收听」不能当成新服务器上同一份内容的结果。
+     *
      * 快照不合法（例如直播没有时长）时不能在这里抛异常：分享页在组合期就要读这个键，
      * 抛出去会直接崩界面。返回一个稳定的兜底键，真正发布时再由状态机报出原因。
      */
-    fun contentKey(): String = runCatching { buildShareMetadata(this).contentKey() }
-        .getOrElse {
-            val raw = listOf(
-                song.source, song.id, song.title, song.artist, durationMs, quality, style,
-                mode, clip, cardSquare, defaultView, selectedIndexes.sorted(),
-                lines.joinToString("\u0001") { "${it.text}\u0000${it.atMs}\u0000${it.translation}" },
-            ).joinToString("\u0002")
-            sha256Hex(raw)
-        }
+    fun contentKey(): String {
+        val origin = normalizeShareServerUrl(serverUrl).orEmpty()
+        return runCatching { buildShareMetadata(this).contentKey(origin) }
+            .getOrElse {
+                val raw = listOf(
+                    origin, song.source, song.id, song.title, song.artist, durationMs, quality, style,
+                    mode, clip, cardSquare, defaultView, selectedIndexes.sorted(),
+                    lines.joinToString("\u0001") { "${it.text}\u0000${it.atMs}\u0000${it.translation}" },
+                ).joinToString("\u0002")
+                sha256Hex(raw)
+            }
+    }
 }
 
 private fun sha256Hex(text: String): String =
@@ -167,8 +177,14 @@ internal fun buildShareMetadata(draft: SharePublishDraft, coverHash: String? = n
 /**
  * 服务端「同一份快照」的判定依据。封面哈希不参与：它只决定封面有没有换过，
  * 不改变听歌页的主要内容，也避免界面在封面还没取回来时对不上正在发布的任务。
+ *
+ * [origin] 只加在本地身份键上（同一份快照在两台服务上是两份分享），
+ * 不改变发给服务端的请求内容。
  */
-internal fun ShareMetadata.contentKey(): String =
-    java.security.MessageDigest.getInstance("SHA-256")
-        .digest(shareJson.encodeToString(copy(coverHash = null)).toByteArray(Charsets.UTF_8))
+internal fun ShareMetadata.contentKey(origin: String = ""): String {
+    val payload = if (origin.isBlank()) shareJson.encodeToString(copy(coverHash = null)) else origin + "\u0003" +
+        shareJson.encodeToString(copy(coverHash = null))
+    return java.security.MessageDigest.getInstance("SHA-256")
+        .digest(payload.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
+}

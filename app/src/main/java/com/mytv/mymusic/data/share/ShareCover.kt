@@ -19,8 +19,8 @@ import java.security.MessageDigest
 /**
  * 上传给听歌页的封面。
  *
- * 卡片上的封面是异步加载的 Compose 位图，WorkManager 拿不到；这里用同一套 Coil 取图，
- * 压成 JPEG 落到缓存文件，再随请求交给后台任务。服务端要求封面 ≤10MB，压完超限就不带，
+ * 卡片上的封面是异步加载的 Compose 位图，发布协程拿不到；这里用同一套 Coil 取图，
+ * 压成 JPEG 落到缓存文件，再随请求上传。服务端要求封面 ≤10MB，压完超限就不带，
  * 让听歌页用默认背景——不能为了封面把整次分享卡死。
  */
 internal data class ShareCoverFile(
@@ -45,11 +45,12 @@ internal suspend fun prepareShareCover(context: Context, song: Song): ShareCover
     // 只清一天前的旧封面：可能还有另一个分享任务正在上传它自己的封面，不能按当前哈希把别的删掉
     val stale = System.currentTimeMillis() - COVER_KEEP_MS
     directory.listFiles()?.filter { it.name.startsWith("cover-") && it.lastModified() < stale }?.forEach { it.delete() }
-    val file = File(directory, "cover-$hash.jpg")
     return withContext(Dispatchers.IO) {
         runCatching {
-            file.writeBytes(bytes)
-            ShareCoverFile(file, "image/jpeg", hash)
+            // 每次用唯一临时文件：同一首歌可能同时有两个任务（分享页准备 + 服务端复用检查），
+            // 固定文件名会让一方删掉另一方正在读的封面
+            val temp = File.createTempFile("cover-$hash-", ".jpg", directory).apply { writeBytes(bytes) }
+            ShareCoverFile(temp, "image/jpeg", hash)
         }.onFailure { AppLog.w(TAG, "封面落盘失败：${it.message}") }.getOrNull()
     }
 }

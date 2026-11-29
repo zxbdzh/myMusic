@@ -177,6 +177,10 @@ class SourceResolver(
         pinnedProvider: String? = null,
         excludeProviders: Set<String> = emptySet(),
         policy: SourcePolicy = buildPolicy(track, pinnedProvider),
+        /** 这次取流用的音质；null 跟随设置。分享固定用最低完整档，不跟着播放的无损设置走。 */
+        qualityOverride: AudioQuality? = null,
+        /** 分享不接受试听片段：显式固定的平台也不能破例。 */
+        rejectPreview: Boolean = false,
     ): Resolution {
         val ordered = orderCandidates(track, pinnedProvider, excludeProviders, policy)
         val cookieMap = cookies()
@@ -193,7 +197,9 @@ class SourceResolver(
                 val explicit = source.providerId == explicitProvider
                 val probe = probeSource(
                     track, source, cookieMap[source.providerId].orEmpty(), card,
-                    policy.allowPreview || explicit, customGeneration, customSongs,
+                    // 分享不接受试听：连显式固定的平台也不能返回片段
+                    (policy.allowPreview || explicit) && !rejectPreview,
+                    customGeneration, customSongs, qualityOverride,
                 )
                 when (probe) {
                     is Probe.Ready -> return Resolution.Ready(probe.source, probe.url, probe.preview, probe.resolvedAt, attempts.toList())
@@ -260,6 +266,7 @@ class SourceResolver(
         allowPreview: Boolean,
         customGeneration: Long,
         customSongs: Lazy<List<Song>>,
+        qualityOverride: AudioQuality? = null,
     ): Probe {
         val custom = source.providerId == LxPlatform.PROVIDER_ID
         val status = playbackAvailability(source, cookie)
@@ -272,8 +279,9 @@ class SourceResolver(
         val now = System.currentTimeMillis()
         val cacheKey = source.playbackKey
         val cached = synchronized(lock) { urlCache[cacheKey] }
-        // 换过音质偏好就不能复用旧地址：用户选了无损，缓存里那条 128k 必须作废
-        val requestedQuality = quality()
+        // 换过音质偏好就不能复用旧地址：用户选了无损，缓存里那条 128k 必须作废。
+        // 分享用 qualityOverride 固定标准档，缓存键里带着实际请求档，和播放互不串用。
+        val requestedQuality = qualityOverride ?: quality()
         val qualityId = requestedQuality.id
         if (cached != null && cached.quality == qualityId && cached.generation == customGeneration && now - cached.at < URL_TTL_MS) {
             // 汽水这类取流后才知道是试听的源，缓存里带着试听标记：同样受「允许试听」约束

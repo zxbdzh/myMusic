@@ -101,6 +101,14 @@ internal fun AudioQuality.shareQuality(): ShareQuality = when (this) {
 }
 
 /**
+ * 分享用的音质：最低的完整歌曲档（标准），**不跟随**播放/下载的无损设置，也不接受 Preview 试听。
+ *
+ * 首版不做音质选择面板，默认省流：分享出去的是一份副本，听歌页不需要母带。
+ * 平台给不了标准档时由取流层退回自动档，界面显示实际取到的档，不冒充。
+ */
+internal val SHARE_AUDIO_QUALITY: AudioQuality = AudioQuality.Standard
+
+/**
  * 卡片样式对应的服务端模板名。10 款样式一一对应，服务端白名单在
  * `oh-mygo-share` 的 `SHARE_TEMPLATES`（旧的 5 个桌面模板名也在里面）。
  */
@@ -122,7 +130,7 @@ internal val ShareCardStyle.serviceTemplate: String
 enum class ShareState(val wire: String, val label: String) {
     AwaitingUpload("awaiting_upload", "等待音频"),
     Uploading("uploading", "上传中"),
-    Processing("processing", "准备中"),
+    Processing("processing", "服务端处理中"),
     Ready("ready", "可收听"),
     Failed("failed", "失败"),
     Expired("expired", "已过期"),

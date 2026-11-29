@@ -76,11 +76,15 @@ internal class ShareServiceException(
  * 公开听歌页由浏览器自己访问，不经过这里。
  *
  * 接口契约见 `docs/online-sharing/DESIGN.md`，改动前先看服务端的 `parseMetadata`。
+ *
+ * [onCall] 在每次真正发请求前拿到 OkHttp 的 [Call]：上传大文件时用户点「停止」需要
+ * `Call.cancel()` 立刻掐断 socket，只取消协程要等当前这一块写完才发现。
  */
 internal class ShareServiceClient(
     baseUrl: String,
     private val token: String,
     private val http: OkHttpClient = defaultShareHttpClient(),
+    private val onCall: ((okhttp3.Call) -> Unit)? = null,
 ) {
     private val origin: String = normalizeShareServerUrl(baseUrl)
         ?: throw ShareServiceException(
@@ -135,7 +139,7 @@ internal class ShareServiceClient(
                 requestBuilder(
                     url("api", "shares", created.id, "audio"),
                     "PUT",
-                    // 上传时按已写字节回报，通知栏的百分比来自这里
+                    // 上传时按已写字节回报，分享页的百分比与字节来自这里
                     CountingRequestBody(audio.asRequestBody(type)) { done ->
                         onProgress(done, audio.length())
                     },
@@ -179,8 +183,11 @@ internal class ShareServiceClient(
         shareJson.encodeToString(metadata).toRequestBody(JSON_MEDIA_TYPE)
 
     private suspend fun execute(request: Request): Response = runInterruptible(Dispatchers.IO) {
+        val call = http.newCall(request)
+        // 交给调用方持有：用户点「停止」时直接 cancel 这条 call，不等阻塞读自然结束
+        onCall?.invoke(call)
         try {
-            http.newCall(request).execute()
+            call.execute()
         } catch (error: IOException) {
             throw ShareServiceException(
                 ShareServiceErrorKind.Network,
@@ -192,7 +199,12 @@ internal class ShareServiceClient(
 
     private inline fun <reified T> readResponse(response: Response): T = response.use {
         ensureSuccess(it)
-        val text = it.body.string()
+        // 读响应体也可能被取消：CancellationException 必须原样抛出，不能当成「内容读不懂」
+        val text = try {
+            it.body.string()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        }
         if (text.isBlank()) {
             throw ShareServiceException(ShareServiceErrorKind.InvalidResponse, "分享服务返回了空内容（HTTP ${it.code}）", it.code)
         }
@@ -205,7 +217,14 @@ internal class ShareServiceClient(
 
     private fun ensureSuccess(response: Response) {
         if (response.isSuccessful) return
-        val text = runCatching { response.body.string() }.getOrDefault("")
+        // 取消要穿透到上层：只有真的读失败才当成「没有错误详情」
+        val text = try {
+            response.body.string()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            ""
+        }
         val code = runCatching { shareJson.decodeFromString<ShareErrorBody>(text).error }.getOrNull().orEmpty()
         throw ShareServiceException(
             kind = ShareServiceErrorKind.of(response.code),

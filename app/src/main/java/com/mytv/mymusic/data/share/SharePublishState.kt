@@ -14,8 +14,8 @@ enum class SharePublishPhase(val label: String) {
     /** 正在上传音频副本。 */
     Uploading("上传中"),
 
-    /** 服务端在处理（裁剪、转码）。 */
-    Processing("准备中"),
+    /** 服务端在处理（裁剪、转码）；这一阶段没有客户端进度，不能显示假百分比。 */
+    Processing("服务端处理中"),
 
     /** 可收听，链接可用。 */
     Ready("可收听"),
@@ -33,8 +33,9 @@ enum class SharePublishPhase(val label: String) {
 /**
  * 一次分享任务的 UI 状态。
  *
- * [snapshotKey] 是内容身份（[SharePublishDraft.contentKey]）。发布状态按它分开保存：
- * 换歌、改选句或改片段后，旧任务的结果只属于旧快照，不能显示成当前内容的「可收听」。
+ * [snapshotKey] 是内容身份（[SharePublishDraft.contentKey]，含服务 origin）。发布状态按它分开保存：
+ * 换歌、改选句或改片段后，旧任务的结果只属于旧快照，不能显示成当前内容的「可收听」；
+ * 换一台分享服务也不会把上一台的链接显示出来。
  * [shareId] 用于领取链接前再向服务端确认一次，避免把已撤销/过期的地址交给系统分享。
  */
 data class SharePublishState(
@@ -42,12 +43,20 @@ data class SharePublishState(
     val phase: SharePublishPhase = SharePublishPhase.Idle,
     val idempotencyKey: String = "",
     val shareId: String = "",
+    /** 上传进度 0f..1f；准备阶段保持 0，界面用 [preparedBytes] 显示「正在下载」。 */
     val progress: Float = 0f,
+    /** 已上传字节与这次上传的总字节（真实整曲文件大小，不是按片段比例估的）。 */
+    val uploadedBytes: Long = 0,
+    val totalBytes: Long = 0,
+    /** 音频落盘后的真实字节数；准备完成前为 0。 */
+    val preparedBytes: Long = 0,
+    /** 实际取到的音质说明（例如「标准 · 128 kbps · MP3」）；平台降档时界面照实显示。 */
+    val actualQuality: String = "",
     val url: String = "",
     val error: String = "",
     val attempts: Int = 0,
 ) {
-    /** 能发起一次发布：还没有分享，或者已经失败/撤销/过期需要重来。 */
+    /** 能发起一次发布：还没有分享，或者已经失败/撤销/过期/被用户停止需要重来。 */
     val canPublish: Boolean
         get() = phase == SharePublishPhase.Idle || phase == SharePublishPhase.Failed ||
             phase == SharePublishPhase.Revoked || phase == SharePublishPhase.Expired
@@ -55,24 +64,39 @@ data class SharePublishState(
     /** 只有就绪的链接能撤销；发布中和已失效的状态不该给这个动作。 */
     val canRevoke: Boolean get() = phase == SharePublishPhase.Ready
 
-    /** 任务还在本机/服务端手里，界面显示进度，不接受新的发布点击。 */
+    /** 任务还在本机/服务端手里，界面显示进度，不接受新的发布点击，但可以「停止」。 */
     val busy: Boolean
         get() = phase == SharePublishPhase.Checking || phase == SharePublishPhase.Preparing ||
             phase == SharePublishPhase.Uploading || phase == SharePublishPhase.Processing
+
+    /** 传输在本机手里：还能真正停下；服务端接管后只能停止跟踪。 */
+    val transferable: Boolean
+        get() = phase == SharePublishPhase.Checking || phase == SharePublishPhase.Preparing ||
+            phase == SharePublishPhase.Uploading
+
+    /** 上传阶段且知道总长时才有百分比；准备阶段没有百分比可给。 */
+    val hasUploadPercent: Boolean
+        get() = phase == SharePublishPhase.Uploading && totalBytes > 0
 }
 
 internal sealed interface SharePublishEvent {
-    /** 用户点「生成听歌链接」：先查复用，再准备音频。 */
+    /** 用户点「准备分享卡片」：先查复用，再准备音频。 */
     data class Start(val snapshotKey: String) : SharePublishEvent
 
     /** 服务端没有同一份内容，进入准备音频。 */
     data object ReuseMissed : SharePublishEvent
 
-    /** 音频已经准备好，交给 WorkManager 上传。 */
-    data object AudioReady : SharePublishEvent
+    /**
+     * 准备音频时的下载进度。[totalBytes] 小于等于 0 表示服务端没给总长，只能显示已下载字节。
+     * 这一阶段不是上传，界面不能把它说成「上传中 x%」。
+     */
+    data class DownloadProgress(val downloadedBytes: Long, val totalBytes: Long) : SharePublishEvent
 
-    /** 上传进度，0f..1f。 */
-    data class Progress(val fraction: Float) : SharePublishEvent
+    /** 音频已经准备好（[bytes] 是真实整曲文件大小），开始上传。 */
+    data class AudioReady(val actualQuality: String = "", val bytes: Long = 0) : SharePublishEvent
+
+    /** 上传进度：已写字节 / 总字节。 */
+    data class Progress(val uploadedBytes: Long, val totalBytes: Long) : SharePublishEvent
 
     /** 音频已经交给服务端（202），后续进度只由服务端给。 */
     data class ServerAccepted(val shareId: String = "") : SharePublishEvent
@@ -91,6 +115,14 @@ internal sealed interface SharePublishEvent {
      */
     data object Restart : SharePublishEvent
 
+    /**
+     * 用户主动停止：取消传输并回到「未发布」。
+     *
+     * 幂等键**保留**：服务端可能已经建了 awaiting_upload 记录，换新键会多留一份垃圾记录；
+     * 下次重试沿用原键即可。
+     */
+    data object Cancel : SharePublishEvent
+
     data object Revoke : SharePublishEvent
 
     data object Expire : SharePublishEvent
@@ -100,11 +132,11 @@ internal sealed interface SharePublishEvent {
 }
 
 /**
- * 分享任务的状态机。事件驱动、无副作用，WorkManager 那一层只负责把真实进度和结果翻译成事件。
+ * 分享任务的状态机。事件驱动、无副作用，发布器那一层只负责把真实进度和结果翻译成事件。
  *
  * 几条来自设计的硬规则：
  * - 发布中（检查/准备/上传/处理）不响应新的发布请求，连点不会建出第二份分享；
- * - 重试沿用同一个幂等键；撤销后重新发布才换新键（那是另一份分享）；
+ * - 重试、停止后重来都沿用同一个幂等键；撤销/过期后才换新键（那是另一份分享）；
  * - 撤销/过期会清空链接——已经失效的地址不能再显示给用户复制；
  * - 同一内容已经可收听时再点发布是空操作，不重新上传。
  */
@@ -115,21 +147,20 @@ internal fun SharePublishState.reduce(
     is SharePublishEvent.Start -> when {
         // 已经在发布/已可收听：连点不重复建分享
         busy || phase == SharePublishPhase.Ready -> this
-        // 失败后重试同一份内容沿用原键；换了内容（理论上是另一个状态条目）才换新键
-        phase == SharePublishPhase.Failed && idempotencyKey.isNotBlank() && snapshotKey == event.snapshotKey ->
-            copy(
-                phase = SharePublishPhase.Checking,
-                progress = 0f,
-                url = "",
-                error = "",
-                attempts = attempts + 1,
-            )
         else -> copy(
             phase = SharePublishPhase.Checking,
             snapshotKey = event.snapshotKey,
-            idempotencyKey = newKey(),
+            // 同一份内容重试（失败后、停止后）沿用原键：服务端可能已经建过 awaiting_upload 记录。
+            // 撤销/过期时键已被清空，那两种情况必须换新键。
+            idempotencyKey = idempotencyKey.takeIf {
+                it.isNotBlank() && snapshotKey == event.snapshotKey
+            } ?: newKey(),
             shareId = "",
             progress = 0f,
+            uploadedBytes = 0,
+            totalBytes = 0,
+            preparedBytes = 0,
+            actualQuality = "",
             url = "",
             error = "",
             attempts = attempts + 1,
@@ -139,15 +170,62 @@ internal fun SharePublishState.reduce(
     SharePublishEvent.ReuseMissed ->
         if (phase == SharePublishPhase.Checking) copy(phase = SharePublishPhase.Preparing) else this
 
-    SharePublishEvent.AudioReady ->
-        if (phase == SharePublishPhase.Preparing) copy(phase = SharePublishPhase.Uploading) else this
+    is SharePublishEvent.DownloadProgress ->
+        if (phase == SharePublishPhase.Preparing) {
+            copy(
+                preparedBytes = event.downloadedBytes.coerceAtLeast(0),
+                totalBytes = event.totalBytes.coerceAtLeast(0),
+                uploadedBytes = 0,
+                progress = if (event.totalBytes > 0) {
+                    (event.downloadedBytes.toFloat() / event.totalBytes).coerceIn(0f, 1f)
+                } else {
+                    0f
+                },
+            )
+        } else {
+            this
+        }
+
+    is SharePublishEvent.AudioReady ->
+        if (phase == SharePublishPhase.Preparing) {
+            copy(
+                phase = SharePublishPhase.Uploading,
+                preparedBytes = event.bytes,
+                totalBytes = event.bytes,
+                uploadedBytes = 0,
+                progress = 0f,
+                actualQuality = event.actualQuality,
+            )
+        } else {
+            this
+        }
 
     is SharePublishEvent.Progress ->
-        if (phase == SharePublishPhase.Uploading) copy(progress = event.fraction.coerceIn(0f, 1f)) else this
+        // 只有上传阶段吃进度；总长为 0 时先记字节，等真实总长到了再算百分比
+        if (phase == SharePublishPhase.Uploading) {
+            val total = event.totalBytes.coerceAtLeast(0)
+            copy(
+                uploadedBytes = event.uploadedBytes.coerceAtLeast(0),
+                totalBytes = if (total > 0) total else totalBytes,
+                progress = if (total > 0) {
+                    (event.uploadedBytes.toFloat() / total).coerceIn(0f, 1f)
+                } else {
+                    progress
+                },
+            )
+        } else {
+            this
+        }
 
     is SharePublishEvent.ServerAccepted ->
         if (phase == SharePublishPhase.Uploading) {
-            copy(phase = SharePublishPhase.Processing, progress = 1f, shareId = event.shareId.ifBlank { shareId })
+            // 服务端接管后不再有客户端进度：字节停在整曲大小，界面显示「处理中」不给百分比
+            copy(
+                phase = SharePublishPhase.Processing,
+                progress = 1f,
+                uploadedBytes = totalBytes,
+                shareId = event.shareId.ifBlank { shareId },
+            )
         } else {
             this
         }
@@ -180,23 +258,50 @@ internal fun SharePublishState.reduce(
 
     SharePublishEvent.Retry ->
         if (phase == SharePublishPhase.Failed) {
-            copy(phase = SharePublishPhase.Checking, progress = 0f, error = "", attempts = attempts + 1)
+            copy(phase = SharePublishPhase.Checking, progress = 0f, uploadedBytes = 0, error = "", attempts = attempts + 1)
         } else {
             this
         }
 
     SharePublishEvent.Restart ->
         if (phase == SharePublishPhase.Processing || phase == SharePublishPhase.Failed) {
-            copy(phase = SharePublishPhase.Preparing, progress = 0f, error = "", attempts = attempts + 1)
+            copy(phase = SharePublishPhase.Preparing, progress = 0f, uploadedBytes = 0, error = "", attempts = attempts + 1)
+        } else {
+            this
+        }
+
+    SharePublishEvent.Cancel ->
+        // 停止不是失败：清掉这次传输的进度和链接，保留内容身份与幂等键，用户想继续时再点准备
+        if (busy) {
+            copy(
+                phase = SharePublishPhase.Idle,
+                url = "",
+                shareId = "",
+                progress = 0f,
+                uploadedBytes = 0,
+                totalBytes = 0,
+                preparedBytes = 0,
+                actualQuality = "",
+                error = "",
+            )
         } else {
             this
         }
 
     SharePublishEvent.Revoke ->
-        if (phase == SharePublishPhase.Ready) copy(phase = SharePublishPhase.Revoked, url = "") else this
+        if (phase == SharePublishPhase.Ready) {
+            // 撤销后重新发布是另一份分享，必须换新幂等键
+            copy(phase = SharePublishPhase.Revoked, url = "", idempotencyKey = "")
+        } else {
+            this
+        }
 
     SharePublishEvent.Expire ->
-        if (phase == SharePublishPhase.Ready) copy(phase = SharePublishPhase.Expired, url = "") else this
+        if (phase == SharePublishPhase.Ready) {
+            copy(phase = SharePublishPhase.Expired, url = "", idempotencyKey = "")
+        } else {
+            this
+        }
 
     is SharePublishEvent.Restored ->
         if (event.url.isNotBlank() && !busy && phase != SharePublishPhase.Ready) {

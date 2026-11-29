@@ -208,7 +208,7 @@ internal fun OnlineSharingSettingsScreen(
             }
 
             listState.items.isEmpty() -> item(key = "shares-empty") {
-                SettingsNote("还没有在线分享。分享卡片生成听歌链接后，这里就能看到。")
+                SettingsNote("还没有在线分享。在分享页点「准备分享卡片」、听歌链接就绪后，这里就能看到。")
             }
 
             else -> items(listState.items, key = { it.id }) { item ->

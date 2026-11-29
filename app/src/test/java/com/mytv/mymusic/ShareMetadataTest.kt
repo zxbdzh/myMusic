@@ -300,6 +300,30 @@ class ShareMetadataTest {
         assertTrue(
             base.contentKey() != base.copy(template = "spotify").contentKey(),
         )
+        // origin 只进本地身份键：两台自建服务上同一份快照不能互相顶掉状态
+        assertTrue(base.contentKey() != base.contentKey("https://a.example"))
+        assertTrue(base.contentKey("https://a.example") != base.contentKey("https://b.example"))
+        assertEquals(base.contentKey("https://a.example"), base.copy(coverHash = "b".repeat(64)).contentKey("https://a.example"))
+    }
+
+    @Test
+    fun draftIdentityIncludesTheServerOrigin() {
+        val draft = com.mytv.mymusic.data.share.SharePublishDraft(
+            song = song,
+            style = ShareCardStyle.Rushed,
+            quality = AudioQuality.Standard,
+            lines = lines,
+            selectedIndexes = setOf(0),
+            durationMs = 228_000,
+            mode = ShareMode.Full,
+            serverUrl = "https://a.example",
+        )
+        val onB = draft.copy(serverUrl = "https://b.example")
+        assertTrue(draft.contentKey() != onB.contentKey())
+        // 地址写法不同但规范化后是同一台服务：仍算同一份内容
+        assertEquals(draft.contentKey(), draft.copy(serverUrl = "https://a.example/").contentKey())
+        // 改卡片样式会变成另一份服务端快照（服务端复用按完整 metadata 哈希）
+        assertTrue(draft.contentKey() != draft.copy(style = ShareCardStyle.Spotify).contentKey())
     }
 
     @Test

@@ -173,6 +173,83 @@ class ShareModelTest {
         assertEquals("", shareLink(bare, null))
     }
 
+    // ---------- 二维码目标与主按钮 ----------
+
+    @Test
+    fun qrTargetDefaultFollowsConfigAndLink() {
+        // 配置了分享服务就默认在线链接；否则有原曲链接用原曲；都没有就不放
+        assertEquals(ShareQrTarget.Listen, defaultQrTarget(onlineConfigured = true, hasSongLink = true))
+        assertEquals(ShareQrTarget.Listen, defaultQrTarget(onlineConfigured = true, hasSongLink = false))
+        assertEquals(ShareQrTarget.Song, defaultQrTarget(onlineConfigured = false, hasSongLink = true))
+        assertEquals(ShareQrTarget.Off, defaultQrTarget(onlineConfigured = false, hasSongLink = false))
+    }
+
+    @Test
+    fun qrOptionsOnlyOfferTargetsThatCanBeDrawn() {
+        assertEquals(listOf(ShareQrTarget.Off), qrTargetOptions(false, false))
+        assertEquals(listOf(ShareQrTarget.Off, ShareQrTarget.Song), qrTargetOptions(false, true))
+        assertEquals(listOf(ShareQrTarget.Off, ShareQrTarget.Listen), qrTargetOptions(true, false))
+        assertEquals(listOf(ShareQrTarget.Off, ShareQrTarget.Song, ShareQrTarget.Listen), qrTargetOptions(true, true))
+    }
+
+    @Test
+    fun qrUrlNeverFallsBackToAnotherTarget() {
+        assertNull(qrUrlFor(ShareQrTarget.Off, "https://song", "https://listen"))
+        assertEquals("https://song", qrUrlFor(ShareQrTarget.Song, "https://song", "https://listen"))
+        assertEquals("https://listen", qrUrlFor(ShareQrTarget.Listen, "https://song", "https://listen"))
+        // 在线链接没就绪时宁可不画，也不能偷偷换成原曲码
+        assertNull(qrUrlFor(ShareQrTarget.Listen, "https://song", ""))
+        assertNull(qrUrlFor(ShareQrTarget.Song, "", "https://listen"))
+    }
+
+    @Test
+    fun primaryActionWalksPrepareStopShare() {
+        // 在线目标还没就绪：先准备卡片
+        assertEquals(
+            SharePrimaryAction.Prepare,
+            sharePrimaryAction(busy = false, processing = false, needsOnline = true, onlineReady = false),
+        )
+        // 本机传输中：能停
+        assertEquals(
+            SharePrimaryAction.Stop,
+            sharePrimaryAction(busy = true, processing = false, needsOnline = true, onlineReady = false),
+        )
+        // 服务器接管：只能等
+        assertEquals(
+            SharePrimaryAction.Waiting,
+            sharePrimaryAction(busy = true, processing = true, needsOnline = true, onlineReady = false),
+        )
+        // 就绪：分享；不需要在线的目标也直接分享
+        assertEquals(
+            SharePrimaryAction.Share,
+            sharePrimaryAction(busy = false, processing = false, needsOnline = true, onlineReady = true),
+        )
+        assertEquals(
+            SharePrimaryAction.Share,
+            sharePrimaryAction(busy = false, processing = false, needsOnline = false, onlineReady = false),
+        )
+    }
+
+    @Test
+    fun shareTextFollowsTheQrTarget() {
+        val rows = listOf(ShareRow.Line("a", ""), ShareRow.Line("b", ""))
+        // 原曲卡片：文字带原曲链接，不混进听歌链接
+        assertEquals(
+            "a\nb\n\nT · A\nhttps://song",
+            shareTextForTarget(ShareQrTarget.Song, rows, false, ShareTextFormat.WithSong, "T", "A", "https://song", "https://listen"),
+        )
+        // 在线卡片：文字带听歌链接，不混进原曲链接
+        assertEquals(
+            "a\nb\n\nT · A\n\nhttps://listen",
+            shareTextForTarget(ShareQrTarget.Listen, rows, false, ShareTextFormat.WithSong, "T", "A", "https://song", "https://listen"),
+        )
+        // 不放二维码：只歌词文字，不因为文字格式选了「链接」就偷偷带链接
+        assertEquals(
+            "a\nb\n\nT · A",
+            shareTextForTarget(ShareQrTarget.Off, rows, false, ShareTextFormat.WithLink, "T", "A", "https://song", "https://listen"),
+        )
+    }
+
     // ---------- 随机一套、粗糙卡 ----------
 
     @Test

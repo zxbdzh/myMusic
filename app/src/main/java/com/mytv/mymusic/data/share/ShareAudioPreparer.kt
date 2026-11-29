@@ -31,10 +31,13 @@ internal class SharePrepareException(
  *
  * 只负责"这一条地址能不能拿到完整音频"：地址失效（[SharePrepareFailure.Rejected]）由调用方
  * 重新取流后重试一次，其余错误直接提示。失败一定删掉半截文件，避免把空文件传上去。
+ *
+ * [onCall] 每次请求前拿到 OkHttp 的 Call：用户点「停止」时要能立刻 cancel，别等 CDN 把这块读完。
  */
 internal class ShareAudioPreparer(
     private val directory: File,
     private val http: OkHttpClient,
+    private val onCall: ((okhttp3.Call) -> Unit)? = null,
 ) {
     suspend fun prepare(
         url: String,
@@ -52,8 +55,10 @@ internal class ShareAudioPreparer(
             val request = Request.Builder().url(url).apply {
                 headers.forEach { (name, value) -> header(name, value) }
             }.build()
+            val call = http.newCall(request)
+            onCall?.invoke(call)
             val response = try {
-                http.newCall(request).execute()
+                call.execute()
             } catch (error: IOException) {
                 throw SharePrepareException(SharePrepareFailure.Io, "下载音频失败：${error.message}", error)
             }
@@ -75,8 +80,9 @@ internal class ShareAudioPreparer(
                                 if (count < 0) break
                                 output.write(buffer, 0, count)
                                 written += count
-                                // 没有 Content-Length 时进度按已读字节走，界面上仍能看到"在动"
-                                onProgress(written, if (total > 0) total else written)
+                                // 没有 Content-Length 时总长报 -1，界面只显示已下载字节；
+                                // 不能拿已读字节冒充总长，否则进度条会一直是满的
+                                onProgress(written, total)
                             }
                         } catch (error: IOException) {
                             throw SharePrepareException(SharePrepareFailure.Io, "下载中断：${error.message}", error)

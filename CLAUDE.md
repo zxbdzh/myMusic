@@ -28,9 +28,12 @@
 ## 共存包
 
 - 共存包固定输出到 `app/build/outputs/release/`，文件名 `myMusic-<versionName>-coexist.apk`。
-- 打包命令：PowerShell 先 `$env:APP_ID_SUFFIX=".coexist"`，再
-  `./gradlew :app:assembleCoexistRelease`；包名固定 `com.mytv.mymusic.coexist`，可与官方包共存。
-- 共存包的 `versionCode` 必须递增（用 `VERSION_CODE` 环境变量传入），否则同包名会报
-  「无法降级安装」；当前已装 coexist 版本是 89，下一次至少用 90。
+- **打包用 `pwsh -File scripts/coexist.ps1`**：自动取下一个 `versionCode` 并调用
+  `assembleCoexistRelease`。包名固定 `com.mytv.mymusic.coexist`，可与官方包共存。
+- 自动取号规则：`max(设备已装 coexist 版本, 本地记录 .coexist-version) + 1`，
+  所以不用再手填。要看会取哪个号用 `-DryRun`，要指定号码用 `-VersionCode 200`。
+  同包名安装低于已装版本会报「无法降级安装」，这条规则就是为了避开它。
+- 手动跑 Gradle 时仍需 `$env:APP_ID_SUFFIX=".coexist"` + `$env:VERSION_CODE=<递增号>`；
+  未设 `APP_ID_SUFFIX` 时任务会直接失败。
 - 仓库没有 release keystore 时使用 debug 签名；任务会校验 `APP_ID_SUFFIX`，未设置直接失败。
 - 不要把 `app/build/outputs/apk/release/` 里的普通包改名当作共存包发出去。

@@ -494,65 +494,64 @@ private fun ShareLyricsScreen(
         }
     }
 
-    // 蜂窝网络上传大文件前二次确认；确认后才真正开始，取消不会留下「等待分享」的悬念
+    // 蜂窝网络上传大文件前二次确认；确认后才真正开始
     var confirmMetered by remember { mutableStateOf(false) }
-    var meteredContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
     var shareSheetOpen by remember { mutableStateOf(false) }
-    var pendingShareWithLink by remember { mutableStateOf(false) }
 
-    fun requestPublish(next: () -> Unit = {}) {
+    fun requestPublish() {
         if (!onlineAvailable) {
             snack("这首没有可用时长，暂时不能生成听歌链接")
             return
         }
         if (publish.busy || publish.phase == SharePublishPhase.Ready) return
-        if (LocalUploadNetwork.metered(context)) {
-            meteredContinuation = next
-            confirmMetered = true
-        } else {
-            next()
-            actions.publishShare(draft)
+        if (LocalUploadNetwork.metered(context)) confirmMetered = true else actions.publishShare(draft)
+    }
+
+    /**
+     * 领取听歌链接前的统一确认：已撤销/过期的地址不能交出去，网络原因也不贸然当成失效。
+     * 分享面板和「在线听歌」区的复制入口都走这里，避免某条路径把失效链接发出去。
+     */
+    fun withVerifiedLink(url: String, shareId: String, onValid: suspend (String) -> Unit) {
+        scope.launch {
+            when (actions.verifyShareLink(publishKey, shareId, url)) {
+                ShareLinkCheck.Valid -> onValid(url)
+                ShareLinkCheck.Invalid -> snack("听歌链接已失效，请重新生成一条")
+                ShareLinkCheck.Unknown -> snack("暂时无法确认听歌链接，稍后再试")
+            }
         }
     }
 
     /**
-     * 图片 + 听歌链接：没有链接就先发布并记住「发布完自动打开分享面板」；
-     * 已有链接时先向服务端确认一次，已撤销/过期的地址不能交出去。
+     * 把已就绪的听歌链接放进剪贴板；复制前先确认链接还有效。
+     * 普通「复制文字」不走这里：那只是歌词文本，不依赖发布状态。
+     */
+    fun copyOnlineLink() {
+        val state = publishStates[publishKey] ?: publish
+        if (state.url.isBlank()) return
+        withVerifiedLink(state.url, state.shareId) { url ->
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("听歌链接", url)))
+            // Android 13 起系统自己会弹「已复制」，不再叠一层
+            if (Build.VERSION.SDK_INT < 33) snack("已复制听歌链接")
+        }
+    }
+
+    /**
+     * 图片 + 听歌链接：链接没就绪时只启动（或继续）后台发布，不自动打开系统分享面板——
+     * 面板会抢走当前焦点，换选句后还可能拿着上一份内容的链接打开。
+     * 就绪后由用户再点同一个出口，确认链接有效才把图片和文字一起交给系统。
      */
     fun shareWithOnlineLink() {
         val state = publishStates[publishKey] ?: publish
         when {
-            state.phase == SharePublishPhase.Ready && state.url.isNotBlank() -> scope.launch {
-                when (actions.verifyShareLink(publishKey, state.shareId, state.url)) {
-                    ShareLinkCheck.Valid -> export(ShareAction.Share, withOnlineLinkText(allRows, withSub, song, state.url))
-                    ShareLinkCheck.Invalid -> snack("听歌链接已失效，请重新生成一条")
-                    ShareLinkCheck.Unknown -> snack("暂时无法确认听歌链接，稍后再试")
-                }
+            state.phase == SharePublishPhase.Ready && state.url.isNotBlank() -> withVerifiedLink(state.url, state.shareId) { url ->
+                export(ShareAction.Share, withOnlineLinkText(allRows, withSub, song, url))
             }
 
-            state.busy -> snack("听歌链接还在生成，完成后会自动打开分享面板")
-            else -> requestPublish { pendingShareWithLink = true }
-        }
-    }
-
-    // 等待发布完成后再弹系统分享面板；失败就明确告诉用户，不让「待分享」一直挂着
-    LaunchedEffect(publishKey, publish.phase, publish.url, publish.shareId) {
-        if (!pendingShareWithLink) return@LaunchedEffect
-        when {
-            publish.phase == SharePublishPhase.Ready && publish.url.isNotBlank() -> {
-                pendingShareWithLink = false
-                when (actions.verifyShareLink(publishKey, publish.shareId, publish.url)) {
-                    ShareLinkCheck.Valid -> export(ShareAction.Share, withOnlineLinkText(allRows, withSub, song, publish.url))
-                    ShareLinkCheck.Invalid -> snack("听歌链接已失效，请重新生成一条")
-                    ShareLinkCheck.Unknown -> snack("暂时无法确认听歌链接，稍后再试")
-                }
-            }
-
-            publish.phase == SharePublishPhase.Failed ||
-                publish.phase == SharePublishPhase.Revoked ||
-                publish.phase == SharePublishPhase.Expired -> {
-                pendingShareWithLink = false
-                snack(publish.error.ifBlank { "听歌链接没有生成成功" })
+            state.busy -> snack("听歌链接还在生成，好了再点一次「图片 + 听歌链接」就能分享")
+            else -> {
+                requestPublish()
+                // 明确告诉用户下一步：链接好了仍要点这个出口，不会自动弹面板
+                snack("听歌链接生成好后，再点一次「图片 + 听歌链接」就能分享")
             }
         }
     }
@@ -611,9 +610,8 @@ private fun ShareLyricsScreen(
             },
             onAdjustClip = { session.page = SharePage.Clip },
             onPublish = { requestPublish() },
-            onCopyLink = { url ->
-                scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("听歌链接", url))) }
-            },
+            // 「在线听歌」区的复制入口：和分享面板用同一条验证，失效链接不会进剪贴板
+            onCopyLink = { copyOnlineLink() },
             qrOptions = qrOptions(session, onlineAvailable),
             qrTarget = session.qrTarget,
             onQrTarget = { session.qrTarget = it },
@@ -685,10 +683,7 @@ private fun ShareLyricsScreen(
             },
             onCopyLink = {
                 shareSheetOpen = false
-                scope.launch {
-                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("听歌链接", publish.url)))
-                    if (Build.VERSION.SDK_INT < 33) snack("已复制听歌链接")
-                }
+                copyOnlineLink()
             },
             onCreateLink = {
                 shareSheetOpen = false
@@ -699,10 +694,7 @@ private fun ShareLyricsScreen(
 
     if (confirmMetered) {
         AlertDialog(
-            onDismissRequest = {
-                confirmMetered = false
-                meteredContinuation = null
-            },
+            onDismissRequest = { confirmMetered = false },
             title = { Text("使用移动网络上传？") },
             text = {
                 Text(
@@ -713,17 +705,11 @@ private fun ShareLyricsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmMetered = false
-                    val next = meteredContinuation
-                    meteredContinuation = null
-                    next?.invoke()
                     actions.publishShare(draft)
                 }) { Text("继续上传") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    confirmMetered = false
-                    meteredContinuation = null
-                }) { Text("取消") }
+                TextButton(onClick = { confirmMetered = false }) { Text("取消") }
             },
         )
     }
@@ -762,7 +748,8 @@ private fun ShareLyricsScreen(
 
 /**
  * 分享方式面板：把「只发图片」和「图片 + 听歌链接」摆成两个并列出口。
- * 电视没有合适的图片接收方，只保留复制/生成听歌链接。
+ * 链接没就绪时点后者只会开始生成，不会自己弹系统面板；电视没有合适的图片接收方，
+ * 只保留复制/生成听歌链接。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -794,8 +781,8 @@ private fun ShareChoiceSheet(
                         title = "图片 + 听歌链接",
                         summary = when {
                             publish.phase == SharePublishPhase.Ready && publish.url.isNotBlank() -> "卡片和已生成的听歌链接一起发出"
-                            publish.busy -> "听歌链接还在生成，完成后会自动打开分享面板"
-                            else -> "先生成听歌链接，再把它和卡片一起发出"
+                            publish.busy -> "听歌链接还在生成，好了再点这里分享"
+                            else -> "先生成听歌链接；好了再点这里分享"
                         },
                         onClick = onWithLink,
                     )
@@ -811,7 +798,7 @@ private fun ShareChoiceSheet(
                 } else {
                     ShareChoice(
                         title = if (publish.busy) "正在生成听歌链接…" else "生成听歌链接",
-                        summary = if (publish.busy) "完成后可在这里复制或分享" else "上传音频副本，得到在线收听地址",
+                        summary = if (publish.busy) "完成后回来复制或分享" else "上传音频副本，得到在线收听地址",
                         enabled = !publish.busy,
                         onClick = onCreateLink,
                     )
@@ -1166,7 +1153,8 @@ private fun ShareOptions(
     onOnlineMode: (ShareMode) -> Unit,
     onAdjustClip: () -> Unit,
     onPublish: () -> Unit,
-    onCopyLink: (String) -> Unit,
+    // 复制听歌链接：调用方内部先确认链接有效，这里只传动作
+    onCopyLink: () -> Unit,
     qrOptions: List<ShareQrTarget>,
     qrTarget: ShareQrTarget,
     onQrTarget: (ShareQrTarget) -> Unit,

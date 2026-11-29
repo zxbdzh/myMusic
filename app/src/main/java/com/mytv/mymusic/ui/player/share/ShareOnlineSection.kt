@@ -47,7 +47,8 @@ internal fun ShareOnlineSection(
     onDefaultView: (ShareDefaultView) -> Unit,
     onAdjustClip: () -> Unit,
     onPublish: () -> Unit,
-    onCopyLink: (String) -> Unit,
+    // 复制前由调用方先向服务端确认这条链接还有效，组件本身只负责发出口令
+    onCopyLink: () -> Unit,
 ) {
     if (!configured) return
     val scheme = MaterialTheme.colorScheme
@@ -117,7 +118,7 @@ internal fun ShareOnlineSection(
                 SharePublishPhase.Ready -> {
                     Text(publish.url, fontSize = 12.sp, color = scheme.primary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onCopyLink(publish.url) }) { Text("复制链接") }
+                        Button(onClick = onCopyLink) { Text("复制链接") }
                         if (mode == ShareMode.Clip) {
                             TextButton(onClick = onAdjustClip) { Text("调整片段") }
                         }

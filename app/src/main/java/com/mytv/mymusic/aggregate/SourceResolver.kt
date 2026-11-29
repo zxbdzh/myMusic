@@ -1,6 +1,7 @@
 package com.mytv.mymusic.aggregate
 
 import com.mytv.mymusic.AppLog
+import com.mytv.mymusic.data.APPLE_PROVIDER
 import com.mytv.mymusic.data.MusicRepository
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.local.LOCAL_SOURCE
@@ -46,8 +47,8 @@ class SourceResolver(
     fun buildPolicy(
         track: CanonicalTrack,
         pinnedProvider: String? = null,
-        manualMethod: PlaybackMethod? = null,
-        usePlatformPlayback: Boolean = true,
+        /** 配了聆澜卡密的 Apple 曲目是否走卡密取流；下载只接受可落盘的音频文件，会关掉它。 */
+        useAppleCard: Boolean = true,
     ): SourcePolicy {
         val current = settings()
         val available = buildList {
@@ -56,34 +57,15 @@ class SourceResolver(
         }.distinct()
         val pinned = pinnedProvider
             ?: current.pinnedProvider.takeIf { current.playbackMode == PlaybackMode.Pinned }
-        val preferences = if (pinnedProvider == null && usePlatformPlayback) buildMap {
-            // 旧卡密曲目升级后仍能播放，用户设置过 Apple Music 时以新设置为准。
-            if ("apple" !in current.platformPlayback &&
-                track.sources.any { it.providerId == "apple" && it.playbackMethod == PlaybackMethod.AppleCard }
-            ) {
-                put("apple", PlatformPlaybackPreference(PlaybackMode.Priority, PlaybackMethod.AppleCard))
-            }
-            putAll(current.platformPlayback.filter { (providerId, preference) ->
-                preference.mode != PlaybackMode.Auto && preference.method in playbackMethodsFor(providerId)
-            })
-        } else emptyMap()
-        val preferred = track.playbackPlatform?.takeIf { it in preferences }
         // 自动播放只允许已启用的音乐源；用户显式固定的平台和本地源永远允许
-        val allowed = (available.filter { it in current.enabledProviders } + listOfNotNull(pinned, preferred) + LOCAL_SOURCE).toSet()
-        val origin = if (track.playbackPlatform == null && current.playbackMode == PlaybackMode.Priority && preferences.isNotEmpty()) {
-            null
-        } else track.sources.firstOrNull()?.providerId
+        val allowed = (available.filter { it in current.enabledProviders } + listOfNotNull(pinned) + LOCAL_SOURCE).toSet()
         return SourcePolicy(
             mode = current.playbackMode,
-            priority = current.playbackOrder(available, origin, pinned),
+            priority = current.playbackOrder(available, pinned),
             pinnedProvider = pinned,
             allowPreview = current.allowPreview,
             allowedProviders = allowed,
-            // 只有真的定下了某个固定源，独占才有意义；否则保持原来的多源回退。
-            pinnedOnly = pinned != null && (manualMethod != null || current.pinnedOnly),
-            platformPlayback = preferences,
-            preferredPlatform = preferred,
-            manualMethod = manualMethod,
+            useAppleCard = useAppleCard,
         )
     }
 
@@ -97,23 +79,23 @@ class SourceResolver(
         val pinned = pinnedProvider ?: policy.pinnedProvider
         val allowed = policy.allowedProviders
         val lxAllowed = allowed == null || LxPlatform.PROVIDER_ID in allowed || pinned == LxPlatform.PROVIDER_ID
+        // 配了卡密的 Apple 曲目先试卡密、再试直连：卡密不是独立音源，Apple 曲目本来就该能用它播
+        val cardConfigured = policy.useAppleCard && appleCard().isNotBlank()
         val nativeSources = track.sources
             .filterNot { it.providerId in excludeProviders }
             .filter { allowed == null || it.providerId in allowed || it.providerId == pinned }
             .flatMap { source ->
-                val preference = policy.platformPlayback[source.providerId]
-                val methods = when {
-                    source.providerId == pinned && policy.manualMethod != null -> listOf(policy.manualMethod)
-                    preference?.mode == PlaybackMode.Priority ->
-                        (listOf(preference.method) + playbackMethodsFor(source.providerId)).distinct()
-                    preference?.mode == PlaybackMode.Pinned -> listOf(preference.method)
-                    else -> listOf(PlaybackMethod.Direct)
+                // 配了卡密的 Apple 曲目先试卡密、再试直连：卡密不是独立音源，Apple 曲目本来就该能用它播
+                val methods = if (source.providerId == APPLE_PROVIDER && cardConfigured) {
+                    listOf(PlaybackMethod.AppleCard, PlaybackMethod.Direct)
+                } else {
+                    listOf(PlaybackMethod.Direct)
                 }
                 methods.map { method -> source.withPlaybackMethod(method) }
             }
         // 洛雪伪源只有被允许（或用户显式固定）时才合成：有候选不等于能用
         val unified = if (lxAllowed && LxPlatform.PROVIDER_ID !in excludeProviders) {
-            val candidates = lxCandidates(track, policy.platformPlayback.keys)
+            val candidates = lxCandidates(track)
             unifiedLxSource(track, candidates)
         } else null
         val sources = nativeSources + listOfNotNull(unified)
@@ -130,8 +112,7 @@ class SourceResolver(
         }
 
         val pinnedSources = sources.filter { source ->
-            source.providerId == pinned &&
-                (statuses[source] != Availability.Unavailable || source.providerId in policy.platformPlayback)
+            source.providerId == pinned && statuses[source] != Availability.Unavailable
         }
         // 「按音质」和「首选平台」的备选排序：已启用的平台里挑码率最高的。没报码率的平台不参与比大小，
         // 按用户排的顺序跟在已知码率的候选后面——既不能把「未知」当成最差，也不能让它插到已知码率前面。
@@ -146,17 +127,14 @@ class SourceResolver(
                 Availability.VipOnly -> !cookieMap[source.providerId].isNullOrBlank()
                 else -> true
             }
-            source.providerId != pinned && (canPlayFull || source.providerId in policy.platformPlayback)
+            source.providerId != pinned && canPlayFull
         }.sortedWith(if (policy.mode == PlaybackMode.Priority) byOrder else byQuality)
         val preview = sources.filter { source ->
             source.providerId != pinned &&
                 statuses.getValue(source) == Availability.PreviewOnly &&
-                source.providerId !in policy.platformPlayback &&
                 policy.allowPreview
         }.sortedWith(if (policy.mode == PlaybackMode.Priority) byOrder else byQuality)
-        val ordered = (pinnedSources + full + preview).distinctBy { it.playbackKey }
-        val preferred = policy.preferredPlatform ?: return ordered
-        return ordered.filter { it.providerId == preferred } + ordered.filterNot { it.providerId == preferred }
+        return (pinnedSources + full + preview).distinctBy { it.playbackKey }
     }
 
     private fun TrackSource.withPlaybackMethod(method: PlaybackMethod): TrackSource =
@@ -187,9 +165,9 @@ class SourceResolver(
     }
 
     /** 能交给洛雪脚本处理的平台变体；脚本能不能播与原生源当前的可用性无关，不在这里过滤。 */
-    private fun lxCandidates(track: CanonicalTrack, exclude: Set<String> = emptySet()): List<TrackSource> =
+    private fun lxCandidates(track: CanonicalTrack): List<TrackSource> =
         track.sources.asSequence()
-            .filter { it.providerId !in exclude && repository.supportsCustomSource(it.providerId) }
+            .filter { repository.supportsCustomSource(it.providerId) }
             .sortedWith(compareByDescending<TrackSource> { it.matchScore }.thenByDescending { it.song.bitrate })
             .distinctBy { it.song.key }
             .toList()
@@ -199,63 +177,43 @@ class SourceResolver(
         pinnedProvider: String? = null,
         excludeProviders: Set<String> = emptySet(),
         policy: SourcePolicy = buildPolicy(track, pinnedProvider),
-        excludeMethods: Set<String> = emptySet(),
     ): Resolution {
         val ordered = orderCandidates(track, pinnedProvider, excludeProviders, policy)
         val cookieMap = cookies()
         val card = appleCard()
         val explicitProvider = pinnedProvider ?: policy.pinnedProvider
         val customGeneration = repository.customSourceGeneration()
-        val customSongs = lazy { lxCandidates(track, policy.platformPlayback.keys).map { it.song } }
-        val hasPreferences = ordered.any { it.providerId in policy.platformPlayback }
-        val deferPreview = policy.mode == PlaybackMode.Auto || hasPreferences
+        // Lazy：串行路径一个候选都不走洛雪时不该白算一遍
+        val customSongs = lazy { lxCandidates(track).map { it.song } }
         val deepLink = track.sources.firstOrNull { it.song.link.isNotBlank() }?.song?.link.orEmpty()
 
         suspend fun tryInOrder(candidates: List<TrackSource>): Resolution {
             val attempts = mutableListOf<Attempt>()
-            var firstPreview: Resolution.Ready? = null
             for (source in candidates) {
                 val explicit = source.providerId == explicitProvider
-                if (policy.pinnedOnly && explicitProvider != null && !explicit && source.providerId != policy.preferredPlatform) {
-                    attempts += Attempt(source, "固定音源独占，不尝试其他来源")
-                    continue
-                }
-                val fixed = policy.platformPlayback[source.providerId]?.mode == PlaybackMode.Pinned
-                val explicitPreview = explicit && (!hasPreferences || policy.manualMethod != null)
-                val probe = if (source.playbackKey in excludeMethods) {
-                    Probe.Skipped("播放失败")
-                } else {
-                    probeSource(
-                        track, source, cookieMap[source.providerId].orEmpty(), card,
-                        !fixed && (policy.allowPreview || explicitPreview), customGeneration, customSongs,
-                    )
-                }
+                val probe = probeSource(
+                    track, source, cookieMap[source.providerId].orEmpty(), card,
+                    policy.allowPreview || explicit, customGeneration, customSongs,
+                )
                 when (probe) {
-                    is Probe.Ready -> {
-                        val ready = Resolution.Ready(probe.source, probe.url, probe.preview, probe.resolvedAt, attempts.toList())
-                        if (!ready.isPreview || !deferPreview || explicitPreview) return ready
-                        if (firstPreview == null) firstPreview = ready
-                        attempts += Attempt(source, "仅提供试听")
-                    }
-                    is Probe.Skipped -> {
-                        attempts += Attempt(source, probe.reason)
-                        if (fixed) return Resolution.None(attempts, deepLink, source)
-                    }
+                    is Probe.Ready -> return Resolution.Ready(probe.source, probe.url, probe.preview, probe.resolvedAt, attempts.toList())
+                    is Probe.Skipped -> attempts += Attempt(source, probe.reason)
                 }
             }
-            return firstPreview ?: Resolution.None(attempts, deepLink)
+            return Resolution.None(attempts, deepLink)
         }
 
-        if (policy.mode != PlaybackMode.Auto || policy.pinnedOnly) return tryInOrder(ordered)
+        // 「按顺序」「首选平台」顺序敏感：第一个能响的就用，提前返回也最快。
+        // 首选平台只是排在候选最前，取不到仍按「音乐源」顺序继续回退。
+        if (policy.mode != PlaybackMode.Auto) return tryInOrder(ordered)
 
-        // 平台入口和手动选择先用各自的规则，剩余平台再并发比较。同平台的方法顺序不会被码率打乱。
-        val (first, remaining) = ordered.partition { it.providerId == policy.preferredPlatform || it.providerId == explicitProvider }
+        // 选定平台先单独试；其余平台并发比较码率。同平台的候选（Apple 的卡密与直连）在组内按顺序走，
+        // 卡密取不到才去直连，不会两种方式同时抢着请求。
+        val (first, remaining) = ordered.partition { it.providerId == explicitProvider }
         val preferred = tryInOrder(first)
         if (preferred is Resolution.Ready) {
-            val explicitPreview = preferred.source.providerId == explicitProvider && !hasPreferences
-            if (!preferred.isPreview || explicitPreview) return preferred
+            if (!preferred.isPreview || preferred.source.providerId == explicitProvider) return preferred
         }
-        if (preferred is Resolution.None && preferred.fixedSource != null) return preferred
         val results = coroutineScope {
             remaining.groupBy { it.providerId }.values.map { sources ->
                 async { tryInOrder(sources) }
@@ -267,15 +225,14 @@ class SourceResolver(
                 is Resolution.None -> result.attempts
             }
         }
+        // 码率相同看匹配度，还相同就沿用候选顺序——并发前的排列顺序就是排好的顺序
         val best = results.filterIsInstance<Resolution.Ready>().maxWithOrNull(
             compareBy<Resolution.Ready> { !it.isPreview }
                 .thenBy { it.source.bitrateKbps.coerceAtLeast(0) }
                 .thenBy { it.source.matchScore },
         )
         if (best != null && !best.isPreview) return best.copy(attempts = attempts)
-        val fixedFailure = results.filterIsInstance<Resolution.None>().firstOrNull { it.fixedSource != null }
-        return fixedFailure?.copy(attempts = attempts)
-            ?: (preferred as? Resolution.Ready ?: best)?.copy(attempts = attempts)
+        return (preferred as? Resolution.Ready ?: best)?.copy(attempts = attempts)
             ?: Resolution.None(attempts, deepLink)
     }
 
@@ -304,7 +261,7 @@ class SourceResolver(
         customGeneration: Long,
         customSongs: Lazy<List<Song>>,
     ): Probe {
-        val custom = source.providerId == LxPlatform.PROVIDER_ID || source.playbackMethod == PlaybackMethod.Lx
+        val custom = source.providerId == LxPlatform.PROVIDER_ID
         val status = playbackAvailability(source, cookie)
         if (status == Availability.Unavailable) return Probe.Skipped("不可用")
         if (status == Availability.VipOnly && cookie.isBlank() && !custom) return Probe.Skipped("需要登录或会员")
@@ -339,8 +296,7 @@ class SourceResolver(
         suspend fun fetch(quality: AudioQuality): PlayableStream? = runCatching {
             when {
                 custom -> {
-                    val songs = if (source.playbackMethod == PlaybackMethod.Lx) listOf(source.song) else customSongs.value
-                    val result = repository.playableLxStream(songs, quality)
+                    val result = repository.playableLxStream(customSongs.value, quality)
                     resolvedSong = result?.song ?: source.song
                     result?.stream
                 }
@@ -366,7 +322,6 @@ class SourceResolver(
                 AppLog.w("SourceResolver", "洛雪取流失败《${track.title}》：${reason.take(300)}")
             }
             val reason = when (source.playbackMethod) {
-                PlaybackMethod.Lx -> repository.customSourceFailure().ifBlank { "没有可用的洛雪脚本或播放地址" }
                 PlaybackMethod.AppleCard -> if (card.isBlank()) "请先填写聆澜卡密" else "聆澜未返回可播放地址，请检查卡密和网络"
                 PlaybackMethod.Direct -> failure?.message
                     ?.takeIf { source.providerId == "soda" && (it.contains("签名器") || it.contains("登录已过期")) }

@@ -3,8 +3,6 @@ package com.mytv.mymusic.aggregate
 import com.mytv.mymusic.data.APPLE_CARD_KEY
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.catalogProviderId
-import com.mytv.mymusic.data.local.LOCAL_SOURCE
-import com.mytv.mymusic.data.lx.LxPlatform
 import kotlinx.serialization.Serializable
 import java.util.Locale
 
@@ -20,25 +18,15 @@ enum class MatchMethod { Isrc, Meta, Manual, Native }
 @Serializable
 enum class PlaybackMode { Auto, Priority, Pinned }
 
+/**
+ * 一个候选的取流方式。只剩「直连」和「聆澜卡密」：卡密按是否配置自动参与 Apple 曲目的候选，
+ * 不再有按平台的播放方式设置或「仅本次换源」里的手动选择。
+ */
 @Serializable
 enum class PlaybackMethod(val label: String) {
     Direct("平台直连"),
-    Lx("洛雪"),
     AppleCard("聆澜卡密"),
 }
-
-fun playbackMethodsFor(providerId: String): List<PlaybackMethod> = when {
-    providerId == "apple" -> listOf(PlaybackMethod.Direct, PlaybackMethod.AppleCard)
-    providerId != LOCAL_SOURCE && LxPlatform.sourceKey(providerId) != null ->
-        listOf(PlaybackMethod.Direct, PlaybackMethod.Lx)
-    else -> listOf(PlaybackMethod.Direct)
-}
-
-@Serializable
-data class PlatformPlaybackPreference(
-    val mode: PlaybackMode = PlaybackMode.Auto,
-    val method: PlaybackMethod = PlaybackMethod.Direct,
-)
 
 @Serializable
 enum class MatchStrictness { Strict, Balanced }
@@ -93,13 +81,9 @@ data class TrackSource(
         song.ext.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT),
     ).joinToString(" · ").ifBlank { "音质未知" }
     val actualProviderName: String get() {
-        val name = when (playbackMethod) {
-            PlaybackMethod.Direct -> providerName
-            PlaybackMethod.Lx -> PlaybackMethod.Lx.label
-            PlaybackMethod.AppleCard -> "$providerName · ${PlaybackMethod.AppleCard.label}"
-        }
+        if (playbackMethod == PlaybackMethod.AppleCard) return "$providerName · ${PlaybackMethod.AppleCard.label}"
         val script = song.extra["lx_source"]?.takeIf { it.isNotBlank() }
-        return if (script == null) name else "$name · $script"
+        return if (script == null) providerName else "$providerName · $script"
     }
 }
 
@@ -110,14 +94,8 @@ data class SourcePolicy(
     val allowPreview: Boolean = false,
     /** 自动播放的候选白名单；null 表示不限制，兼容手写策略与现有单测。 */
     val allowedProviders: Set<String>? = null,
-    /**
-     * 固定音源是否独占：只在 [pinnedProvider] 取流，失败就停，不再回退别的平台。
-     * 回退到没有播放权限的平台往往只能播试听，播一秒又断，比直接报错更难理解。
-     */
-    val pinnedOnly: Boolean = false,
-    val platformPlayback: Map<String, PlatformPlaybackPreference> = emptyMap(),
-    val preferredPlatform: String? = null,
-    val manualMethod: PlaybackMethod? = null,
+    /** 配了聆澜卡密的 Apple 曲目能否走卡密取流；下载只接受可落盘的音频文件，会关掉它。 */
+    val useAppleCard: Boolean = true,
 )
 
 data class Attempt(val source: TrackSource, val reason: String)
@@ -134,7 +112,6 @@ sealed interface Resolution {
     data class None(
         val attempts: List<Attempt>,
         val deepLink: String = "",
-        val fixedSource: TrackSource? = null,
     ) : Resolution
 }
 
@@ -190,11 +167,6 @@ data class AggregationSettings(
     val playbackMode: PlaybackMode = PlaybackMode.Auto,
     val providerPriority: List<String> = listOf("netease", "qq", "kugou", "kuwo", "migu", "lx", "apple"),
     val pinnedProvider: String? = null,
-    /**
-     * 「固定音源」是否独占：只在 [pinnedProvider] 取流，失败就停，不再回退别的平台。
-     * 默认关，保持原有「先固定、再回退」的行为。
-     */
-    val pinnedOnly: Boolean = false,
     val allowPreview: Boolean = false,
     val matchStrictness: MatchStrictness = MatchStrictness.Strict,
     val showUnavailable: Boolean = true,
@@ -203,20 +175,19 @@ data class AggregationSettings(
      * 不能拿 [providerPriority] 里有没有 lx 判断：它是默认顺序表，老配置本来就带着 lx。
      */
     val lxDismissed: Boolean = false,
-    val platformPlayback: Map<String, PlatformPlaybackPreference> = emptyMap(),
 ) {
+    /**
+     * 旧设置里 "apple-card"（旧聆澜卡密音源）并回 "apple" 一个平台：卡密不再是独立音源，
+     * 配了卡密就由 SourceResolver 按卡密取流。没有这类旧值时原样返回，不做无谓的写入。
+     */
     fun withCatalogProviders(): AggregationSettings {
         if (APPLE_CARD_KEY !in enabledProviders && APPLE_CARD_KEY !in providerPriority &&
             pinnedProvider != APPLE_CARD_KEY
         ) return this
-        val useCard = APPLE_CARD_KEY in enabledProviders || pinnedProvider == APPLE_CARD_KEY
         return copy(
             enabledProviders = enabledProviders.map(String::catalogProviderId).distinct(),
             providerPriority = providerPriority.map(String::catalogProviderId).distinct(),
             pinnedProvider = pinnedProvider?.catalogProviderId(),
-            platformPlayback = if (useCard && "apple" !in platformPlayback) {
-                platformPlayback + ("apple" to PlatformPlaybackPreference(PlaybackMode.Priority, PlaybackMethod.AppleCard))
-            } else platformPlayback,
         )
     }
 
@@ -235,16 +206,17 @@ data class AggregationSettings(
     }
 
     /**
-     * 自动播放的候选顺序：pinned（用户显式指定）在最前，来源平台已启用时紧随其后，
-     * 其余按 [enabledProviders] 的启用顺序。未启用的平台不会出现在结果里——
-     * 这里不能再拿 [providerPriority] 或 available 的剩余 id 兜底，否则关掉的来源平台又会被排回来。
+     * 自动播放的候选顺序：pinned（用户显式指定）在最前，其余严格按 [enabledProviders] 的启用顺序。
+     * 歌曲从哪个平台点进来的不参与排序：那样用户排的顺序只在「不是来源平台」的那几个之间生效，
+     * 从酷狗列表点的歌永远先试酷狗，和「音乐源」里排的顺序对不上。
+     * 未启用的平台不会出现在结果里——这里不能再拿 [providerPriority] 或 available 的剩余 id 兜底，
+     * 否则关掉的来源平台又会被排回来。
      * 注意「按音质」模式按码率挑平台，这份顺序只在码率相同时起作用；「按顺序」模式才完全按它走。
      */
-    fun playbackOrder(available: List<String>, origin: String?, pinned: String?): List<String> {
+    fun playbackOrder(available: List<String>, pinned: String?): List<String> {
         val enabled = enabledProviders.distinct().filter { it in available }
         return buildList {
             pinned?.takeIf { it.isNotBlank() }?.let { add(it) }
-            origin?.takeIf { it in enabled }?.let { add(it) }
             addAll(enabled)
         }.distinct()
     }

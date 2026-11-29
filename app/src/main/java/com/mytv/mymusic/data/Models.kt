@@ -6,7 +6,10 @@ import kotlinx.serialization.json.JsonElement
 
 const val APPLE_CARD_KEY = "apple-card"
 
-fun String.catalogProviderId(): String = if (this == APPLE_CARD_KEY) "apple" else this
+/** Apple Music 的平台 id；聆澜卡密不是独立音源，配了卡密就由它取流。 */
+const val APPLE_PROVIDER = "apple"
+
+fun String.catalogProviderId(): String = if (this == APPLE_CARD_KEY) APPLE_PROVIDER else this
 
 @Serializable
 data class ProviderInfo(

@@ -5,6 +5,10 @@ on:
     branches: [main, dev]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: '共存包 versionCode（留空按运行号自动取号）'
+        required: false
 
 permissions:
   contents: write
@@ -29,7 +33,9 @@ jobs:
 
   release:
     needs: test
-    if: github.event_name != 'pull_request'
+    # 官方正式包只在官方仓库发：fork 上的 Releases 留给共存包（见 coexist-release），
+    # 否则两边都往同一个 latest 上顶，应用内更新会读到别人的包。
+    if: github.event_name != 'pull_request' && github.repository == 'mytv-android/myMusic'
     runs-on: ubuntu-latest
     steps:
       # 拉全量历史和标签：发布说明要按上一个标签列出这段时间的提交
@@ -126,3 +132,171 @@ jobs:
             dist/update.apk.sha256
           prerelease: ${{ github.ref_name != 'main' }}
           make_latest: ${{ github.ref_name == 'main' && 'true' || 'false' }}
+
+  # 共存包：只在 fork（zxbdzh/myMusic）上跑，产物是包名 com.mytv.mymusic.coexist 的
+  # assembleCoexistRelease，与官方包可同时安装。它的更新源固定指向本 fork（见 app/build.gradle.kts
+  # 的 UPDATE_REPOSITORY），所以资产名、update.json 里的下载地址必须和这里的命名对齐。
+  coexist-release:
+    needs: test
+    if: github.event_name != 'pull_request' && github.repository == 'zxbdzh/myMusic'
+    runs-on: ubuntu-latest
+    env:
+      # 共存包必须带这个后缀，否则 assembleCoexistRelease 会直接失败（防止普通包改名冒充）
+      APP_ID_SUFFIX: .coexist
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | head -1)
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+      # 签名：与官方包同一套 secrets（SIGNING_PROPERTIES / SIGN_KEY）。缺任一项就直接停下，
+      # 不能让 CI 悄悄用 debug 签名出一版共存包——debug 签名的包装不上、也签不出后续可覆盖的版本。
+      - name: Check signing secrets
+        id: signing
+        env:
+          SIGNING_PROPERTIES: ${{ secrets.SIGNING_PROPERTIES }}
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+        run: |
+          missing=""
+          [ -n "$SIGNING_PROPERTIES" ] || missing="$missing SIGNING_PROPERTIES"
+          [ -n "$SIGN_KEY" ] || missing="$missing SIGN_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::缺少签名 secrets:$missing。共存包需要与本地一致的自有签名，未配置时不构建、不发布。"
+            exit 1
+          fi
+          echo "ok=1" >> "$GITHUB_OUTPUT"
+      - name: Add signing properties
+        run: |
+          echo "${{ secrets.SIGNING_PROPERTIES }}" | base64 -d -i > signing.properties
+          echo "${{ secrets.SIGN_KEY }}" | base64 -d -i > keystore.jks
+      # 版本号：默认 100000 + 运行号。
+      # 带基数是为了避开本机 scripts/coexist.ps1 取的小号（它从已装版本 +1，通常只有几百）；
+      # 运行号本身在同一仓库单调递增，所以 CI 之间既不重复也不会倒退。
+      # 手动触发时可用 version_code 指定，但仍要和已发布标签比一次，避免退回到装不上的号。
+      - name: Resolve version code
+        id: version
+        env:
+          INPUT_CODE: ${{ inputs.version_code }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          code="${INPUT_CODE:-$((100000 + RUN_NUMBER))}"
+          case "$code" in
+            ''|*[!0-9]*) echo "::error::version_code 必须是正整数，收到 '$code'"; exit 1 ;;
+          esac
+          # 已发布过的共存包版本号：从 coexist-v* 标签里取最大的那个
+          published=0
+          for t in $(git tag --list 'coexist-v*'); do
+            n="${t##*coexist-v}"
+            n="${n##*.}"
+            case "$n" in ''|*[!0-9]*) continue ;; esac
+            [ "$n" -gt "$published" ] && published="$n"
+          done
+          if [ "$code" -le "$published" ]; then
+            echo "::error::versionCode $code 不大于已发布的 $published，共存包会装不上（无法降级安装）"
+            exit 1
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "共存包 versionCode=$code（已发布最大 $published）"
+      - name: Build coexist release
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleCoexistRelease --no-daemon --max-workers=1 -Porg.gradle.jvmargs=-Xmx3g
+      # 两种包取不同更新源这件事在构建期就钉死，这里直接读生成的 BuildConfig 验一遍：
+      # 共存包必须指向 fork，包名必须是 coexist，否则产出的包装上去只会收不到更新。
+      - name: Verify coexist update source
+        run: |
+          config=app/build/generated/source/buildConfig/release/com/mytv/mymusic/BuildConfig.java
+          [ -f "$config" ] || { echo "::error::没找到生成的 BuildConfig"; exit 1; }
+          grep -q 'APPLICATION_ID = "com.mytv.mymusic.coexist"' "$config" \
+            || { echo "::error::共存包的 applicationId 不是 com.mytv.mymusic.coexist"; exit 1; }
+          grep -q 'UPDATE_REPOSITORY = "zxbdzh/myMusic"' "$config" \
+            || { echo "::error::共存包的更新源没有指向 fork"; exit 1; }
+          echo "共存包更新源：$(grep UPDATE_REPOSITORY "$config")"
+      - name: Prepare coexist assets
+        id: apk
+        run: |
+          # 不写死版本号：从 assembleRelease 的元数据读，改名或升版本都不用改这里
+          metadata=$(find app/build/outputs/apk/release -name output-metadata.json | head -1)
+          version=$(jq -r '.elements[0].versionName' "$metadata")
+          apk=$(find app/build/outputs/release -name '*-coexist.apk' | head -1)
+          [ -n "$apk" ] || { echo "::error::没找到共存包产物"; exit 1; }
+          # 包名与更新源必须和共存包一致，否则这个包装上去就再也收不到更新
+          aapt=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt2 -type f | sort -V | tail -1)
+          pkg=$("$aapt" dump packagename "$apk" 2>/dev/null || true)
+          if [ "$pkg" != "com.mytv.mymusic.coexist" ]; then
+            echo "::error::产物包名是 '$pkg'，不是共存包的 com.mytv.mymusic.coexist"
+            exit 1
+          fi
+          code="${{ steps.version.outputs.code }}"
+          # 标签与官方 v<version>.<code> 分开命名，绝不复用官方标签
+          tag="coexist-v${version}.${code}"
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            echo "::error::标签 $tag 已存在，拒绝覆盖"
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$apk" "dist/$(basename "$apk")"
+          name=$(basename "$apk")
+          sha=$(sha256sum "dist/$name" | awk '{print $1}')
+          size=$(stat -c%s "dist/$name")
+          published_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          # 下载地址与 UpdateRepository 的 update.json 解析规则一致：本仓库 latest Release 的资产
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${name}"
+          jq -n \
+            --arg schema "mymusic.update" \
+            --arg channel "stable" \
+            --argjson versionCode "$code" \
+            --arg versionName "$version" \
+            --arg tag "$tag" \
+            --arg publishedAt "$published_at" \
+            --arg url "$url" \
+            --argjson size "$size" \
+            --arg sha "$sha" \
+            --arg note "$(git log -1 --pretty=%s)" \
+            '{schema:$schema,channel:$channel,versionCode:$versionCode,versionName:$versionName,tag:$tag,publishedAt:$publishedAt,minSdk:23,apk:{url:$url,size:$size,sha256:$sha},notes:[$note]}' > dist/update.json
+          echo "$sha  $name" > dist/update.apk.sha256
+          {
+            echo "共存包（com.mytv.mymusic.coexist），可与官方包同时安装。versionCode ${code}。"
+            echo
+            echo "应用内更新读取本仓库的 update.json，校验 SHA-256、包名与版本号后再交给系统安装器。"
+            echo
+            echo "## 更新内容"
+            echo
+            prev=$(git tag --list 'coexist-v*' --sort=-v:refname | head -1)
+            if [ -n "$prev" ]; then
+              git log --no-merges --pretty=format:'- %s (`%h`)' "$prev..HEAD"
+              echo
+            else
+              git log --no-merges --pretty=format:'- %s (`%h`)'
+            fi
+            echo
+          } > dist/release-notes.md
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.apk.outputs.tag }}
+          name: myMusic 共存包 ${{ steps.apk.outputs.version }} (${{ steps.apk.outputs.code }})
+          body_path: dist/release-notes.md
+          files: |
+            dist/*.apk
+            dist/update.json
+            dist/update.apk.sha256
+          # 共存包是本仓库唯一的发布线，main 上的发布必须占住 latest：
+          # 应用内更新读的是 releases/latest/download/update.json，指到别的发布就再也收不到更新。
+          # dev 分支发布标记为预发布，不抢 latest。
+          prerelease: ${{ github.ref_name != 'main' }}
+          make_latest: ${{ github.ref_name == 'main' && 'true' || 'false' }}
+

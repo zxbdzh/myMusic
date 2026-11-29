@@ -871,7 +871,7 @@ class NetEaseProvider internal constructor(
         return fetchTopListSongs(cookie, HOT_SONG_TOP_LIST_ID, safeLimit)
     }
 
-    /** 私人漫游（原私人 FM）：默认 / 熟悉 / 探索三种口味，外加场景子模式。 */
+    /** 私人漫游（原私人 FM）：默认 / 熟悉 / 探索三种口味，外加场景子模式；心动模式排在最前。 */
     override suspend fun listeningModes(cookie: String): List<ListeningMode> {
         val heartbeat = ListeningMode(
             id = "heartbeat",
@@ -879,7 +879,10 @@ class NetEaseProvider internal constructor(
             subtitle = "按我喜欢的音乐智能推荐",
             source = info.id,
             group = "私人漫游",
-            extra = mapOf("heartbeat" to "1"),
+            // 心动模式拿「我喜欢的音乐」当种子，账号里没收藏过歌就一首都出不来。
+            // 标出来让小组件的「自动」别拿它当默认——没收藏过的账号点一次组件报一次错；
+            // 用户仍然可以在组件配置里显式选它，那时候的提示是具体的「先收藏几首」。
+            extra = mapOf("need_saved_songs" to "true"),
         )
         val roam = listOf(
             Triple("DEFAULT", "默认模式", "按你的口味推荐"),
@@ -996,15 +999,21 @@ class NetEaseProvider internal constructor(
         return songs
     }
 
-    /** 心动模式返回的歌曲字段在新旧接口间有 ar/al/dt 与 artists/album/duration 两套，这里都认。 */
-    private fun heartbeatSong(element: JsonObject): Song? {
-        val id = element.long("id").takeIf { it > 0 } ?: return null
-        val name = element.string("name").takeIf { it.isNotBlank() } ?: return null
-        val artists = (element["ar"] as? JsonArray ?: element["artists"] as? JsonArray)
+    /**
+     * 心动模式返回的歌曲字段在新旧接口间有 ar/al/dt 与 artists/album/duration 两套，这里都认。
+     * 放开到 internal 只为了能直接喂样本 JSON 做单测，不在模块外使用。
+     */
+    internal fun heartbeatSong(element: JsonObject): Song? {
+        // 心动推荐的候选条目把歌曲塞在 songInfo 里，旧格式才是扁平字段；
+        // 两种都认，songInfo 缺失时回退外层，坏项仍由 id/name 校验挡掉。
+        val song = element["songInfo"] as? JsonObject ?: element
+        val id = song.long("id").takeIf { it > 0 } ?: return null
+        val name = song.string("name").takeIf { it.isNotBlank() } ?: return null
+        val artists = (song["ar"] as? JsonArray ?: song["artists"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.string("name")?.takeIf { value -> value.isNotBlank() } }
             .orEmpty()
-        val album = element["al"] as? JsonObject ?: element["album"] as? JsonObject
-        val duration = element.long("dt").takeIf { it > 0 } ?: element.long("duration")
+        val album = song["al"] as? JsonObject ?: song["album"] as? JsonObject
+        val duration = song.long("dt").takeIf { it > 0 } ?: song.long("duration")
         return Song(
             id = id.toString(),
             name = name,
@@ -1214,6 +1223,9 @@ class NetEaseProvider internal constructor(
                     put("song_id", item.id.toString())
                     val level = privilege.bestLevel().trim().lowercase()
                     if (level.isNotBlank()) put("netease_level", level)
+                    // 专辑里的轨号、碟号：切歌过渡判断「同一张专辑的下一轨」用
+                    if (item.no > 0) put("track", item.no.toString())
+                    item.cd.trim().toIntOrNull()?.takeIf { it > 0 }?.let { put("disc", it.toString()) }
                 },
             )
         }
@@ -1267,10 +1279,12 @@ class NetEaseProvider internal constructor(
                 source = "netease",
                 cover = item.al.picUrl,
                 link = "https://music.163.com/#/song?id=${item.id}",
-                extra = mapOf(
-                    "song_id" to item.id.toString(),
-                    "album_id" to item.al.id.toString(),
-                ),
+                extra = buildMap {
+                    put("song_id", item.id.toString())
+                    put("album_id", item.al.id.toString())
+                    if (item.no > 0) put("track", item.no.toString())
+                    item.cd.trim().toIntOrNull()?.takeIf { it > 0 }?.let { put("disc", it.toString()) }
+                },
             )
         }
         return playlist to songs
@@ -1846,6 +1860,9 @@ private data class NeteaseDetailSong(
     val ar: List<NeteaseArtist> = emptyList(),
     val al: NeteaseAlbum = NeteaseAlbum(),
     val dt: Int = 0,
+    /** 专辑里的第几轨、第几张碟（cd 是字符串，常见 "01"）。 */
+    val no: Int = 0,
+    val cd: String = "",
     val privilege: NeteasePrivilege = NeteasePrivilege(),
 )
 
@@ -1964,6 +1981,8 @@ private data class NeteaseAlbumSong(
     val ar: List<NeteaseArtist> = emptyList(),
     val al: NeteaseAlbum = NeteaseAlbum(),
     val dt: Int = 0,
+    val no: Int = 0,
+    val cd: String = "",
     val fee: Int = 0,
     val privilege: NeteasePrivilege = NeteasePrivilege(),
     val h: NeteaseSize = NeteaseSize(),

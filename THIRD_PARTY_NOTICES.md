@@ -284,6 +284,38 @@ These features were written from the mods' public descriptions only; none of the
   work is distributed under AGPL-3.0, and the Rush-derived files remain
   available under GPL-3.0-or-later.
 
+## AMLL (full-screen lyric animation "AMLL")
+
+- Upstream: https://github.com/amll-dev/applemusic-like-lyrics (`packages/core`, version 0.7.2)
+- Revision checked: 4d8e0270e95c49cb061599de9d08ecf93c0147eb (2026-11-28)
+- Copyright (C) the AMLL contributors (amll-dev)
+- License: GNU Affero General Public License v3.0
+- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/modes/Amll*.kt`
+- Usage: the "AMLL" lyric animation is a Kotlin / Jetpack Compose rewrite of
+  AMLL's lyric player and mesh background: line grouping with background
+  vocals and duet sides, the timeline that decides which lines are playing and
+  highlighted, the layout (interlude gap, staggered per-line delays, depth blur
+  levels), the word-by-word mask sweep and float, the emphasis of long notes,
+  the three-dot interlude indicator, the cover processing (contrast,
+  saturation, brightness, box blur), the control-point presets and generator
+  and the bicubic Hermite mesh. Options
+  the app does not expose keep the upstream defaults. Bezier easings use
+  Compose's own `CubicBezierEasing`; the mesh is drawn with
+  `Canvas.drawBitmapMesh` instead of WebGL, with per-vertex colors sampled on
+  the CPU. No upstream JavaScript, shaders, fonts, images or other assets are
+  bundled.
+- Changed on 2026-11-28 to follow measurements of Apple Music (frame-by-frame
+  fits of an iOS 16.2 screen recording, plus constants from the Android app and
+  the web player): the per-line springs and their solver were replaced by a
+  430 ms cubic-bezier(0.25, 0.1, 0.25, 1) glide, lines change 500 ms before
+  they are sung, the focus line's top edge sits at 24.6 % of the stage height,
+  and several sizes, opacities and timings were adjusted (see the change notes
+  at the top of each `Amll*.kt` file). The upstream spring solver, which was
+  marked "MIT License github.com/pushkine/", is no longer included.
+- These files keep the upstream AGPL-3.0 notice and carry a notice of the
+  changes made and the date. Modifications must retain this notice and the
+  AGPL-3.0 terms.
+
 ## MaterialKolor
 
 - Upstream: https://github.com/jordond/MaterialKolor

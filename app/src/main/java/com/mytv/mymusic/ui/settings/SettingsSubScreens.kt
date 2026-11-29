@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -102,6 +103,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -130,6 +132,7 @@ import com.mytv.mymusic.data.ProviderInfo
 import com.mytv.mymusic.data.lx.LxPlatform
 import com.mytv.mymusic.data.lx.LxSources
 import com.mytv.mymusic.data.playreport.PlayReportHub
+import com.mytv.mymusic.playback.AutomixPlanner
 import com.mytv.mymusic.playback.PlayerVolumeState
 import com.mytv.mymusic.ui.AccountProfile
 import com.mytv.mymusic.ui.Cover
@@ -550,9 +553,57 @@ private fun StyleChips(label: String, selected: SchemeStyle, onSelect: (SchemeSt
 @Composable
 private fun PlayerVolumeCard(percent: Int, onChange: (Int) -> Unit) {
     val scheme = MaterialTheme.colorScheme
+    SliderCard(
+        icon = Icons.AutoMirrored.Filled.VolumeUp,
+        title = "播放器音量",
+        summary = "只改应用内的音量，和系统音量相乘；系统音量怎么动都不影响这一档",
+        valueText = if (percent == 0) "静音" else "$percent%",
+        valueColor = if (percent == 0) scheme.error else scheme.primary,
+        value = percent,
+        range = 0..PlayerVolumeState.FULL,
+        tvStep = 5,
+        onChange = onChange,
+    )
+}
+
+/**
+ * 交叉淡化时长：1–12 秒、每格 1 秒，和播放器音量同一种滑块卡片；电视遥控器左右键一格 1 秒。
+ * 智能过渡不用它，自己按 4–10 秒挑。
+ */
+@Composable
+private fun CrossfadeLengthCard(seconds: Int, onChange: (Int) -> Unit) {
+    SliderCard(
+        icon = Icons.Filled.Timer,
+        title = "交叉淡化时长",
+        summary = "上一首最后几秒和下一首开头叠在一起",
+        valueText = "$seconds 秒",
+        valueColor = MaterialTheme.colorScheme.primary,
+        value = seconds,
+        range = AutomixPlanner.FADE_MIN_SECONDS..AutomixPlanner.FADE_MAX_SECONDS,
+        tvStep = 1,
+        onChange = onChange,
+    )
+}
+
+/**
+ * 设置页的整格滑块卡片：图标、标题和说明、右边写当前值，下面一条滑块，只停在整数上。
+ * 电视遥控器左右键每次走 [tvStep]，按住不放越按越快（见 [tvSliderKeys]）。
+ */
+@Composable
+private fun SliderCard(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    valueText: String,
+    valueColor: Color,
+    value: Int,
+    range: IntRange,
+    tvStep: Int,
+    onChange: (Int) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
     val tv = LocalAppWindow.current.isTv
-    val full = PlayerVolumeState.FULL
-    val range = 0f..full.toFloat()
+    val bounds = range.first.toFloat()..range.last.toFloat()
     Column(
         Modifier
             .fillMaxWidth()
@@ -562,7 +613,7 @@ private fun PlayerVolumeCard(percent: Int, onChange: (Int) -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
-                Icons.AutoMirrored.Filled.VolumeUp,
+                icon,
                 null,
                 Modifier.size(24.dp),
                 tint = scheme.primary,
@@ -570,33 +621,33 @@ private fun PlayerVolumeCard(percent: Int, onChange: (Int) -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "播放器音量",
+                    title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "只改应用内的音量，和系统音量相乘；系统音量怎么动都不影响这一档",
+                    summary,
                     style = MaterialTheme.typography.bodyMedium,
                     color = scheme.onSurfaceVariant,
                 )
             }
             Text(
-                if (percent == 0) "静音" else "$percent%",
+                valueText,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (percent == 0) scheme.error else scheme.primary,
+                color = valueColor,
             )
         }
         Spacer(Modifier.height(6.dp))
         Slider(
-            value = percent.toFloat(),
-            onValueChange = { onChange(it.roundToInt().coerceIn(0, full)) },
-            valueRange = range,
-            steps = full - 1,
+            value = value.toFloat(),
+            onValueChange = { onChange(it.roundToInt().coerceIn(range.first, range.last)) },
+            valueRange = bounds,
+            steps = range.last - range.first - 1,
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (tv) Modifier.tvSliderKeys(percent.toFloat(), 5f, range) { onChange(it.roundToInt()) } else Modifier)
-                .semantics { contentDescription = "播放器音量" }
+                .then(if (tv) Modifier.tvSliderKeys(value.toFloat(), tvStep.toFloat(), bounds) { onChange(it.roundToInt()) } else Modifier)
+                .semantics { contentDescription = title }
                 .tvFocusRing(RoundedCornerShape(12.dp)),
         )
     }
@@ -661,15 +712,9 @@ internal fun PlaybackSettingsScreen(
             when (state.crossfadeMode) {
                 CrossfadeMode.Fade -> {
                     item(key = "crossLengthHead", contentType = "sectionHeader") { SectionLabel("过渡时长") }
-                    item(key = "crossLength", contentType = "toggleGroup") {
+                    item(key = "crossLength", contentType = "slider") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ConnectedToggleGroup(
-                                options = listOf(4, 6, 8, 10),
-                                selected = state.crossfadeSeconds,
-                                onSelect = { actions.setCrossfadeSeconds(it) },
-                                label = { "$it 秒" },
-                                modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-                            )
+                            CrossfadeLengthCard(state.crossfadeSeconds) { actions.setCrossfadeSeconds(it) }
                             SettingsNote("淡化发生在这首歌结尾的最后几秒。手动切歌、直播和带版权的整曲仍然直接切。")
                         }
                     }
@@ -695,7 +740,7 @@ internal fun PlaybackSettingsScreen(
                             count = 1,
                             onClick = { onOpen(SettingsSection.Storage) },
                             icon = Icons.Filled.History,
-                            summary = "分析要完整读完两首歌；缓存不够时会退回等功率淡化",
+                            summary = "分析要完整读完两首歌；缓存不够时会退回交叉淡化",
                         )
                     }
                 }
@@ -758,7 +803,7 @@ internal fun PlaybackSettingsScreen(
             SettingsNote(
                 when (aggregation.playbackMode) {
                     PlaybackMode.Auto -> "按码率从高到低选择播放平台。"
-                    PlaybackMode.Priority -> "按「音乐源」页排好的顺序选择播放平台。"
+                    PlaybackMode.Priority -> "歌曲来源平台已启用时优先尝试，其余平台按「音乐源」页排好的顺序选择。"
                     PlaybackMode.Pinned -> "选定平台排最前，平台不可用时按「音乐源」页排好的顺序选择。"
                 },
             )
@@ -2173,13 +2218,9 @@ private const val LICENSE_URL = "https://github.com/mytv-android/myMusic/blob/ma
 private const val NOTICES_URL = "https://github.com/mytv-android/myMusic/blob/main/THIRD_PARTY_NOTICES.md"
 private const val GPL3_URL = "https://www.gnu.org/licenses/gpl-3.0.html"
 
-/** 移植的 MIT 歌词动画模组：MIT 要求随副本附上版权行和许可原文，这里原样给出。 */
-private const val FOLIA_MIT_NOTICE =
-    "Copyright (c) 2026 baiyangmuzz（miside-drop）\n" +
-        "Copyright (c) 2026 pomepii（wave-light、vinyl-disc）\n" +
-        "Copyright (c) 2026 w0w1w2（stardrift）\n" +
-        "Copyright (c) 2026 LingShiQwQ（bpm-style-director）\n\n" +
-        "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated " +
+/** MIT 许可的条款正文（版权行之后的部分）。 */
+private const val MIT_PERMISSION =
+    "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated " +
         "documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation " +
         "the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to " +
         "permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\n" +
@@ -2188,6 +2229,15 @@ private const val FOLIA_MIT_NOTICE =
         "THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE " +
         "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, " +
         "TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."
+
+/** 移植的 MIT 歌词动画模组：MIT 要求随副本附上版权行和许可原文，这里原样给出。 */
+private const val FOLIA_MIT_NOTICE =
+    "Copyright (c) 2026 baiyangmuzz（miside-drop）\n" +
+        "Copyright (c) 2026 pomepii（wave-light、vinyl-disc）\n" +
+        "Copyright (c) 2026 w0w1w2（stardrift）\n" +
+        "Copyright (c) 2026 LingShiQwQ（bpm-style-director）\n\n" + MIT_PERMISSION
+
+
 
 @Composable
 fun LicensesScreen(onBack: () -> Unit, embedded: Boolean = false) {
@@ -2212,6 +2262,8 @@ fun LicensesScreen(onBack: () -> Unit, embedded: Boolean = false) {
             "“按速度”换动画的思路来自 bpm-style-director（MIT）。全部用 Kotlin 原生重写，不运行、也不打包原模组的代码和素材。",
         "Rush（shub39）" to "歌词动画“Rush”照 Rush 7.2.1 的歌词页用 Kotlin 改写：封面取色底、左对齐大字、景深模糊、逐字羽化扫光、间奏三点和六种背景。" +
             "GPL-3.0-or-later，与本应用的 AGPL-3.0 代码按两份许可的第 13 条组合分发。不打包它的字体和图标。",
+        "AMLL（amll-dev）" to "歌词动画“AMLL”照 AMLL core 0.7.2 的歌词播放器和网格背景用 Kotlin 改写：一句推一句的错峰、景深模糊、逐字扫光和上浮、" +
+            "长音强调、和声与对唱、间奏三点和封面网格；换句的时机、曲线和位置按 Apple Music 实测调过。AGPL-3.0。不运行、也不打包它的脚本、着色器和素材。",
     )
     SettingsPage(SettingsSection.Licenses, embedded, onBack) {
         item(key = "app", contentType = "licenseCard") {

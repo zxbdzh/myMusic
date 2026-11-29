@@ -10,6 +10,7 @@ import com.mytv.mymusic.ui.components.SectionLabel
 import com.mytv.mymusic.ui.components.tvFocusRing
 import com.mytv.mymusic.ui.library.CountTag
 import com.mytv.mymusic.ui.library.libraryPlaylistGroups
+import com.mytv.mymusic.ui.library.libraryPlaylistTabCounts
 import androidx.compose.material3.toShape
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LibraryAdd
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
@@ -86,6 +88,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
@@ -286,6 +289,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun playDownload(record: DownloadRecord) = model.playDownloaded(record)
     fun playDownloads(records: List<DownloadRecord>) = model.playDownloaded(records)
     fun deleteDownload(record: DownloadRecord) = model.deleteDownload(record)
+    fun exportDownloads(records: List<DownloadRecord>) = model.exportDownloads(records)
     fun restoreEntry(entry: com.mytv.mymusic.data.PlaylistEntryEntity) =
         model.insertPlaylistEntry(entry.playlistId, entry.position, entry.songKey, entry.payload)
     fun clearPlayHistory() = model.clearPlayHistory()
@@ -375,6 +379,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun setSleepFade(value: Boolean) = model.setSleepFade(value)
     fun setCrossfadeEnabled(value: Boolean) = model.setCrossfadeEnabled(value)
     fun setCrossfadeSeconds(value: Int) = model.setCrossfadeSeconds(value)
+    fun setCrossfadeFromQueue(on: Boolean) = model.setCrossfadeFromQueue(on)
     fun setCrossfadeAnimation(value: CrossfadeAnimation) = model.setCrossfadeAnimation(value)
     fun setCrossfadeMode(value: CrossfadeMode) = model.setCrossfadeMode(value)
     fun setReduceMotion(value: Boolean) = model.setReduceMotion(value)
@@ -965,6 +970,13 @@ private fun WallPageGroup(menu: WallMenu, scroll: androidx.compose.foundation.Sc
 class PlaylistCheck(val checked: Boolean, val busy: Boolean = false, val note: String = "", val locked: Boolean = false)
 
 /**
+ * 电视上面板焦点重试的帧数：面板是 Dialog 窗口，刚组合好时窗口还没拿到焦点，
+ * 这时候 [androidx.compose.ui.focus.FocusRequester.requestFocus] 会失败，
+ * 只能按帧重试到窗口真的能接焦点为止（约 1 秒，窗口早就绪了）。
+ */
+private const val PickerFocusRetryFrames = 60
+
+/**
  * 「加到歌单」面板顶部的分组 tab：只在单曲勾选模式传（见 [AddToPlaylistSheet]），不传就是原来的扁平列表。
  * [groups] 是打开那一刻存在的分组 id（空串 = 本地歌单），[selected] 为 null 是「全部」。
  */
@@ -985,7 +997,8 @@ class PlaylistGrouping(
  * 传了 [grouping] 时列表上方多一排分组 tab（全部 / 本地 / 各绑定平台），默认选中项由调用方按当前音源算好；
  * 「新建歌单」固定在 tab 下面，任何分组里都能建，建好归「本地」组。
  * [snackbar] 是面板自己的提示条（撤销）：面板是单独的窗口，外壳的 Snackbar 被它盖着，看不见也点不到。
- * [focusId] 是电视上从 tab 进入列表时焦点落的那一行（第一个还没加入的歌单），没有就落在「新建歌单」。
+ * [focusId] 是电视上焦点落的那一行（当前分组里第一个还没加入、能改的歌单）：有分组 tab 时从 tab 按确认后落这里，
+ * 没有 tab（只有一类歌单）时打开面板就直接落这里；这一组连一个歌单都没有就落在「新建歌单」。
  */
 @Composable
 fun PlaylistPickerSheet(
@@ -1000,6 +1013,7 @@ fun PlaylistPickerSheet(
     snackbar: androidx.compose.material3.SnackbarHostState? = null,
     focusId: String? = null,
     grouping: PlaylistGrouping? = null,
+    // 面板顶部的额外内容（本地「AI 推荐」入口），官方面板本身没有这块
     header: (@Composable () -> Unit)? = null,
 ) {
     var creating by remember { mutableStateOf(false) }
@@ -1011,6 +1025,9 @@ fun PlaylistPickerSheet(
     val focusTabs = remember { androidx.compose.ui.focus.FocusRequester() }
     val focusNew = remember { androidx.compose.ui.focus.FocusRequester() }
     var rowFocused by remember { mutableStateOf(false) }
+    // 「新建歌单」单独一个标志：面板一打开系统会先把焦点放在它上面，要是和目标行共用 rowFocused，
+    // 落焦点的循环第一帧就以为已经成功了，目标行永远拿不到焦点
+    var newFocused by remember { mutableStateOf(false) }
     var tabFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     // 分组只在勾选模式、且确实不止一个分组时出现：只有一组时 tab 没有意义（例如全是本地歌单）
@@ -1018,9 +1035,11 @@ fun PlaylistPickerSheet(
     val tabs = grouping?.takeIf { grouped }
     // 选中的分组已经不在（歌单解绑 / 删除）时按「全部」显示，和 PlaylistGroupTabs 的内部判断保持一致
     val selected = tabs?.selected?.takeIf { it in tabs.groups }
+    val groupedPlaylists = remember(playlists) { libraryPlaylistGroups(playlists) }
+    val tabCounts = remember(groupedPlaylists) { libraryPlaylistTabCounts(groupedPlaylists) }
     val sections: List<Pair<String, List<LocalPlaylistSummary>>> = when {
         tabs == null -> listOf("" to playlists)
-        selected == null -> libraryPlaylistGroups(playlists).toList()
+        selected == null -> groupedPlaylists.toList()
         else -> listOf(selected to playlists.filter { playlistGroupOf(it) == selected })
     }
     // 「全部」下每段有小标题；选中单个分组时不重复显示
@@ -1039,6 +1058,8 @@ fun PlaylistPickerSheet(
             // 勾选模式建好就回到列表，新歌单排在最前、已经勾上
             creating = false
             name = ""
+            // 新建的歌单归本地组：还停在平台页签上它会被分组过滤掉、看不见，切回「本地」
+            tabs?.onSelect?.invoke("")
         }
     }
     /** 从 tab 进入列表：滚到目标行并拿焦点；这一组没有歌单就落在「新建歌单」上。 */
@@ -1067,7 +1088,7 @@ fun PlaylistPickerSheet(
         // 面板是滑进来的、切分组会重排列表，晚几帧再滚/请求焦点，没接住就下一帧再试
         scope.launch {
             rowFocused = false
-            repeat(10) {
+            repeat(PickerFocusRetryFrames) {
                 androidx.compose.runtime.withFrameNanos { }
                 if (rowFocused) return@launch
                 runCatching { listState.scrollToItem(lazyIndex) }
@@ -1075,14 +1096,38 @@ fun PlaylistPickerSheet(
             }
         }
     }
-    // 电视：打开或新建完回到列表时，焦点先落在选中的分组 tab 上，确认键再进列表（见 [enterList]）
+    // 电视：打开或新建完回到列表时焦点落哪。
+    // 有分组 tab 时先落选中的 tab，按确认键再进列表（见 [enterList]）；
+    // 没有 tab 的单曲勾选模式（只有一类歌单）直接落目标行，这一组连一个歌单都没有就落「新建歌单」——
+    // 不然面板打开了却拿不到焦点。批量加入模式没有可落的目标行，仍交给方向键自己走
     androidx.compose.runtime.LaunchedEffect(grouped, creating) {
-        if (!window.isTv || tabs == null || creating) return@LaunchedEffect
-        tabFocused = false
-        repeat(10) {
+        if (!window.isTv || creating) return@LaunchedEffect
+        if (tabs != null) {
+            tabFocused = false
+            repeat(PickerFocusRetryFrames) {
+                androidx.compose.runtime.withFrameNanos { }
+                if (tabFocused) return@LaunchedEffect
+                runCatching { focusTabs.requestFocus() }
+            }
+            // tab 上要不到焦点时不干等着：面板是单独的窗口，窗口还没拿到输入焦点时对可横向滚动的
+            // tab 行请求焦点会被静默拒绝（重试多久都没用）。退回列表里的目标行，面板照样能直接遥控操作，
+            // 想切分组按一下上键就回到 tab 行
+            if (rowTarget != null) runCatching { focusRow.requestFocus() }
+            return@LaunchedEffect
+        }
+        if (checks == null) return@LaunchedEffect
+        rowFocused = false
+        repeat(PickerFocusRetryFrames) {
             androidx.compose.runtime.withFrameNanos { }
-            if (tabFocused) return@LaunchedEffect
-            runCatching { focusTabs.requestFocus() }
+            if (rowFocused) return@LaunchedEffect
+            if (rowTarget == null) {
+                // 这一组连一个歌单都没有：等「新建歌单」真的拿到焦点才算完
+                if (newFocused) return@LaunchedEffect
+                runCatching { focusNew.requestFocus() }
+            } else {
+                runCatching { listState.scrollToItem(visible.indexOfFirst { it.id == rowTarget }.coerceAtLeast(0)) }
+                runCatching { focusRow.requestFocus() }
+            }
         }
     }
     // 换分组时列表回到顶部：每个 tab 都从第一个看起
@@ -1126,12 +1171,19 @@ fun PlaylistPickerSheet(
                         selected = selected,
                         providers = tabs.providers,
                         onSelect = tabs.onSelect,
+                        counts = tabCounts,
+                        containerColor = if (window.isTv) {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
                         focus = focusTabs,
                         onFocusChange = { tabFocused = it },
                         onConfirm = ::enterList,
                     )
                     Spacer(Modifier.height(8.dp))
                 }
+                // 本地「AI 推荐」入口插在 tab 与「新建歌单」之间
                 header?.invoke()
                 // 新建歌单固定在分组 tab 下面：任何分组里都能建，建好归「本地」组
                 com.mytv.mymusic.ui.components.ListRow(
@@ -1140,22 +1192,54 @@ fun PlaylistPickerSheet(
                     count = 1,
                     onClick = { creating = true },
                     modifier = Modifier.fillMaxWidth().then(
-                        if (tabs != null && window.isTv) {
-                            Modifier.focusRequester(focusNew).onFocusChanged { rowFocused = it.isFocused }
+                        // 电视上这一行是「这个分组里一个歌单都没有」时的焦点落点，有没有 tab 都要能接
+                        if (window.isTv) {
+                            Modifier.focusRequester(focusNew).onFocusChanged { newFocused = it.isFocused }
                         } else {
                             Modifier
                         },
                     ),
                     icon = Icons.Filled.Add,
                     summary = if (checks != null) "建好后直接把这首加进去" else "",
+                    singleLine = true,
                     showChevron = false,
                 )
+                // 这一行搬出了 LazyColumn，补上和列表里一样的缝，不然和第一个歌单贴在一起
+                Spacer(Modifier.height(2.dp))
                 LazyColumn(
                     // 加了 tab 以后手机底部面板会顶到屏幕上半屏，列表高度压一点让总高基本不变
-                    Modifier.fillMaxWidth().heightIn(max = if (window.isPhone) 332.dp else 380.dp),
+                    Modifier.fillMaxWidth().heightIn(max = if (window.isPhone && tabs != null) 332.dp else 380.dp),
                     state = listState,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (tabs != null && visible.isEmpty()) {
+                        item(key = "pickerEmpty", contentType = "pickerEmpty") {
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.QueueMusic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(30.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    "这个分组还没有歌单",
+                                    Modifier.padding(top = 12.dp),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    "可以新建本地歌单，或切到「全部」查看。",
+                                    Modifier.padding(top = 4.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
                     sections.forEach { (groupId, group) ->
                         if (group.isEmpty()) return@forEach
                         // 「全部」下按组插小标题，和歌单库的样子一致
@@ -1182,7 +1266,7 @@ fun PlaylistPickerSheet(
                                     index = index,
                                     count = group.size,
                                     onClick = if (check.locked) null else ({ if (!check.busy) onPick(playlist.id) }),
-                                    // 行内勾选框不带语义，勾没勾由整行提供（同 SwitchRow）
+                                    // 行内勾选框不带语义，勾没勾由整行提供（同 SwitchRow）；只读不是另一种「未勾选」
                                     modifier = Modifier
                                         .then(
                                             if (playlist.id == rowTarget) {
@@ -1192,21 +1276,44 @@ fun PlaylistPickerSheet(
                                             },
                                         )
                                         .semantics {
-                                            role = androidx.compose.ui.semantics.Role.Checkbox
-                                            toggleableState = androidx.compose.ui.state.ToggleableState(check.checked)
+                                            if (check.locked) {
+                                                stateDescription = "只读"
+                                            } else {
+                                                role = androidx.compose.ui.semantics.Role.Checkbox
+                                                toggleableState = androidx.compose.ui.state.ToggleableState(check.checked)
+                                            }
                                         },
-                                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                    selected = check.checked,
+                                    singleLine = true,
+                                    leading = {
+                                        if (playlist.linkCover.isNotBlank()) {
+                                            Cover(playlist.linkCover, playlist.name, size = 40.dp)
+                                        } else {
+                                            com.mytv.mymusic.ui.components.ToneIcon(
+                                                Icons.AutoMirrored.Filled.QueueMusic,
+                                                tone = if (check.checked) {
+                                                    com.mytv.mymusic.ui.components.IconTone.Primary
+                                                } else {
+                                                    com.mytv.mymusic.ui.components.IconTone.Secondary
+                                                },
+                                            )
+                                        }
+                                    },
                                     summary = listOf("${playlist.trackCount} 首", check.note).filter { it.isNotBlank() }.joinToString(" · "),
                                     showChevron = false,
                                     trailing = {
                                         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                                            if (check.busy) {
-                                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                                            } else {
-                                                androidx.compose.material3.Checkbox(
+                                            when {
+                                                check.busy -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                                check.locked -> Icon(
+                                                    Icons.Filled.Lock,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(20.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                else -> androidx.compose.material3.Checkbox(
                                                     checked = check.checked,
                                                     onCheckedChange = null,
-                                                    enabled = !check.locked,
                                                 )
                                             }
                                         }
@@ -1216,8 +1323,8 @@ fun PlaylistPickerSheet(
                         }
                     }
                 }
-                // 提示条压在说明那一块上，那块按提示条的高度留够：压在列表上会挡住刚点的那一行的勾
-                Box(Modifier.fillMaxWidth().heightIn(min = if (snackbar != null) 72.dp else 0.dp)) {
+                // 提示出现时才留高度，并压在说明区上；平时不为了空 Snackbar 白白撑高面板
+                Box(Modifier.fillMaxWidth().heightIn(min = if (snackbar?.currentSnackbarData != null) 72.dp else 0.dp)) {
                     if (note.isNotBlank()) {
                         Text(
                             note,

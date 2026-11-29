@@ -3833,7 +3833,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             libraryDao.replaceEntries(id, prependPlaylistEntries(id, entries, listOf(song), ::entryOf))
             libraryDao.markDirty(id, System.currentTimeMillis())
             app.sync.onLocalChange()
-            _events.tryEmit(UiEvent.AiClassified("AI 已归入「${genre.playlistName}」", id, song))
+            // 带上歌曲来源平台，提示里能看出这条分类对应的是哪个平台的收藏
+            _events.tryEmit(
+                UiEvent.AiClassified(aiClassifiedText(genre.playlistName, song.source, providerName(song.source)), id, song)
+            )
         }
     }
 

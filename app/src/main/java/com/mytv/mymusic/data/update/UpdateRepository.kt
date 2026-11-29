@@ -15,6 +15,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.mytv.mymusic.BuildConfig
 import com.mytv.mymusic.data.GithubMirror
 import com.mytv.mymusic.data.GithubMirrors
 import com.mytv.mymusic.data.MirrorRoute
@@ -662,14 +663,37 @@ class UpdateRepository(
     companion object {
         private const val TAG = "UpdateRepository"
         private const val INSTALL_RESULT_ACTION = "com.mytv.mymusic.action.INSTALL_RESULT"
-        const val MANIFEST_URL = "https://github.com/mytv-android/myMusic/releases/latest/download/update.json"
-        const val RELEASES_URL = "https://github.com/mytv-android/myMusic/releases"
+
+        /**
+         * 更新源仓库（owner/name），由构建期 BuildConfig 决定：
+         * 官方包是 mytv-android/myMusic，共存包（APP_ID_SUFFIX=.coexist）是 zxbdzh/myMusic。
+         * 共存包签名与官方包不同，去官方 Releases 下载只会被系统拒绝安装。
+         */
+        val UPDATE_REPOSITORY: String = BuildConfig.UPDATE_REPOSITORY
+
+        /** 更新清单地址：取该仓库最新 Release 里的 update.json。 */
+        val MANIFEST_URL: String get() = manifestUrlFor(UPDATE_REPOSITORY)
+
+        /** 「浏览器打开」下载页地址，与更新清单同仓库，避免检查和手动下载指向两个地方。 */
+        val RELEASES_URL: String get() = releasesUrlFor(UPDATE_REPOSITORY)
+
         private const val USER_AGENT = "myMusic-Android"
         private const val PROBE_TTL_MS = 5 * 60 * 1000L
         private const val PROBE_TIMEOUT_MS = 3_000L
 
     }
 }
+
+/**
+ * 更新清单地址：仓库最新 Release 的 `update.json` 资产。
+ * 资产名与 `.github/workflows/build.yml` 产出的文件名一致。
+ */
+internal fun manifestUrlFor(repository: String): String =
+    "https://github.com/${repository.trim().trimEnd('/')}/releases/latest/download/update.json"
+
+/** 该仓库的 Releases 页面（应用内更新失败时「浏览器打开」的去处）。 */
+internal fun releasesUrlFor(repository: String): String =
+    "https://github.com/${repository.trim().trimEnd('/')}/releases"
 
 fun formatSize(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.ROOT, "%.1f GB", bytes / 1024.0 / 1024 / 1024)

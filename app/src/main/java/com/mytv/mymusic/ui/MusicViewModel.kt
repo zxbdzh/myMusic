@@ -192,12 +192,15 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import androidx.work.WorkInfo
 import com.mytv.mymusic.BackgroundWork
+import com.mytv.mymusic.data.share.PreparedShareAudio
+import com.mytv.mymusic.data.share.SHARE_AUDIO_MAX_KBPS
 import com.mytv.mymusic.data.share.ShareLinkCheck
 import com.mytv.mymusic.data.share.SharePublishEvent
 import com.mytv.mymusic.data.share.SharePublishPhase
 import com.mytv.mymusic.data.share.SharePublishState
 import com.mytv.mymusic.data.share.ShareState
 import com.mytv.mymusic.data.share.reduce
+import com.mytv.mymusic.data.share.reusableShareAudio
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -7226,6 +7229,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         /** 准备/上传正在用的那条连接；换阶段时由发布器重新登记。 */
         @Volatile
         var call: okhttp3.Call? = null
+
+        /**
+         * 这次发布已经准备好的音频：服务端处理失败后的自动重试直接复用同一个文件，
+         * 不再重新下载整曲（#638 里「一次操作像触发了两次」的一条真实路径）。
+         */
+        val preparedAudio = com.mytv.mymusic.data.share.SharePreparedAudioSlot()
     }
 
     private val shareRuns = java.util.concurrent.ConcurrentHashMap<String, SharePublishRun>()
@@ -7269,6 +7278,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     restart = runSharePublish(draft, key, run, restart = restart)
                 } while (restart && !run.cancelled)
             } finally {
+                // 这次发布结束（成功、失败、停止）：自己下的临时音频删掉，复用的用户下载不动
+                run.preparedAudio.release()
                 shareRuns.remove(key, run)
             }
         }
@@ -7286,6 +7297,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         run?.cancelled = true
         run?.call?.cancel()
         run?.job?.cancel()
+        // 停止后这次发布不会再回来：临时音频立即清掉，不给缓存留半成品
+        run?.preparedAudio?.release()
         dispatchShare(key, SharePublishEvent.Cancel)
     }
 
@@ -7419,7 +7432,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         var cover: com.mytv.mymusic.data.share.ShareCoverFile? = null
-        var audio: File? = null
         try {
             // 封面是可选的：取不到就发不带封面的快照，不能因为封面把整次分享卡死
             cover = try {
@@ -7461,29 +7473,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 if (dispatchShare(key, SharePublishEvent.ReuseMissed).phase != SharePublishPhase.Preparing) return false
             }
 
-            // 2. 准备音频：上传的永远是整曲（服务端按片段范围裁剪），音质用独立的分享档
-            message("正在准备音频…")
-            var lastDownloaded = 0L
+            // 2. 准备音频：上传的永远是整曲（服务端按片段范围裁剪），音质用独立的分享档。
+            // 这次发布已经有准备好的文件（服务端处理失败后的自动重试）就直接复用，不再重下整曲。
             val prepared = try {
-                prepareShareAudio(
-                    song = draft.song,
-                    quality = draft.quality,
-                    onProgress = { done, total ->
-                        // 每 256KB 或整段完成时更新一次，避免下载回调把界面刷爆
-                        if (done - lastDownloaded >= 256 * 1024 || (total > 0 && done >= total)) {
-                            lastDownloaded = done
-                            dispatchShare(key, SharePublishEvent.DownloadProgress(done, total))
-                        }
-                    },
-                    onCall = { run.call = it },
-                )
+                run.preparedAudio.obtain {
+                    message("正在准备音频…")
+                    var lastDownloaded = 0L
+                    prepareShareAudio(
+                        song = draft.song,
+                        quality = draft.quality,
+                        onProgress = { done, total ->
+                            // 每 256KB 或整段完成时更新一次，避免下载回调把界面刷爆
+                            if (done - lastDownloaded >= 256 * 1024 || (total > 0 && done >= total)) {
+                                lastDownloaded = done
+                                dispatchShare(key, SharePublishEvent.DownloadProgress(done, total))
+                            }
+                        },
+                        onCall = { run.call = it },
+                    )
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 failShare(key, error.message?.takeIf { it.isNotBlank() } ?: "音频准备失败")
                 return false
             }
-            audio = prepared.file
             // 上传的总字节以真实整曲文件为准，不按片段比例估
             if (dispatchShare(
                     key,
@@ -7532,8 +7546,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             dispatchShare(key, SharePublishEvent.ServerAccepted(accepted.id))
             return awaitShareReady(key, accepted.id, allowProcessingRetry = true)
         } finally {
-            // 临时工作文件只服务这一次发布；停止、失败、成功都清掉
-            audio?.delete()
+            // 音频由 [SharePublishRun.preparedAudio] 统一管理（重试复用的那份不能在这里删）；
+            // 封面只服务这一次发布，成功、失败、停止都清掉
             cover?.file?.delete()
         }
     }
@@ -7633,8 +7647,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
-    /** 准备出来的分享音频：临时文件 + 实际取到的音质（平台可能给不了标准档）。 */
-    private class PreparedShareAudio(val file: File, val qualityLabel: String)
+    /**
+     * 已经下载好的同一首歌（码率不大于分享档）直接拿来上传：分享前不必再整曲下一遍。
+     *
+     * 这是 #638「上传很慢」里最实的一段——分享档要下的那份文件本机已经有了。
+     * 只复用「不大于分享档」的下载：无损 / 320k 上传只会更慢，也不能替用户放大上传体积。
+     */
+    private fun downloadedShareAudio(song: Song): PreparedShareAudio? {
+        val record = downloads.value.firstOrNull { it.key == song.key && it.state == DOWNLOAD_DONE } ?: return null
+        val stored = runCatching { json.decodeFromString<Song>(record.payload) }.getOrNull()
+        val file = reusableShareAudio(song.key, record, stored?.bitrate ?: 0, SHARE_AUDIO_MAX_KBPS) ?: return null
+        val label = stored?.bitrate?.takeIf { it > 0 }?.let { "复用已下载文件 · $it kbps" } ?: "复用已下载文件"
+        return PreparedShareAudio(file, label, owned = false)
+    }
 
     /**
      * 取流地址与下载完全一致（含 Subsonic 的鉴权地址、B 站防盗链请求头），
@@ -7649,6 +7674,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         onProgress: (Long, Long) -> Unit = { _, _ -> },
         onCall: ((okhttp3.Call) -> Unit)? = null,
     ): PreparedShareAudio {
+        // 本机已经下载过这首、而且不大于分享档：直接上传这份，分享前不用再整曲下一遍
+        downloadedShareAudio(song)?.let { return it }
         val directory = File(app.cacheDir, "share").apply { mkdirs() }
         // 上次进程被杀留下的半截文件（没有走到 finally）不能一直占空间
         val stale = System.currentTimeMillis() - SHARE_TEMP_KEEP_MS

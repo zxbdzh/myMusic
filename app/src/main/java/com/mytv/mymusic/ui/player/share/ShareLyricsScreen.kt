@@ -424,6 +424,9 @@ private fun ShareLyricsScreen(
     val canvasColor = bg.value.blend(scheme.surface, 0.5f)
     val cardLayer = rememberGraphicsLayer()
     val canvasLayer = rememberGraphicsLayer()
+    // 一次用户操作只产生一次外部动作（打开系统面板 / 写相册）：
+    // 连点第二下在重组之前就被这道闸挡掉，不会弹出两个面板或存出两张图。
+    val gate = remember { ShareActionGate() }
     var busy by remember { mutableStateOf<ShareAction?>(null) }
     // 「复制文字」按文字格式给：纯文本操作，不涉及卡片二维码目标
     val copyLink = when {
@@ -476,7 +479,7 @@ private fun ShareLyricsScreen(
     }
 
     fun export(kind: ShareAction, textOverride: String? = null) {
-        if (busy != null) return
+        if (!gate.tryEnter()) return
         busy = kind
         scope.launch {
             try {
@@ -508,6 +511,7 @@ private fun ShareLyricsScreen(
                 }
             } finally {
                 busy = null
+                gate.leave()
             }
         }
     }

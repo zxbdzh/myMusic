@@ -50,7 +50,10 @@
 
 - 官方包只在 `mytv-android/myMusic` 发布；fork 上的 `coexist-release` job 发共存包，
   标签前缀 `coexist-v<versionName>.<versionCode>`，不复用官方 `v` 标签。
-- 共存包 versionCode 默认 `100000 + run_number`，避免与本地 `coexist.ps1` 的小号撞车；
-  发布前会和已有 `coexist-v*` 标签比一次，号更小直接失败。
-- fork 需要配置 `SIGNING_PROPERTIES`、`SIGN_KEY` 两个 secret（与官方包同一套），
-  缺任一项会直接失败，不会用 debug 签名凑一版发布。
+- 共存包 versionCode 以本机已有的 107 为基线，取 `max(107, fork 已发布最高 coexist-v* 序号) + 1`；
+  远端还没有标签时第一次固定是 108。发布前会和已有 `coexist-v*` 标签比一次，号不更大直接失败。
+- `workflow_dispatch` 仍可用 `version_code` 指定，但必须高于基线和已发布最高值。
+- `coexist-release` 带串行 `concurrency`：连续 push 排队执行，后一次等前一次打完标签再取号，
+  避免重复发包或撞号；官方 `release` 仍只在 `mytv-android/myMusic` 上跑。
+- fork 需要配置 `SIGNING_PROPERTIES`、`SIGN_KEY` 两个 secret。当前 fork 使用与本机
+  107 共存包一致的 debug.keystore 签名，保证能覆盖安装；缺任一项会直接失败。

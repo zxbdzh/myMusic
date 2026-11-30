@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: '共存包 versionCode（留空按运行号自动取号）'
+        description: '共存包 versionCode（留空按已发布最高标签 +1；基线 107）'
         required: false
 
 permissions:
@@ -139,6 +139,10 @@ jobs:
   coexist-release:
     needs: test
     if: github.event_name != 'pull_request' && github.repository == 'zxbdzh/myMusic'
+    # 连续 push 会各起一次发布：串行排队，后一次等前一次打完标签再取号，避免重复发包/撞号。
+    concurrency:
+      group: coexist-release-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     env:
       # 共存包必须带这个后缀，否则 assembleCoexistRelease 会直接失败（防止普通包改名冒充）
@@ -157,8 +161,9 @@ jobs:
           fi
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
-      # 签名：与官方包同一套 secrets（SIGNING_PROPERTIES / SIGN_KEY）。缺任一项就直接停下，
-      # 不能让 CI 悄悄用 debug 签名出一版共存包——debug 签名的包装不上、也签不出后续可覆盖的版本。
+      # 签名：fork 的 secrets 要存与本机共存包一致的签名配置（当前是 debug.keystore，
+      # 证书必须和已装的 107 相同，否则覆盖安装会被系统拒绝）。缺任一项就直接停下，
+      # 不能让 CI 悄悄换一套签名出一版装不上的包。
       - name: Check signing secrets
         id: signing
         env:
@@ -169,7 +174,7 @@ jobs:
           [ -n "$SIGNING_PROPERTIES" ] || missing="$missing SIGNING_PROPERTIES"
           [ -n "$SIGN_KEY" ] || missing="$missing SIGN_KEY"
           if [ -n "$missing" ]; then
-            echo "::error::缺少签名 secrets:$missing。共存包需要与本地一致的自有签名，未配置时不构建、不发布。"
+            echo "::error::缺少签名 secrets:$missing。共存包需要与本机 107 一致的签名，未配置时不构建、不发布。"
             exit 1
           fi
           echo "ok=1" >> "$GITHUB_OUTPUT"
@@ -177,20 +182,16 @@ jobs:
         run: |
           echo "${{ secrets.SIGNING_PROPERTIES }}" | base64 -d -i > signing.properties
           echo "${{ secrets.SIGN_KEY }}" | base64 -d -i > keystore.jks
-      # 版本号：默认 100000 + 运行号。
-      # 带基数是为了避开本机 scripts/coexist.ps1 取的小号（它从已装版本 +1，通常只有几百）；
-      # 运行号本身在同一仓库单调递增，所以 CI 之间既不重复也不会倒退。
-      # 手动触发时可用 version_code 指定，但仍要和已发布标签比一次，避免退回到装不上的号。
+      # 版本号：以本机已有的 107 共存包为基线，取「基线或已发布最高序号」+1。
+      # 远端还没有 coexist-v* 标签时第一次固定是 108；之后每次发布自然递增，
+      # 既不会和本机 scripts/coexist.ps1 的小号/107 撞车，也不会退回到装不上的号。
+      # 手动触发仍可用 version_code 指定，但必须高于基线和已发布最高值。
       - name: Resolve version code
         id: version
         env:
           INPUT_CODE: ${{ inputs.version_code }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
-          code="${INPUT_CODE:-$((100000 + RUN_NUMBER))}"
-          case "$code" in
-            ''|*[!0-9]*) echo "::error::version_code 必须是正整数，收到 '$code'"; exit 1 ;;
-          esac
+          base=107
           # 已发布过的共存包版本号：从 coexist-v* 标签里取最大的那个
           published=0
           for t in $(git tag --list 'coexist-v*'); do
@@ -199,12 +200,22 @@ jobs:
             case "$n" in ''|*[!0-9]*) continue ;; esac
             [ "$n" -gt "$published" ] && published="$n"
           done
-          if [ "$code" -le "$published" ]; then
-            echo "::error::versionCode $code 不大于已发布的 $published，共存包会装不上（无法降级安装）"
-            exit 1
+          floor="$published"
+          [ "$floor" -lt "$base" ] && floor="$base"
+          if [ -n "$INPUT_CODE" ]; then
+            code="$INPUT_CODE"
+            case "$code" in
+              ''|*[!0-9]*) echo "::error::version_code 必须是正整数，收到 '$code'"; exit 1 ;;
+            esac
+            if [ "$code" -le "$floor" ]; then
+              echo "::error::versionCode $code 不大于基线/已发布最高值 $floor，共存包会装不上（无法降级安装）"
+              exit 1
+            fi
+          else
+            code=$((floor + 1))
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "共存包 versionCode=$code（已发布最大 $published）"
+          echo "共存包 versionCode=$code（基线 $base，已发布最大 $published）"
       - name: Build coexist release
         env:
           VERSION_CODE: ${{ steps.version.outputs.code }}

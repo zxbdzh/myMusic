@@ -45,6 +45,10 @@
   是 `zxbdzh/myMusic`。两边签名不同，共存包去官方 Releases 只会装不上。
 - 改仓库名只改 `app/build.gradle.kts` 的 `UPSTREAM_REPOSITORY` / `FORK_REPOSITORY`，
   `UpdateRepository` 里的两个 URL 由它推导，不要各自写死。
+- 检查更新时以同仓库 GitHub 直连的清单为准：直连失败或超时才并发回退镜像，镜像按最高构建号
+  裁决；只有镜像旧清单时提示「暂时无法确认」，不能报「已是最新版本」。测速顺序只用于下载选线，
+  不要拿快慢决定清单权威性。实现见 `data/update/UpdateManifestChecker.kt`，
+  回归见 `UpdateManifestCheckTest.kt`。
 
 ## 发版（GitHub Actions）
 

@@ -5,7 +5,9 @@ import com.mytv.mymusic.data.lx.LxFolderPage
 import com.mytv.mymusic.data.lx.LxPlatform
 import com.mytv.mymusic.data.lx.LxSourceRecord
 import com.mytv.mymusic.data.lx.MAX_SCRIPT_BYTES
+import com.mytv.mymusic.data.lx.TvFolderResult
 import com.mytv.mymusic.data.lx.TvStorageProvider
+import com.mytv.mymusic.data.lx.unreadableVolumeReason
 import com.mytv.mymusic.data.webdav.WebDavAccount
 import com.mytv.mymusic.data.webdav.WebDavPaths
 import fi.iki.elonen.NanoHTTPD
@@ -403,10 +405,9 @@ internal class TvInputPanelServer private constructor(
     }
 
     private fun get(route: String): Response = when (route) {
-        "", "index.html" -> asset("index.html", "text/html; charset=UTF-8", html = true)
-        "input.css" -> asset("input.css", "text/css; charset=UTF-8")
-        "input.js" -> asset("input.js", "application/javascript; charset=UTF-8")
-        "theme.css" -> textResponse(Response.Status.OK, "text/css; charset=UTF-8", themeCss(snapshot().theme))
+        // 样式和脚本都内联在 index.html 里，电视当前配色由服务端拼进去；不再单独发 input.css /
+        // input.js / theme.css，手机侧少三个可能连不上的请求（issue #61 的黑屏）
+        "", "index.html" -> page("index.html", "input.css", "input.js", themeCss(snapshot().theme))
         "api/session" -> jsonResponse(Response.Status.OK, sessionJson(snapshot()))
         "api/status" -> jsonResponse(Response.Status.OK, statusJson(session.status(), snapshot().target))
         else -> errorResponse(Response.Status.NOT_FOUND, "资源不存在")
@@ -490,6 +491,10 @@ internal class TvInputPanelServer private constructor(
                                     put("id", root.id)
                                     put("label", root.label)
                                     put("path", root.path)
+                                    // 读不了的卷（Android 10 及以前的 U 盘、没给「所有文件管理」）要点出来
+                                    put("readable", root.readable)
+                                    // 并且要说清该干什么：去授权，还是这条路根本走不通
+                                    put("readableHint", if (root.readable) "" else unreadableVolumeReason())
                                 },
                             )
                         }
@@ -505,31 +510,51 @@ internal class TvInputPanelServer private constructor(
         if (storage.needsPermission()) {
             return jsonResponse(Response.Status.OK, buildJsonObject { put("needsPermission", true) })
         }
-        val page: LxFolderPage = storage.list(path)
-            ?: return errorResponse(Response.Status.BAD_REQUEST, "电视读不了这个路径")
-        return jsonResponse(
-            Response.Status.OK,
-            buildJsonObject {
-                put("needsPermission", false)
-                put("path", page.path)
-                put("parent", page.parent)
-                put(
-                    "entries",
-                    buildJsonArray {
-                        page.entries.forEach { entry ->
-                            add(
-                                buildJsonObject {
-                                    put("name", entry.name)
-                                    put("path", entry.path)
-                                    put("isDirectory", entry.isDirectory)
-                                    put("size", entry.size)
-                                },
-                            )
-                        }
-                    },
-                )
-            },
-        )
+        // 三种失败分开说：面板只有拿到原因才能告诉用户是去授权、还是这个文件夹电视上真没有
+        val roots = storage.roots()
+        return when (val result = storage.list(path)) {
+            is TvFolderResult.Page -> jsonResponse(
+                Response.Status.OK,
+                buildJsonObject {
+                    put("needsPermission", false)
+                    put("path", result.value.path)
+                    put("parent", result.value.parent)
+                    put(
+                        "entries",
+                        buildJsonArray {
+                            result.value.entries.forEach { entry ->
+                                add(
+                                    buildJsonObject {
+                                        put("name", entry.name)
+                                        put("path", entry.path)
+                                        put("isDirectory", entry.isDirectory)
+                                        put("size", entry.size)
+                                        // 只有存储根本身带「读不读得了」；根列表从 folders 进来也要有，
+                                        // 否则面板会把一个点不动的卷画成能点的
+                                        put("readable", roots.firstOrNull { it.path == entry.path }?.readable ?: true)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                },
+            )
+            TvFolderResult.Unreadable -> errorResponse(
+                Response.Status.FORBIDDEN,
+                "电视没有权限读这个文件夹。请在电视上给 myMusic 存储权限（Android 11 以上是「所有文件管理」）后再试。",
+                code = "storage-denied",
+            )
+            TvFolderResult.Missing -> errorResponse(
+                Response.Status.BAD_REQUEST,
+                "电视上找不到这个文件夹，可能已经被删掉，或者 U 盘已经拔掉。",
+                code = "storage-missing",
+            )
+            TvFolderResult.Outside -> errorResponse(
+                Response.Status.BAD_REQUEST,
+                "这个路径不在电视的可浏览存储里。",
+                code = "storage-outside",
+            )
+        }
     }
 
     private fun sessionJson(current: TvInputPanelSnapshot): JsonObject = buildJsonObject {

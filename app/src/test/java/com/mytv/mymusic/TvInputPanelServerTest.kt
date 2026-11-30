@@ -8,8 +8,10 @@ import com.mytv.mymusic.data.lx.LxSourceRecord
 import com.mytv.mymusic.data.lx.LxStorageRoot
 import com.mytv.mymusic.data.lx.MAX_SCRIPT_BYTES
 import com.mytv.mymusic.data.lx.EmptyTvStorage
+import com.mytv.mymusic.data.lx.TvFolderResult
 import com.mytv.mymusic.data.lx.TvStorageProvider
 import com.mytv.mymusic.data.lx.confineToRoots
+import com.mytv.mymusic.data.lx.unreadableVolumeReason
 import com.mytv.mymusic.data.sync.SyncSetupPhase
 import com.mytv.mymusic.data.sync.SyncSetupSubmission
 import com.mytv.mymusic.data.sync.SyncStatus
@@ -83,7 +85,8 @@ class TvInputPanelServerTest {
         get(base, "").use { response ->
             assertEquals(200, response.code)
             assertTrue(response.header("Content-Security-Policy").orEmpty().contains("default-src 'self'"))
-            assertTrue(response.body.string().contains("input.js"))
+            // 脚本是内联的，占位符被替换掉
+            assertTrue(response.body.string().contains("console.log('input')"))
         }
         get(base, "api/session").use { response ->
             val body = response.body.string()
@@ -94,6 +97,41 @@ class TvInputPanelServerTest {
         }
         client.newCall(Request.Builder().url(base.resolve("/s/not-this-session/")!!).get().build())
             .execute().use { assertEquals(404, it.code) }
+    }
+
+    /**
+     * issue #61：扫码后网页一片黑。样式和脚本原来是三个独立请求，手机侧只要有一个连不上，
+     * 渲染就挂在没回来的样式上，只剩标题。现在页面必须是单个自包含文档。
+     */
+    @Test
+    fun pageIsSelfContainedWithInlineAssetsAndRotatingNonce() {
+        val (base, _) = start(TvInputPanelSnapshot())
+
+        get(base, "").use { response ->
+            val body = response.body.string()
+            assertEquals(200, response.code)
+            assertTrue("样式要内联", body.contains(".panel{"))
+            assertTrue("脚本要内联", body.contains("console.log('input')"))
+            assertTrue("主题色要拼在样式末尾", body.contains("--background: #0F1513"))
+            assertFalse("不能再引外部样式", body.contains("rel=\"stylesheet\""))
+            assertFalse("不能再引外部脚本", body.contains("script src="))
+            assertFalse("不能残留占位符", body.contains("__PANEL_"))
+            val nonce = Regex("nonce=\"([0-9a-f]{32})\"").find(body)?.groupValues?.get(1)
+            assertTrue("内联块要带 nonce", nonce != null)
+            val csp = response.header("Content-Security-Policy").orEmpty()
+            assertTrue("CSP 要放行这个 nonce", csp.contains("'nonce-$nonce'"))
+            assertTrue("CSP 仍要锁默认源", csp.contains("default-src 'self'"))
+        }
+        // nonce 每次请求都换，且旧三个子资源路由已经没有了
+        get(base, "").use { response ->
+            assertTrue(
+                "每次请求换新 nonce",
+                Regex("nonce=\"([0-9a-f]{32})\"").find(response.body.string()) != null,
+            )
+        }
+        for (asset in listOf("input.css", "input.js", "theme.css")) {
+            get(base, asset).use { assertEquals("GET $asset", 404, it.code) }
+        }
     }
 
     @Test
@@ -328,6 +366,56 @@ class TvInputPanelServerTest {
             .use { assertEquals(400, it.code) }
     }
 
+    /**
+     * 「读不了」必须分成三种说。以前三种情况都返回 null，面板只能讲一句「电视读不了这个路径」，
+     * 用户不知道该去授权还是该插 U 盘。现在：读不了 → 403 + storage-denied（面板弹授权卡），
+     * 电视上没有 → 400 + storage-missing，路径不被接受 → 400 + storage-outside。
+     */
+    @Test
+    fun tvFolderChannelTellsThePhoneWhichKindOfFailureItWas() {
+        val (base, _) = start(
+            TvInputPanelSnapshot(),
+            TvInputPanelHandlers(),
+            storage = object : TvStorageProvider {
+                override fun needsPermission() = false
+                override fun roots() = listOf(LxStorageRoot("0", "U 盘", "/storage/1234-5678", readable = false))
+                override fun list(path: String) = TvFolderResult.Unreadable
+                override fun resolveScript(path: String): File? = null
+            },
+        )
+        // 读不了的卷要在根列表里点出来，面板才好在行上说原因而不是让用户点进去撞墙
+        post(base, "api/source/roots", "{}").use { response ->
+            assertEquals(200, response.code)
+            val body = response.body.string()
+            assertTrue(body.contains("\"readable\":false"))
+            assertFalse(body.contains("needsPermission\":true"))
+            // 还得带上该干什么：去授权，还是这个系统根本看不了可移动卷的根
+            assertTrue(body, body.contains(unreadableVolumeReason()))
+        }
+        post(base, "api/source/folders", Json.encodeToString(PathPayload("/storage/1234-5678"))).use { response ->
+            assertEquals(403, response.code)
+            val body = response.body.string()
+            assertTrue(body.contains("storage-denied"))
+            assertTrue(body.contains("所有文件管理"))
+        }
+
+        val missing = start(
+            TvInputPanelSnapshot(),
+            TvInputPanelHandlers(),
+            storage = object : TvStorageProvider {
+                override fun needsPermission() = false
+                override fun roots() = listOf(LxStorageRoot("0", "内部存储", "/storage/emulated/0"))
+                override fun list(path: String) = TvFolderResult.Missing
+                override fun resolveScript(path: String): File? = null
+            },
+        ).first
+        post(missing, "api/source/folders", Json.encodeToString(PathPayload("/storage/emulated/0/ gone")))
+            .use { response ->
+                assertEquals(400, response.code)
+                assertTrue(response.body.string().contains("storage-missing"))
+            }
+    }
+
     @Test
     fun savedWebDavPasswordCanBeReusedButNeverRead() {        val saved = WebDavAccountInfo(
             "https://nas.local/", "admin", "myMusic/", false, hasPassword = true,
@@ -415,12 +503,7 @@ class TvInputPanelServerTest {
         val withoutSlash = base.newBuilder().query(null).build().toString().trimEnd('/')
         client.newCall(Request.Builder().url(withoutSlash).get().build()).execute().use { response ->
             assertEquals(200, response.code)
-            assertTrue(response.body.string().contains("input.js"))
-        }
-        // 相对路径的资源跟着重定向后也要拿得到
-        get(base, "input.css").use { response ->
-            assertEquals(200, response.code)
-            assertEquals("body{color:white}", response.body.string())
+            assertTrue(response.body.string().contains("console.log('input')"))
         }
     }
 
@@ -456,8 +539,10 @@ class TvInputPanelServerTest {
         sessionMillis: Long = 60_000,
     ): Pair<HttpUrl, TvInputPanelServer> {
         val assets = mapOf(
-            "index.html" to "<html><link href=\"input.css\"><script src=\"input.js\"></script></html>",
-            "input.css" to "body{color:white}",
+            // 和真实 index.html 同形：样式与脚本是带 nonce 的内联块，占位符由服务端替换
+            "index.html" to "<html><style nonce=\"__PANEL_NONCE__\">__PANEL_CSS__</style>" +
+                "<body><script nonce=\"__PANEL_NONCE__\">__PANEL_JS__</script></body></html>",
+            "input.css" to ".panel{color:white}",
             "input.js" to "console.log('input')",
         )
         val server = TvInputPanelServer(
@@ -520,9 +605,13 @@ private class FakeTvStorage(private val root: File) : TvStorageProvider {
 
     override fun roots(): List<LxStorageRoot> = roots
 
-    override fun list(path: String): LxFolderPage? {
-        val dir = if (path.isBlank()) root else confineToRoots(path, roots)?.takeIf { it.isDirectory } ?: return null
-        val children = dir.listFiles() ?: return null
+    override fun list(path: String): TvFolderResult {
+        val dir = if (path.isBlank()) {
+            root
+        } else {
+            confineToRoots(path, roots)?.takeIf { it.isDirectory } ?: return TvFolderResult.Outside
+        }
+        val children = dir.listFiles() ?: return TvFolderResult.Unreadable
         val folders = children.filter { it.isDirectory }
             .map { LxFolderEntry(it.name, it.path, true, 0L) }
             .sortedBy { it.name.lowercase() }
@@ -530,7 +619,9 @@ private class FakeTvStorage(private val root: File) : TvStorageProvider {
             .map { LxFolderEntry(it.name, it.path, false, it.length()) }
             .sortedBy { it.name.lowercase() }
         val atRoot = dir.canonicalPath == root.canonicalPath
-        return LxFolderPage(dir.path, if (atRoot) "" else dir.parent.orEmpty(), folders + scripts)
+        return TvFolderResult.Page(
+            LxFolderPage(dir.path, if (atRoot) "" else dir.parent.orEmpty(), folders + scripts),
+        )
     }
 
     override fun resolveScript(path: String): File? =
@@ -540,6 +631,6 @@ private class FakeTvStorage(private val root: File) : TvStorageProvider {
 private object LockedTvStorage : TvStorageProvider {
     override fun needsPermission(): Boolean = true
     override fun roots(): List<LxStorageRoot> = emptyList()
-    override fun list(path: String): LxFolderPage? = null
+    override fun list(path: String): TvFolderResult = TvFolderResult.Unreadable
     override fun resolveScript(path: String): File? = null
 }

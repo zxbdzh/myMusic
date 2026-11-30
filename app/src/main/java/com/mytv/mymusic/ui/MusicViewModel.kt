@@ -36,6 +36,9 @@ import com.mytv.mymusic.aggregate.CollectionMatcher
 import com.mytv.mymusic.aggregate.MatchJob
 import com.mytv.mymusic.aggregate.MatchStrictness
 import com.mytv.mymusic.aggregate.PlaybackMethod
+import com.mytv.mymusic.data.playlist.OwnPlaylist
+import com.mytv.mymusic.data.playlist.searchOwnPlaylists
+import com.mytv.mymusic.data.transfer.PlaylistTransfer
 import com.mytv.mymusic.aggregate.PlaybackMode
 import com.mytv.mymusic.aggregate.ProviderSearchState
 import com.mytv.mymusic.aggregate.ProviderStatus
@@ -142,6 +145,9 @@ import com.mytv.mymusic.data.metadata.CommunityMetadata
 import com.mytv.mymusic.ui.player.LyricFonts
 import com.mytv.mymusic.ui.player.LYRIC_FONT_PRIMARY
 import com.mytv.mymusic.overlay.FloatingLyricsService
+import com.mytv.mymusic.overlay.clampFloatingLyricsFontScale
+import com.mytv.mymusic.data.FloatingLyricsStyle
+import com.mytv.mymusic.ExternalOpen
 import com.mytv.mymusic.data.local.LocalPlayable
 import com.mytv.mymusic.data.local.forStorage
 import com.mytv.mymusic.data.lx.LxPlatform
@@ -321,6 +327,7 @@ data class MusicUiState(
     val lyricsBackground: LyricsBackgroundMode = LyricsBackgroundMode.Ambient,
     val notificationLyrics: Boolean = false,
     val floatingLyricsEnabled: Boolean = false,
+    val floatingLyricsStyle: FloatingLyricsStyle = FloatingLyricsStyle(),
     val lyriconProviderEnabled: Boolean = true,
     val lyriconSubscriberEnabled: Boolean = false,
     /** Apple Music 匿名歌词是否走第三方中转；见 [setThirdPartyLyrics]。 */
@@ -488,6 +495,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var prefetchKey = ""
     /** 上一次解析的时间：失败后隔几秒再试，别每轮进度都重来一遍。 */
     private var prefetchAt = 0L
+    /** 正在跑的预解析任务：洛雪慢的时候解析要十几秒，别每 4 秒再叠一个并发请求上去。 */
+    private var prefetchJob: Job? = null
     /** 已经交给离线分析的下一首，别每 100ms 重复请求。 */
     private var analysisRequested = ""
     /** 当前这首也要分析：第一首的接法同样需要它。 */
@@ -540,6 +549,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var aggregateSearchGeneration = 0
     private var collectionSearchJob: Job? = null
     private var collectionSearchGeneration = 0
+    private var playlistSearchJob: Job? = null
+    private var playlistSearchGeneration = 0
     private var chartsGeneration = 0
     private var playlistsGeneration = 0
     private var categoryGeneration = 0
@@ -732,6 +743,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             lyricsBackground = settings.lyricsBackground,
             notificationLyrics = settings.notificationLyrics,
             floatingLyricsEnabled = settings.floatingLyricsEnabled,
+            floatingLyricsStyle = settings.floatingLyricsStyle,
             lyriconProviderEnabled = settings.lyriconProviderEnabled,
             lyriconSubscriberEnabled = settings.lyriconSubscriberEnabled,
             thirdPartyLyrics = settings.thirdPartyLyrics,
@@ -2459,6 +2471,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 collectionStatus = SearchStatus.Idle,
                 error = "",
                 hasMore = false,
+                myPlaylistHits = emptyList(),
             )
         }
         viewModelScope.launch { app.settings.addSearchHistory(text) }
@@ -2480,6 +2493,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSearch() {
         aggregateSearchJob?.cancel()
         collectionSearchJob?.cancel()
+        playlistSearchJob?.cancel()
         _search.value = SearchUiState()
     }
 
@@ -2614,7 +2628,57 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         when (current.kind) {
             SearchKind.Song -> searchAggregated(query, force, page)
             SearchKind.Album, SearchKind.Playlist, SearchKind.Artist -> searchCollections(current.kind, query)
+            SearchKind.MyPlaylists -> searchMyPlaylists(query)
             SearchKind.Link -> openLink(query)
+        }
+    }
+
+    /**
+     * 全歌单找歌：本地自建歌单、绑定的平台歌单（内容已缓存在本机）和我的收藏的并集，纯本地、不联网。
+     * 歌单多的时候（几百个、上万首）读库和反序列化都在 IO 上做，期间界面显示加载。
+     */
+    private fun searchMyPlaylists(query: String) {
+        playlistSearchJob?.cancel()
+        val generation = ++playlistSearchGeneration
+        _search.update {
+            it.copy(loading = true, error = "", myPlaylistHits = emptyList(), page = 1)
+        }
+        playlistSearchJob = viewModelScope.launch {
+            val hits = try {
+                withContext(Dispatchers.IO) {
+                    // 一次把全部条目读出来按歌单分组：几百个歌单逐个查会把一次本地搜索拆成几百次查询
+                    val entriesByList = libraryDao.allEntriesOnce().groupBy { it.playlistId }
+                    val playlists = libraryDao.playlistsOnce()
+                        .filter { it.deletedAt == null }
+                        .sortedBy { it.createdAt }
+                        .map { playlist ->
+                            OwnPlaylist(
+                                id = playlist.id,
+                                name = playlist.name,
+                                songs = entriesByList[playlist.id].orEmpty()
+                                    .sortedBy { it.position }
+                                    .mapNotNull { entry ->
+                                        runCatching { json.decodeFromString<Song>(entry.payload) }.getOrNull()
+                                    },
+                            )
+                        }
+                    val favorites = app.database.dao().songsOnce(PlaylistTransfer.FAVORITE_BUCKET)
+                        .mapNotNull { saved ->
+                            runCatching { json.decodeFromString<Song>(saved.payload) }.getOrNull()
+                        }
+                    searchOwnPlaylists(playlists, favorites, query)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AppLog.w("Search", "全歌单找歌失败：${error.message}")
+                if (generation == playlistSearchGeneration) {
+                    _search.update { it.copy(loading = false, error = "读取本机歌单失败：${error.message.orEmpty()}") }
+                }
+                return@launch
+            }
+            if (generation != playlistSearchGeneration) return@launch
+            _search.update { it.copy(loading = false, myPlaylistHits = hits) }
         }
     }
 
@@ -6435,6 +6499,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val resolved = resolution.source.song.copy(url = resolution.url)
                 controller?.replaceMediaItem(at, mediaItem(resolved))
+                AppLog.d("Player", "解析换入 index=$at 《${resolved.title}》${resolution.source.providerName}")
                 prepareIfStopped()
                 unplayableSkips = 0
                 resolvedSources[result.track.id] = resolution.source
@@ -6806,27 +6871,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         val track = base.value.canonicalQueue.getOrNull(nextIndex) ?: return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (prefetchIndex == nextIndex && prefetchKey == track.id && now - prefetchAt < PREFETCH_RETRY_MS) return
+        if (prefetchIndex == nextIndex && prefetchKey == track.id) {
+            // 同一首还在解析：洛雪慢的时候要十几秒，别每 4 秒再叠一个并发请求；失败后再隔几秒重试
+            if (prefetchJob?.isActive == true) return
+            if (now - prefetchAt < PREFETCH_RETRY_MS) return
+        }
         prefetchIndex = nextIndex
         prefetchKey = track.id
         prefetchAt = now
         val queueId = base.value.queueId
         AppLog.i("Crossfade", "提前解析下一首 index=$nextIndex ${track.title}")
-        viewModelScope.launch {
+        prefetchJob = viewModelScope.launch {
             val local = localFileFor(track)
             val resolved: Song
-            val source: TrackSource
+            val resolvedSource: TrackSource
             var notice = ""
             var resolvedTrack = track
             if (local != null) {
                 resolved = local.first.song.copy(url = local.second)
-                source = local.first
+                resolvedSource = local.first
             } else {
                 val result = resolvePlayable(track, pinnedProviders[track.id])
                 val ready = result.resolution as? Resolution.Ready ?: return@launch
                 resolved = ready.source.song.copy(url = ready.url)
+                resolvedSource = ready.source
                 resolvedTrack = result.track
-                source = ready.source
                 notice = playbackNotice(result, ready)
             }
             val playerNow = controller ?: return@launch
@@ -6834,9 +6903,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (base.value.queueId != queueId) return@launch
             if (playerNow.nextMediaItemIndex != nextIndex) return@launch
             if (base.value.queue.getOrNull(nextIndex)?.key != song.key) return@launch
-            resolvedSources[track.id] = source
-            prefetchedNotices[track.id] = notice
+            // 前台已经先解析出来了（手动切过去走的 resolveQueueItem）：别用这份旧结果覆盖
+            if (base.value.queue.getOrNull(nextIndex)?.url?.isNotBlank() == true) return@launch
+            resolvedSources[resolvedTrack.id] = resolvedSource
+            prefetchedNotices[resolvedTrack.id] = notice
             playerNow.replaceMediaItem(nextIndex, mediaItem(resolved))
+            AppLog.d("Crossfade", "预解析换入 index=$nextIndex 《${resolved.title}》${resolvedSource.providerName}")
+            // 记下实际来源：后面播放 302 换源时要排除/上报的是真正在播的那个源（比如洛雪脚本），
+            // 不是歌曲的原始平台；界面上的来源标签也靠它
+            resolvedSources[resolvedTrack.id] = resolvedSource
             base.value = base.value.copy(
                 queue = base.value.queue.mapIndexed { i, queued -> if (i == nextIndex) resolved else queued },
                 canonicalQueue = base.value.canonicalQueue.mapIndexed { i, queued -> if (i == nextIndex) resolvedTrack else queued },
@@ -7619,6 +7694,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             },
         )
     }
+    /**
+     * 桌面歌词的颜色和字号。只写设置：悬浮窗自己盯着设置变（FloatingLyricsService.startObservers），
+     * 开着的时候立刻生效，不用重启服务；关着的时候下次打开就是新样子。
+     */
+    fun setFloatingLyricsColor(textColor: Int? = null, secondaryColor: Int? = null) = viewModelScope.launch {
+        app.settings.floatingLyricsStyle { style ->
+            style.copy(
+                textColor = textColor ?: style.textColor,
+                secondaryColor = secondaryColor ?: style.secondaryColor,
+            )
+        }
+    }
+
+    /** 字号倍率，夹在 [FLOATING_LYRICS_FONT_SCALE_RANGE]：设置页的滑块和服务读数用它，两边永远一致。 */
+    fun setFloatingLyricsFontScale(value: Float) = viewModelScope.launch {
+        app.settings.floatingLyricsStyle { style -> style.copy(fontScale = clampFloatingLyricsFontScale(value)) }
+    }
+
     fun setLyriconProviderEnabled(value: Boolean) = viewModelScope.launch { app.settings.lyriconProviderEnabled(value) }
     fun setLyriconSubscriberEnabled(value: Boolean) = viewModelScope.launch { app.settings.lyriconSubscriberEnabled(value) }
     fun setRhythmIntensity(value: RhythmIntensity) = viewModelScope.launch { app.settings.rhythmIntensity(value) }
@@ -8750,6 +8843,64 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val fileName: String,
         val fromPhone: Boolean,
     )
+
+    /**
+     * 「用 myMusic 打开」/「分享到 myMusic」进来的文件（[ExternalFiles.read] 认出来的那三种）。
+     * 音频和音源直接处理，歌单文件交给 [openImport] 那条既有的导入路。
+     */
+    fun openExternalFile(open: ExternalOpen) {
+        when (open) {
+            is ExternalOpen.Audio -> openAudioFiles(open.uris)
+            is ExternalOpen.Playlist -> openImport(open.uri)
+            is ExternalOpen.Source -> importSourceFile(open.uri)
+        }
+    }
+
+    /**
+     * 从外部打开的音频文件：逐个复制进应用私有目录、登记成本地歌（同一个文件只留一份），第一个起播、
+     * 其余排进队列。哪个读不了就跳过，最后按结果给一句提示。
+     */
+    private fun openAudioFiles(uris: List<Uri>) {
+        viewModelScope.launch {
+            val songs = mutableListOf<com.mytv.mymusic.data.Song>()
+            var failed = 0
+            for (uri in uris) {
+                val opened = try {
+                    app.localLibrary.addOpenedFile(uri)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    AppLog.w("LocalMusic", "打开外部音频失败：${error.message}")
+                    failed++
+                    null
+                }
+                if (opened != null) songs += opened.song
+            }
+            when {
+                songs.isEmpty() -> message(if (failed > 0) "打不开这些音频文件" else "没有可播放的音频文件", error = true)
+                else -> {
+                    play(songs.first(), songs)
+                    val extra = if (failed > 0) "，$failed 个读不了" else ""
+                    message("已加入播放队列：${songs.size} 首$extra")
+                }
+            }
+        }
+    }
+
+    /** 从外部打开的 .js 音源脚本：直接导入，提示里带上脚本自己的名字。 */
+    private fun importSourceFile(uri: Uri) {
+        viewModelScope.launch {
+            val record = try {
+                com.mytv.mymusic.data.lx.LxSources.importLocalFile(uri)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                message("导入音源失败：${error.message.orEmpty()}", error = true)
+                null
+            } ?: return@launch
+            message("已添加音源「${record.name}」")
+        }
+    }
 
     /** 从文件导入（系统文件选择器选的）：最多读 32MB，再按内容分流。 */
     fun openImport(uri: Uri) {

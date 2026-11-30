@@ -1,5 +1,6 @@
 package com.mytv.mymusic.ui.settings
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +63,7 @@ import com.mytv.mymusic.data.lx.LxSourceRecord
 import com.mytv.mymusic.data.lx.LxSources
 import com.mytv.mymusic.data.lx.MAX_LX_SOURCES
 import com.mytv.mymusic.data.lx.canBrowseStorage
+import com.mytv.mymusic.data.lx.openAppDetailsForStorage
 import com.mytv.mymusic.data.lx.requestStorageAccess
 import com.mytv.mymusic.ui.MusicUiState
 import com.mytv.mymusic.ui.components.AdaptiveSheet
@@ -71,6 +74,7 @@ import com.mytv.mymusic.ui.components.LocalAppWindow
 import com.mytv.mymusic.ui.components.SectionLabel
 import com.mytv.mymusic.ui.components.SegmentedGroup
 import com.mytv.mymusic.ui.components.tvFocusRing
+import com.mytv.mymusic.ui.library.hasRealActivity
 
 /** 音乐源页只留一个入口，不把整套管理器塞进内置平台列表。 */
 @Composable
@@ -473,30 +477,58 @@ private fun LxImportSheet(
                     Text(if (busy) "下载并验证中…" else "下载并导入", Modifier.padding(start = 8.dp))
                 }
             } else {
+                // 电视上常常没有文件管理器：占位应用也能解析 OPEN_DOCUMENT，launch 不抛异常、只弹一句
+                // 「没有可以执行此操作的应用」（issue #61），所以先查一遍，查不到就把这条收起来，
+                // 只留扫码面板和授权浏览电视存储这两条
+                val canPickFile = remember(context) {
+                    !tv || hasRealActivity(context, Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"))
+                }
                 // 电视上常常没有文件管理器，本地选择会直接失败；扫码面板是能用的那条路。
                 val phoneChannel = onSendFromPhone != null && tv
                 // 面板翻电视存储要「所有文件管理」；用户可能正在电视设置里开，回前台重新查
                 var storageGranted by remember { mutableStateOf(canBrowseStorage(context)) }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { storageGranted = canBrowseStorage(context) }
+                // 主动要权限，别摆一行让用户自己找、自己点：Android 10 及以前弹系统对话框，
+                // Android 11 以上 requestStorageAccess 直接把他送到本应用的「所有文件管理」开关页
+                var storageDialogSeen by rememberSaveable { mutableStateOf(false) }
+                val runtimeStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                    // 对话框回来过一次以后再拒绝，系统就不会再弹了（勾了「不再询问」）：
+                    // 这时候才送他去本应用的详情页自己开，别让那一行变成点了没反应
+                    if (!granted && storageDialogSeen) openAppDetailsForStorage(context)
+                    storageDialogSeen = true
+                }
+                val askStorage = {
+                    if (!requestStorageAccess(context)) {
+                        runtimeStorage.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }
+                }
+                // 切到「本地文件」就是要用这几条渠道，这时候把权限要过来最自然
+                LaunchedEffect(mode, tv, storageGranted) {
+                    if (mode == "local" && tv && !storageGranted) askStorage()
+                }
                 val grantRow = tv && !storageGranted
-                val rows = 1 + (if (phoneChannel) 1 else 0) + (if (grantRow) 1 else 0)
+                val rows = (if (canPickFile) 1 else 0) + (if (phoneChannel) 1 else 0) + (if (grantRow) 1 else 0)
+                val phoneIndex = if (canPickFile) 1 else 0
+                val grantIndex = phoneIndex + (if (phoneChannel) 1 else 0)
                 SegmentedGroup {
-                    ListRow(
-                        title = if (busy) "正在读取并验证…" else "选择 .js 脚本",
-                        index = 0,
-                        count = rows,
-                        onClick = if (busy) null else onFile,
-                        icon = Icons.Filled.FileOpen,
-                        summary = "UTF-8 编码 · 最大 2 MB",
-                        showChevron = !busy,
-                        trailing = if (busy) {
-                            { LoadingIndicator(Modifier.size(24.dp)) }
-                        } else null,
-                    )
+                    if (canPickFile) {
+                        ListRow(
+                            title = if (busy) "正在读取并验证…" else "选择 .js 脚本",
+                            index = 0,
+                            count = rows,
+                            onClick = if (busy) null else onFile,
+                            icon = Icons.Filled.FileOpen,
+                            summary = "UTF-8 编码 · 最大 2 MB",
+                            showChevron = !busy,
+                            trailing = if (busy) {
+                                { LoadingIndicator(Modifier.size(24.dp)) }
+                            } else null,
+                        )
+                    }
                     if (phoneChannel) {
                         ListRow(
                             title = "用手机选择脚本文件",
-                            index = 1,
+                            index = phoneIndex,
                             count = rows,
                             onClick = onSendFromPhone,
                             icon = Icons.Filled.PhoneAndroid,
@@ -505,12 +537,12 @@ private fun LxImportSheet(
                     }
                     if (grantRow) {
                         ListRow(
-                            title = "授权浏览电视存储",
-                            index = if (phoneChannel) 2 else 1,
+                            title = "再要一次浏览电视存储的权限",
+                            index = grantIndex,
                             count = rows,
-                            onClick = { requestStorageAccess(context) },
+                            onClick = askStorage,
                             icon = Icons.Filled.Lock,
-                            summary = "翻电视文件夹需要系统设置里的「所有文件管理」权限",
+                            summary = "刚才没授的话点这里：10 及以前弹系统对话框，11 以上打开本应用的「所有文件管理」开关",
                         )
                     }
                 }

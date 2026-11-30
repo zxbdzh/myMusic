@@ -38,22 +38,6 @@ class AiClient(
         return AiPrompt.parse(content, candidates)
     }
 
-    /** 收藏自动分类：只让模型从固定曲风里选一个，避免自由文本把歌单越分越碎。 */
-    suspend fun classifyGenre(settings: AiSettings, song: AiSong): AiGenreSuggestion {
-        if (!settings.enabled) throw AiSuggestionException("AI 推荐未开启")
-        if (!settings.configured) throw AiSuggestionException("请先在设置中填写 AI 地址和模型")
-        val web = webResults(settings, song)
-        val messages = buildJsonArray {
-            add(message("system", AiPrompt.genreSystemPrompt(settings.promptTemplate)))
-            if (web.isNotEmpty()) {
-                add(message("system", AiPrompt.webGuard()))
-                add(message("system", AiPrompt.webContext(web)))
-            }
-            add(message("user", AiPrompt.genreUserPrompt(song)))
-        }
-        return AiPrompt.parseGenre(complete(settings, messages, nativeWeb(settings)))
-    }
-
     private suspend fun messages(
         settings: AiSettings,
         song: AiSong,

@@ -340,7 +340,8 @@ fun MyMusicApp(model: MusicViewModel) {
                         duration = SnackbarDuration.Short,
                     )
                     if (result == SnackbarResult.ActionPerformed) {
-                        actions.removeSongFromPlaylist(event.playlistId, event.song)
+                        // 分类结果写的是云歌单，撤销也要走平台接口，不能当成本机歌单
+                        actions.undoAiClassified(event.playlistId, event.song)
                     }
                 }
             }

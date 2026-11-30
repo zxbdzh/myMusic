@@ -584,6 +584,9 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
     override fun playlistWritableFromAccountList(playlist: Playlist): Boolean =
         playlist.id == QQ_FAVORITE_PLAYLIST_ID || (playlist.extra["dirid"]?.toIntOrNull() ?: 0) > 0
 
+    // 「我喜欢的音乐」是平台固定歌单，不能当成 AI 分类的目标歌单
+    override fun isFixedPlaylist(playlist: Playlist): Boolean = playlist.id == QQ_FAVORITE_PLAYLIST_ID
+
     override fun supportsCollect(): Boolean = true
 
     override suspend fun collectTrack(cookie: String, song: Song): String {

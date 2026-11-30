@@ -18,7 +18,7 @@ data class AiSettings(
     val apiKey: String = "",
     /** 用户可编辑的分类规则/样板；固定的 JSON 输出契约不在这里。 */
     val promptTemplate: String = "",
-    /** 收藏后自动按曲风归入本地歌单；取消收藏时移出，撤销收藏时恢复。 */
+    /** 收藏后自动交给 AI，从当前账号已有的云歌单里选一张归入；没有合适的就只保留收藏。 */
     val autoClassifyOnFavorite: Boolean = false,
     val webSearch: AiWebSearchMode = AiWebSearchMode.Off,
     val tavilyApiKey: String = "",
@@ -43,37 +43,6 @@ data class AiCandidate(
 
 data class AiSuggestion(
     val playlistId: String,
-    val confidence: Double,
-    val reason: String,
-)
-
-/** 收藏自动分类用的固定曲风；不让模型自由造词，避免歌单越分越碎。 */
-enum class AiGenre(val label: String) {
-    Pop("流行"),
-    Rock("摇滚"),
-    Folk("民谣"),
-    Electronic("电子"),
-    HipHop("说唱"),
-    Rnb("R&B"),
-    Jazz("爵士"),
-    Classical("古典"),
-    Instrumental("纯音乐"),
-    Other("其他");
-
-    val playlistName: String get() = AI_GENRE_PLAYLIST_PREFIX + label
-
-    companion object {
-        fun fromLabel(raw: String): AiGenre? {
-            val value = raw.trim().lowercase().replace(" ", "")
-            return entries.firstOrNull { it.label.lowercase().replace(" ", "") == value }
-        }
-    }
-}
-
-const val AI_GENRE_PLAYLIST_PREFIX = "AI 曲风 · "
-
-data class AiGenreSuggestion(
-    val genre: AiGenre,
     val confidence: Double,
     val reason: String,
 )

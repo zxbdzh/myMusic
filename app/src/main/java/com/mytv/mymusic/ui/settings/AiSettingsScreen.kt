@@ -46,7 +46,7 @@ internal fun AiSettingsScreen(
     SettingsPage(SettingsSection.Ai, embedded, onBack) {
         item(key = "aiNote", contentType = "note") {
             SettingsNote(
-                "点「AI 推荐」时才会请求模型；开启「收藏时自动分曲风」后，每次收藏还会额外调用一次。" +
+                "点「AI 推荐」时才会请求模型；开启「收藏时自动分类」后，每次收藏还会额外调用一次。" +
                     "歌曲名、艺人、专辑、歌单名和少量样本会发送到你填写的地址；API Key 只保存在本机设置里。",
             )
         }
@@ -68,12 +68,12 @@ internal fun AiSettingsScreen(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("收藏时自动分曲风", style = MaterialTheme.typography.titleMedium)
+                        Text("收藏时自动分类", style = MaterialTheme.typography.titleMedium)
                         Text(
                             when {
                                 !draft.enabled -> "先开启 AI 推荐"
                                 !draft.configured -> "先填写 Base URL 和 Model"
-                                else -> "收藏后自动加入「AI 曲风 · 曲风」歌单，取消收藏会移出"
+                                else -> "收藏后从该平台已有歌单里选一张归入；没有合适的就只保留收藏"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -113,8 +113,8 @@ internal fun AiSettingsScreen(
                     value = draft.promptTemplate,
                     onValueChange = { edit(draft.copy(promptTemplate = it)) },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("分类样板（可选）") },
-                    placeholder = { Text("例如：不确定时归入其他；粤语流行归流行。") },
+                    label = { Text("分类规则（可选）") },
+                    placeholder = { Text("例如：优先归入语言或年代歌单；现场版归入现场。") },
                     minLines = 3,
                     maxLines = 6,
                 )

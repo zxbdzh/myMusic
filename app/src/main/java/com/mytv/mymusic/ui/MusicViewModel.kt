@@ -64,15 +64,16 @@ import com.mytv.mymusic.data.FavoriteSyncMode
 import com.mytv.mymusic.data.FavoriteSyncPreference
 import com.mytv.mymusic.data.FavoriteSyncWrite
 import com.mytv.mymusic.data.FavoriteWriteQueue
-import com.mytv.mymusic.data.ai.AI_GENRE_PLAYLIST_PREFIX
 import com.mytv.mymusic.data.ai.AiCandidates
 import com.mytv.mymusic.data.ai.AiClient
-import com.mytv.mymusic.data.ai.AiGenre
+import com.mytv.mymusic.data.ai.AiCloudClassifyResult
+import com.mytv.mymusic.data.ai.AiCloudClassifier
 import com.mytv.mymusic.data.ai.AiPlaylistInput
 import com.mytv.mymusic.data.ai.AiSettings
 import com.mytv.mymusic.data.ai.AiSong
 import com.mytv.mymusic.data.ai.AiSuggestion
 import com.mytv.mymusic.data.ai.AiSuggestionException
+import com.mytv.mymusic.data.ai.undoAiCloudTrack
 import com.mytv.mymusic.data.canChooseFavoritePlaylist
 import com.mytv.mymusic.data.favoriteCredentialFingerprint
 import com.mytv.mymusic.data.favoriteSyncPlaylists
@@ -3676,11 +3677,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val saved: SavedSong,
         val removedAt: Long,
         val write: FavoriteSyncWrite?,
-        val aiRemovals: List<AiFavoriteRemoval> = emptyList(),
     )
-
-    /** 取消收藏时从 AI 曲风歌单移出的原条目；撤销收藏按原位置插回。 */
-    internal class AiFavoriteRemoval(val playlistId: String, val entry: PlaylistEntryEntity)
 
     private class FavoriteChange(val undo: FavoriteUndo?, val platformJob: Job?)
 
@@ -3689,8 +3686,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val aiClassifyJobs = ConcurrentHashMap<String, Job>()
     private val _aiClassifying = MutableStateFlow<Map<String, String>>(emptyMap())
     val aiClassifying = _aiClassifying.asStateFlow()
-    /** AI 曲风歌单只在本机增删，和平台歌单写回分开，避免网络慢时卡住收藏。 */
-    private val aiPlaylistMutex = Mutex()
 
     fun toggleFavorite(song: Song) = viewModelScope.launch { changeFavorite(favoriteWriteSong(song)) }
 
@@ -3722,7 +3717,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (!restored) return@withLock
             app.sync.onLocalChange()
-            restoreAiFavorite(undo.aiRemovals)
             runCatching { undo.saved.song(json) }.getOrNull()?.let { song ->
                 enqueueFavoriteWrite(undo.write, song, add = true) { message(it, error = true) }
             }
@@ -3755,14 +3749,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (add) uploadPrompt("已加入收藏", listOf(song))?.let { _events.tryEmit(it) }
 
         val target = previous?.let { runCatching { it.song(json) }.getOrNull() } ?: song
-        val aiRemovals = if (add) {
-            scheduleAiFavoriteClassify(target, settings.ai)
-            emptyList()
+        if (add) {
+            scheduleAiFavoriteClassify(target, settings.ai, settings.cookies[target.source].orEmpty())
         } else {
             // 先停掉还在跑的自动分类，免得移出之后又被异步加回去
             aiClassifyJobs.remove(target.key)?.cancel()
             _aiClassifying.update { it - target.key }
-            removeFromAiGenrePlaylists(target)
         }
         val write = if (settings.favoriteSyncEnabled) {
             FavoriteSyncWrite.forSong(
@@ -3775,21 +3767,43 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
         val platformJob = enqueueFavoriteWrite(write, target, add, reportFailure)
-        FavoriteChange(previous?.let { FavoriteUndo(it, now, write, aiRemovals) }, platformJob)
+        FavoriteChange(previous?.let { FavoriteUndo(it, now, write) }, platformJob)
     }
 
-    /** 收藏先落库，分类期间持续显示进度；分类失败也要明确告诉用户收藏已保留。 */
-    private fun scheduleAiFavoriteClassify(song: Song, settings: AiSettings) {
+    /**
+     * 收藏先落库，分类期间持续显示进度；分类失败也要明确告诉用户收藏已保留。
+     *
+     * 只处理歌曲来源平台自己支持的云歌单：本机音乐、自定义音源、未登录账号或平台没有
+     * 个人歌单能力时直接结束，不创建任何本机/云端歌单。
+     */
+    private fun scheduleAiFavoriteClassify(song: Song, settings: AiSettings, cookie: String) {
         aiClassifyJobs.remove(song.key)?.cancel()
         _aiClassifying.update { it - song.key }
         if (!settings.enabled || !settings.configured || !settings.autoClassifyOnFavorite) return
+        val provider = NativeProviders.get(song.source)?.takeIf { it.canChooseFavoritePlaylist() } ?: return
+        if (cookie.isBlank()) return
         val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val startedAt = System.currentTimeMillis()
             try {
-                val suggestion = AiClient().classifyGenre(settings, AiSong(song.name, song.artist, song.album))
-                // 等模型返回时用户可能已经取消收藏，不能把歌又加回去
-                if (!isActive || app.database.dao().savedSong("favorite", song.key) == null) return@launch
-                addToAiGenrePlaylist(song, suggestion.genre)
+                val canWrite: suspend () -> Boolean = {
+                    aiClassifyAccountIsCurrent(provider, cookie) &&
+                        app.database.dao().savedSong("favorite", song.key) != null
+                }
+                val classifier = AiCloudClassifier(provider, cookie, settings)
+                when (val result = classifier.classify(song, canWrite)) {
+                    is AiCloudClassifyResult.Added -> _events.tryEmit(
+                        UiEvent.AiClassified(
+                            aiClassifiedText(result.playlist.name, song.source, providerName(song.source)),
+                            result.playlist.id,
+                            song,
+                        )
+                    )
+                    // 歌单里本来就有这首歌：没有写平台，也不能给“撤销”，否则会删掉原有条目
+                    is AiCloudClassifyResult.AlreadyPresent -> message(
+                        "「${song.title}」已在「${aiCloudPlaylistLabel(song.source, result.playlist.name)}」中"
+                    )
+                    AiCloudClassifyResult.NoMatch -> Unit
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -3813,80 +3827,30 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         job.start()
     }
 
-    private suspend fun addToAiGenrePlaylist(song: Song, genre: AiGenre) {
-        aiPlaylistMutex.withLock {
-            if (app.database.dao().savedSong("favorite", song.key) == null) return@withLock
-            val existing = libraryDao.playlistsOnce()
-                .firstOrNull { !it.bound && it.deletedAt == null && it.name == genre.playlistName }
-            val entries = existing?.let { libraryDao.entriesOnce(it.id) }.orEmpty()
-            if (entries.any { it.songKey == song.key }) {
-                message("「${song.title}」已在「${genre.playlistName}」中")
-                return@withLock
-            }
-            val id = existing?.id ?: UUID.randomUUID().toString()
-            if (existing == null) {
-                val now = System.currentTimeMillis()
-                libraryDao.putPlaylist(
-                    PlaylistEntity(
-                        id = id,
-                        name = genre.playlistName,
-                        createdAt = now,
-                        updatedAt = now,
-                        dirty = true,
-                    )
-                )
-            }
-            libraryDao.replaceEntries(id, prependPlaylistEntries(id, entries, listOf(song), ::entryOf))
-            libraryDao.markDirty(id, System.currentTimeMillis())
-            app.sync.onLocalChange()
-            // 带上歌曲来源平台，提示里能看出这条分类对应的是哪个平台的收藏
-            _events.tryEmit(
-                UiEvent.AiClassified(aiClassifiedText(genre.playlistName, song.source, providerName(song.source)), id, song)
-            )
+    /** 撤销 AI 分类：只删本次实际新增的那一条；失败要明说，不能假装已经撤销。 */
+    internal fun undoAiClassified(playlistId: String, song: Song) = viewModelScope.launch {
+        val provider = NativeProviders.get(song.source) ?: return@launch
+        val cookie = app.settings.cookieSnapshot().cookies[song.source].orEmpty()
+        try {
+            undoAiCloudTrack(provider, cookie, playlistId, song)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            message("撤销失败：${favoriteFailureReason(error)}", error = true)
         }
     }
 
-    /** 取消收藏时把歌从所有 AI 曲风歌单移出，返回原条目供撤销恢复。 */
-    private suspend fun removeFromAiGenrePlaylists(song: Song): List<AiFavoriteRemoval> = aiPlaylistMutex.withLock {
-        val removals = mutableListOf<AiFavoriteRemoval>()
-        val now = System.currentTimeMillis()
-        libraryDao.playlistsOnce()
-            .filter { !it.bound && it.deletedAt == null && it.name.startsWith(AI_GENRE_PLAYLIST_PREFIX) }
-            .forEach { playlist ->
-                val entries = libraryDao.entriesOnce(playlist.id)
-                val matched = entries.filter { it.songKey == song.key }
-                if (matched.isEmpty()) return@forEach
-                libraryDao.replaceEntries(
-                    playlist.id,
-                    entries.filterNot { it.songKey == song.key }
-                        .mapIndexed { index, entry -> entry.copy(position = index) },
-                )
-                libraryDao.markDirty(playlist.id, now)
-                matched.forEach { removals += AiFavoriteRemoval(playlist.id, it) }
-            }
-        if (removals.isNotEmpty()) app.sync.onLocalChange()
-        removals
-    }
+    private suspend fun aiClassifyAccountIsCurrent(
+        provider: com.mytv.mymusic.data.native.NativeProvider,
+        cookie: String,
+    ): Boolean =
+        NativeProviders.get(provider.info.id) === provider &&
+            app.settings.cookieSnapshot().cookies[provider.info.id].orEmpty() == cookie
 
-    private suspend fun restoreAiFavorite(removals: List<AiFavoriteRemoval>) {
-        if (removals.isEmpty()) return
-        aiPlaylistMutex.withLock {
-            removals.groupBy { it.playlistId }.forEach { (playlistId, items) ->
-                if (libraryDao.playlistOnce(playlistId) == null) return@forEach
-                val entries = libraryDao.entriesOnce(playlistId).toMutableList()
-                for (item in items.sortedBy { it.entry.position }) {
-                    if (entries.any { it.songKey == item.entry.songKey }) continue
-                    val at = item.entry.position.coerceIn(0, entries.size)
-                    entries.add(at, item.entry.copy(position = at))
-                }
-                libraryDao.replaceEntries(
-                    playlistId,
-                    entries.withIndex().map { (index, entry) -> entry.copy(position = index) },
-                )
-                libraryDao.markDirty(playlistId, System.currentTimeMillis())
-            }
-            app.sync.onLocalChange()
-        }
+    /** 提示里的「平台 · 歌单」；平台名没命中映射时只显示歌单名，不暴露内部 id。 */
+    private fun aiCloudPlaylistLabel(source: String, playlistName: String): String {
+        val platform = providerName(source)
+        return if (platform.isNotBlank() && platform != source) "$platform · $playlistName" else playlistName
     }
 
     private fun enqueueFavoriteWrite(

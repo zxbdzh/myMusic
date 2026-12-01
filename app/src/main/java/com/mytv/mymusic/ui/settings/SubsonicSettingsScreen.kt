@@ -22,7 +22,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AlertDialog
+import com.mytv.mymusic.ui.components.AppAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -311,7 +311,7 @@ private fun SubsonicServerForm(
                             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             trailingIcon = {
-                                IconButton(onClick = { showPassword = !showPassword }) {
+                                IconButton(onClick = { showPassword = !showPassword }, modifier = Modifier.tvFocusRing(CircleShape)) {
                                     Icon(
                                         if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                         if (showPassword) "隐藏密码" else "显示密码",
@@ -426,7 +426,7 @@ private fun SubsonicServerForm(
     }
     certificate?.let { observed ->
         val changed = existing?.let { app.subsonic.security.pinned(it) } != null
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { certificate = null },
             title = { Text(if (changed) "服务器证书已更换" else "确认服务器证书") },
             text = {
@@ -450,9 +450,9 @@ private fun SubsonicServerForm(
                     app.subsonic.security.trust(account, observed)
                     certificate = null
                     scope.launch { test() }
-                }) { Text("信任并继续") }
+                }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("信任并继续") }
             },
-            dismissButton = { TextButton(onClick = { certificate = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { certificate = null }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
         )
     }
 }

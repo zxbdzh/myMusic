@@ -85,7 +85,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import com.mytv.mymusic.ui.components.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -1438,7 +1438,7 @@ private fun TextFormatRow(format: ShareTextFormat, hasLink: Boolean, index: Int,
         trailing = {
             Box {
                 Icon(Icons.Filled.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                DropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp)) {
+                AppDropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp)) {
                     ShareTextFormat.entries.forEach { option ->
                         val enabled = option != ShareTextFormat.WithLink || hasLink
                         DropdownMenuItem(

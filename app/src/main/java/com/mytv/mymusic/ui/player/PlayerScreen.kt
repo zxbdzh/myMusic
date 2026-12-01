@@ -74,7 +74,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.ui.text.style.TextOverflow
 import com.mytv.mymusic.ui.artist.splitArtistNames
 import com.mytv.mymusic.ui.charts.CommentsSheet
-import androidx.compose.material3.DropdownMenu
+import com.mytv.mymusic.ui.components.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -116,10 +116,12 @@ import com.mytv.mymusic.ui.LyricPipeline
 import com.mytv.mymusic.ui.withSubline
 import com.mytv.mymusic.ui.player.stage.AnimationSheet
 import com.mytv.mymusic.ui.player.stage.LocalStageBackdrop
+import com.mytv.mymusic.ui.player.stage.LocalStageLatent
 import com.mytv.mymusic.ui.player.stage.SongDecision
 import com.mytv.mymusic.ui.player.stage.SongRowState
 import com.mytv.mymusic.ui.player.stage.StageBackdrop
 import com.mytv.mymusic.ui.player.stage.StageBinding
+import com.mytv.mymusic.ui.player.stage.StageLatentReport
 import com.mytv.mymusic.ui.player.stage.StageTag
 import com.mytv.mymusic.ui.player.stage.isDirty
 import com.mytv.mymusic.ui.player.stage.isKnown
@@ -289,14 +291,20 @@ fun PlayerScreen(
     // 自己画背景的动画（动感波光）铺满歌词页时，底下的流光背景停掉；等歌词页淡入完再停，免得过渡中闪一下纯色。
     // 桌面姿态的舞台只占上半屏，下半屏的控件还要流光背景
     val stageCoversBackdrop = lyricsMode && !stageMode.hostBackground && !window.isTv && !tabletop
+    // 舞台画着 Latent（Folia 七个模组的宿主背景）、又铺满整页时（手机歌词页、平板专注、电视环境模式），经典流光也停掉：
+    // Latent 不透明，盖在上面看不见。舞台退回经典（没有同步歌词、文字区太矮）时它不报，流光照旧
+    val latentReport = remember { StageLatentReport() }
     var backdropOff by remember { mutableStateOf(false) }
-    LaunchedEffect(stageCoversBackdrop) {
-        if (stageCoversBackdrop) {
-            delay(BACKDROP_OFF_DELAY_MS)
-            backdropOff = true
-        } else {
-            backdropOff = false
-        }
+    LaunchedEffect(stageCoversBackdrop, lyricsMode, tabletop, window.isTv) {
+        snapshotFlow { stageCoversBackdrop || (latentReport.shown && !tabletop && if (window.isTv) idle.idle else lyricsMode) }
+            .collectLatest { covered ->
+                if (covered) {
+                    delay(BACKDROP_OFF_DELAY_MS)
+                    backdropOff = true
+                } else {
+                    backdropOff = false
+                }
+            }
     }
     // 进度每 100ms 变一次；派生状态只记录依赖，不在这里读取，当前行由歌词 leaf 消费
     val active = remember(lyrics, position) {
@@ -346,7 +354,7 @@ fun PlayerScreen(
 
     val source = state.currentSource
     val sourceProvider = source?.actualProviderName
-    val sourceDetail = source?.qualityLabel?.takeUnless { it == "音质未知" }.orEmpty()
+    val sourceDetail = state.playbackQualityLabel
     val playbackMode = modeLabel(state.aggregation.playbackMode)
     val onSkip: (Int) -> Unit = { direction -> actions.transport(if (direction > 0) "next" else "previous") }
     // 电视全屏歌词页的快退快进：直播没有进度可拖，按了也不提示
@@ -436,11 +444,12 @@ fun PlayerScreen(
         // 盖着的这层读屏也不该再读到
         val stageAlpha = animateFloatAsState(if (share != null) 0.2f else 1f, shareFade, label = "shareStageAlpha")
         val stageCover = if (share != null) Modifier.clearAndSetSemantics {} else Modifier
-        // 两个 CompositionLocal 都要带：官方加的舞台底色，本地加的分享歌词请求
+        // 两个 CompositionLocal 都要带：官方舞台底色与 Latent 状态，本地分享歌词请求也要保留
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
             LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed },
             LocalShareLyricsRequest provides { openShare() },
             LocalStageBackdrop provides stageBackdrop,
+            LocalStageLatent provides latentReport,
         ) {
             when {
                 window.isTv -> TvPlayer(
@@ -694,7 +703,7 @@ internal fun MoreMenu(
     if (commentsOpen) CommentsSheet(song, actions, onDismiss = { commentsOpen = false })
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
-        DropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {
+        AppDropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) })
             // 电视没有长按手势、手机也想更好找：菜单直接进分享选句层，按当前唱到的那句开局
             val shareLyrics = LocalShareLyricsRequest.current

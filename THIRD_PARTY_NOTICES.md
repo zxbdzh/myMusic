@@ -251,6 +251,25 @@ These features were written from the mods' public descriptions only; none of the
 - Per-song random animation — lyric-style-switcher 1.2.1 (Huaq520, https://github.com/Huaq520/lyric-style-switcher).
 - Simplified-to-Traditional conversion and romanization use the transliterators built into Android (`android.icu.text.Transliterator`, Android 10+); no dictionary or library is bundled. opencc-traditional-lyrics and bilingual-ruby-lyrics were consulted only for the feature set.
 
+### Folia "Latent" host background (AGPL-3.0)
+
+- Upstream: https://github.com/chthollyphile/folia-major, revision a82d000d077e4731427bff895db5dc6b3c3c8c7b (2026-11-28)
+- License: GNU Affero General Public License v3.0
+- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/LatentBackground.kt`
+- Usage: under the seven Folia-derived lyric animations above, the player paints Folia's default host background "Latent" instead of myMusic's own flow backdrop, ported from `src/components/visualizer/backgrounds/latent/` (`LatentBackground.tsx`, `tuning.ts`, `entry.tsx`), `backgrounds/useBlendedColors.ts`, `src/utils/colorPalette.ts` (`extractRepresentativeColorsFromPixels`), `src/utils/colorExtractor.ts`, `src/utils/colorMix.ts`, the Midnight theme in `src/services/baseThemes.ts`, the defaults in `src/types.ts` and the colour blend timing in `styleTransition/softFocus.ts`. Both shader layers are evaluated on the CPU (the mesh on a coarse grid, the dither pattern per cell); the audio response maps myMusic's three bands onto Folia's five. This file is a derivative work distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
+
+### Paper Shaders (Apache-2.0)
+
+- Upstream: https://github.com/paper-design/shaders (`@paper-design/shaders` 0.0.80, with the `@paper-design/shaders-react` 0.0.80 defaults Folia relies on)
+- License: Apache License 2.0
+- Usage: `LatentBackground.kt` reimplements in Kotlin the `meshGradient` and `dithering` fragment shaders (with the shared vertex shader's sizing and fit logic) that Latent draws with. No Paper Shaders code is bundled. The upstream NOTICE reads:
+
+  > Paper Shaders
+  > Copyright 2026 Paper
+  >
+  > Powered by Paper Shaders:
+  > https://shaders.paper.design
+
 ## Rush (full-screen lyric animation "Rush" and lyric share cards)
 
 - Upstream: https://github.com/shub39/Rush
@@ -278,6 +297,12 @@ These features were written from the mods' public descriptions only; none of the
   the Bezier-patch and Oklab Catmull-Rom colour interpolation of AndroidX
   Compose's `MeshGradientConfig` / `BaseMeshGradientRenderer` (Apache License
   2.0), and approximates the edge blur with stepped blur layers on Android 12+.
+  Since 2026-12-01 the blurred album art follows Rush's `ArtFromUrl` with
+  `Modifier.blur(80.dp)` (image requested at the displayed size); below
+  Android 12, where Rush does not offer this background, the same blur is
+  applied in software. Its loading placeholder redraws the "Resonate" shimmer
+  of Landscapist (https://github.com/skydoves/landscapist, Apache License 2.0)
+  that `ArtFromUrl` uses; no Landscapist code is bundled.
   No fonts, icons, strings or other assets from Rush are bundled.
 - Usage (lyric share cards): the nine share card layouts (Spotify, Rushed,
   Vertical, Couplet, Album Art, Hypnotic, Quote, Messy, Brat) with their pixel
@@ -313,8 +338,8 @@ These features were written from the mods' public descriptions only; none of the
   the app does not expose keep the upstream defaults. Bezier easings use
   Compose's own `CubicBezierEasing`; the mesh is drawn with
   `Canvas.drawBitmapMesh` instead of WebGL, with per-vertex colors sampled on
-  the CPU. No upstream JavaScript, shaders, fonts, images or other assets are
-  bundled.
+  the CPU. No upstream JavaScript, fonts, images or other assets are bundled;
+  shaders are rewritten in Kotlin or AGSL (see "Backgrounds" below).
 - Changed on 2026-11-28 to follow measurements of Apple Music (frame-by-frame
   fits of an iOS 16.2 screen recording, plus constants from the Android app and
   the web player): the per-line springs and their solver were replaced by a
@@ -323,6 +348,28 @@ These features were written from the mods' public descriptions only; none of the
   and several sizes, opacities and timings were adjusted (see the change notes
   at the top of each `Amll*.kt` file). The upstream spring solver, which was
   marked "MIT License github.com/pushkine/", is no longer included.
+- Backgrounds (2026-12-01): the background choices follow the renderers that
+  AMLL's player (`packages/react-full`, `BACKGROUND_RENDERERS` and the
+  `#111111` `css-bg` colour) offers. Besides the mesh, myMusic ports
+  `PixiRenderer` (`AmllPixi.kt`), `IsolationRenderer` (`AmllIsolation.kt`),
+  `TitaniumRenderer` (`AmllTitanium.kt`) and the palette module they share
+  (`AmllPalette.kt`). The Pixi renderer's filter chain reproduces on the CPU
+  the arithmetic of Pixi 7.4.3's `BlurFilter` and `ColorMatrixFilter` and of
+  pixi-filters 5.1.1's `BulgePinchFilter` (https://github.com/pixijs, MIT
+  License); no Pixi code is bundled. Isolation is evaluated on the CPU;
+  Titanium's fragment shader is translated to AGSL and only offered on
+  Android 13 and later.
+- Isolation's shader is AMLL's WebGL 1 port of the IsolationEffect in
+  Storyteller-Studios/Cirrus (https://github.com/Storyteller-Studios/Cirrus,
+  Apache License 2.0, `src/Cirrus/Resources/Isolation.cs`), which itself was
+  ported from Storyteller-Studios/Isolation
+  (https://github.com/Storyteller-Studios/Isolation, MIT License).
+- The palette module is AMLL's port of Storyteller-Studios/Impressionist
+  (https://github.com/Storyteller-Studios/Impressionist, MIT License,
+  Copyright (c) 2024 Storyteller Studios and contributors), whose K-Means
+  palette comes from wieslawsoltes/PaletteGenerator (MIT License) and whose
+  octree quantizer comes from bacowan/cSharpColourQuantization (The
+  Unlicense).
 - These files keep the upstream AGPL-3.0 notice and carry a notice of the
   changes made and the date. Modifications must retain this notice and the
   AGPL-3.0 terms.

@@ -74,6 +74,12 @@ enum class RhythmIntensity { Soft, Standard, Strong }
 private fun String?.toRhythmIntensity(): RhythmIntensity =
     RhythmIntensity.entries.firstOrNull { it.name == this } ?: RhythmIntensity.Standard
 
+/** 点按、长按和手势跨过阈值时的震动强度；关闭后应用内主动触发的反馈全部静音。 */
+enum class HapticStrength { Off, Light, Standard, Strong }
+
+internal fun String?.toHapticStrength(): HapticStrength =
+    HapticStrength.entries.firstOrNull { it.name == this } ?: HapticStrength.Standard
+
 /** 跟拍校准的范围（毫秒）。 */
 const val RHYTHM_OFFSET_MAX_MS = 200
 
@@ -296,6 +302,23 @@ private fun String?.toCollectionView(): CollectionView =
 private fun String?.toMiniPlayerTarget(): MiniPlayerTarget =
     MiniPlayerTarget.entries.firstOrNull { it.name == this } ?: MiniPlayerTarget.Player
 
+/** 合并服务端轮换的 Cookie；空值表示删除该字段，其余原字段保持原顺序。 */
+internal fun mergeCookieHeader(current: String, updates: Map<String, String>): String {
+    val pairs = linkedMapOf<String, String>()
+    fun put(name: String, value: String) {
+        val key = name.trim()
+        if (key.isEmpty()) return
+        if (value.isEmpty()) pairs.remove(key) else pairs[key] = value.trim()
+    }
+    current.split(';').forEach { part ->
+        val name = part.substringBefore('=', "").trim()
+        if (name.isEmpty()) return@forEach
+        put(name, part.substringAfter('=', "").trim())
+    }
+    updates.forEach { (name, value) -> put(name, value) }
+    return pairs.entries.joinToString("; ") { (name, value) -> "$name=$value" }
+}
+
 class SettingsStore(private val context: Context) {
     private val providerKey = stringPreferencesKey("provider")
     private val chartsSourceKey = stringPreferencesKey("charts_source")
@@ -355,6 +378,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     /** 原平台无词或缺封面时，查询 LRCLIB / Apple 公开搜索。 */
     private val metadataFallbackKey = booleanPreferencesKey("metadata_fallback")
     private val rhythmIntensityKey = stringPreferencesKey("rhythm_intensity")
+    private val hapticStrengthKey = stringPreferencesKey("haptic_strength")
     private val coverShapeKey = stringPreferencesKey("cover_shape")
     private val tvAmbientClockKey = booleanPreferencesKey("tv_ambient_clock")
     private val tvProgressStyleKey = stringPreferencesKey("tv_progress_style")
@@ -461,6 +485,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             lyriconProviderEnabled = values[lyriconProviderEnabledKey] ?: true,
             lyriconSubscriberEnabled = values[lyriconSubscriberEnabledKey] ?: false,
             rhythmIntensity = values[rhythmIntensityKey].toRhythmIntensity(),
+            hapticStrength = values[hapticStrengthKey].toHapticStrength(),
             coverShape = values[coverShapeKey].toCoverShapeChoice(),
             tvAmbientClock = values[tvAmbientClockKey] ?: true,
             tvProgressStyle = values[tvProgressStyleKey].toTvProgressStyle(),
@@ -568,6 +593,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun lyriconProviderEnabled(value: Boolean) = context.dataStore.edit { it[lyriconProviderEnabledKey] = value }
     suspend fun lyriconSubscriberEnabled(value: Boolean) = context.dataStore.edit { it[lyriconSubscriberEnabledKey] = value }
     suspend fun rhythmIntensity(value: RhythmIntensity) = context.dataStore.edit { it[rhythmIntensityKey] = value.name }
+    suspend fun hapticStrength(value: HapticStrength) = context.dataStore.edit { it[hapticStrengthKey] = value.name }
     suspend fun coverShape(value: CoverShapeChoice) = context.dataStore.edit { it[coverShapeKey] = value.name }
     suspend fun tvAmbientClock(value: Boolean) = context.dataStore.edit { it[tvAmbientClockKey] = value }
     suspend fun tvProgressStyle(value: TvProgressStyle) = context.dataStore.edit { it[tvProgressStyleKey] = value.name }
@@ -1049,6 +1075,33 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         it[cookieUpdatedAtKey] = json.encodeToString(updatedAt)
     }
 
+    /**
+     * 服务端轮换登录 Cookie 时只改值，不推进同步时间戳。
+     *
+     * Set-Cookie 是每次请求都可能发生的会话续期，不是用户重新登录；如果在这里 bump
+     * cookieUpdatedAt，两台设备会各自续期、互相覆盖，同步合并就成了乒乓。只有当前 Cookie
+     * 仍是调用方发给请求的那一份才写入，避免迟到的响应覆盖用户刚切换的账号。
+     */
+    suspend fun rotateCookieIfCurrent(
+        provider: String,
+        expectedRaw: String,
+        updates: Map<String, String>,
+    ): Boolean {
+        if (updates.isEmpty()) return false
+        var written = false
+        context.dataStore.edit { values ->
+            val current = runCatching {
+                json.decodeFromString<Map<String, String>>(values[cookiesKey] ?: "{}")
+            }.getOrDefault(emptyMap())
+            if (current[provider] != expectedRaw) return@edit
+            val merged = mergeCookieHeader(current[provider].orEmpty(), updates)
+            if (merged == current[provider].orEmpty()) return@edit
+            values[cookiesKey] = json.encodeToString(current + (provider to merged))
+            written = true
+        }
+        return written
+    }
+
     /** 只有当前值仍等于调用方读到的那一份才写入，避免迟到的认证探测覆盖删除或新账号配置。 */
     internal suspend fun cookieIfCurrent(provider: String, expectedRaw: String, cookie: String): Boolean {
         var written = false
@@ -1237,6 +1290,7 @@ data class AppSettings(
     val lyriconProviderEnabled: Boolean = true,
     val lyriconSubscriberEnabled: Boolean = false,
     val rhythmIntensity: RhythmIntensity = RhythmIntensity.Standard,
+    val hapticStrength: HapticStrength = HapticStrength.Standard,
     val coverShape: CoverShapeChoice = CoverShapeChoice.Random,
     /** 电视环境模式右上角是否显示时钟。 */
     val tvAmbientClock: Boolean = true,

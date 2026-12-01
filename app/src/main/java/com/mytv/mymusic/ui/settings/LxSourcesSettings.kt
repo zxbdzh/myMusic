@@ -1,5 +1,6 @@
 package com.mytv.mymusic.ui.settings
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -26,10 +28,11 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
+import com.mytv.mymusic.ui.components.AppAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +76,7 @@ import com.mytv.mymusic.ui.components.ListRow
 import com.mytv.mymusic.ui.components.LocalAppWindow
 import com.mytv.mymusic.ui.components.SectionLabel
 import com.mytv.mymusic.ui.components.SegmentedGroup
+import com.mytv.mymusic.ui.components.SwitchRow
 import com.mytv.mymusic.ui.components.tvFocusRing
 import com.mytv.mymusic.ui.library.hasRealActivity
 
@@ -109,6 +113,9 @@ internal fun LxSourcesSettingsScreen(
     var selectedId by remember { mutableStateOf<String?>(null) }
     var replaceId by remember { mutableStateOf<String?>(null) }
     var deleteFor by remember { mutableStateOf<LxSourceRecord?>(null) }
+    var filePickerError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val tv = LocalAppWindow.current.isTv
     val openUri = rememberOpenUri()
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -116,6 +123,20 @@ internal fun LxSourcesSettingsScreen(
             model.importLocal(uri, target) {
                 importOpen = false
                 replaceId = null
+            }
+        }
+    }
+    val launchFilePicker: (String?) -> Unit = { target ->
+        replaceId = target
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+        if (!hasRealActivity(context, intent)) {
+            filePickerError = "此设备没有可用的文件选择器。请改用在线地址导入，或通过手机输入面板选择脚本文件。"
+        } else {
+            try {
+                filePicker.launch(arrayOf("*/*"))
+            } catch (_: ActivityNotFoundException) {
+                // 部分车机/定制系统查询时能解析到占位应用，真正 launch 时才抛异常（issue #63）。
+                filePickerError = "此设备没有可用的文件选择器。请改用在线地址导入，或通过手机输入面板选择脚本文件。"
             }
         }
     }
@@ -163,11 +184,17 @@ internal fun LxSourcesSettingsScreen(
                             summary = sourceSummary(record),
                             showChevron = false,
                             trailing = {
+                                // 电视上开关只作显示：开关自己可聚焦的话，遥控器确认键会停在它上面只能开关，
+                                // 整行「打开音源设置」反而选不到。开关改到详情面板里
                                 Switch(
                                     checked = record.enabled,
-                                    onCheckedChange = { model.setEnabled(record, !record.enabled) },
+                                    onCheckedChange = if (tv) null else ({ model.setEnabled(record, !record.enabled) }),
                                     modifier = Modifier.semantics {
-                                        contentDescription = "${if (record.enabled) "关闭" else "启用"}${record.name}"
+                                        contentDescription = if (tv) {
+                                            "${record.name}${if (record.enabled) "已启用" else "已关闭"}"
+                                        } else {
+                                            "${if (record.enabled) "关闭" else "启用"}${record.name}"
+                                        }
                                     },
                                 )
                             },
@@ -207,12 +234,10 @@ internal fun LxSourcesSettingsScreen(
                 ?: operations.errors["toggle:${record.id}"]
                 ?: operations.errors["move:${record.id}"],
             onDismiss = { selectedId = null },
+            onToggleEnabled = { model.setEnabled(record, it) },
             onTest = { model.test(record, state.current, state.cookies) },
             onUpdate = { model.update(record) },
-            onReplace = {
-                replaceId = record.id
-                filePicker.launch(arrayOf("*/*"))
-            },
+            onReplace = { launchFilePicker(record.id) },
             onMove = { model.move(record, it) },
             onDelete = { deleteFor = record },
             onOpenHomepage = { if (record.homepage.isNotBlank()) openUri(record.homepage) },
@@ -224,16 +249,13 @@ internal fun LxSourcesSettingsScreen(
             error = operations.errors["import"].orEmpty(),
             onDismiss = { if ("import" !in operations.busy) importOpen = false },
             onImport = { url -> model.importOnline(url) { importOpen = false } },
-            onFile = {
-                replaceId = null
-                filePicker.launch(arrayOf("*/*"))
-            },
+            onFile = { launchFilePicker(null) },
             onOpenCatalog = { openUri("https://github.com/pdone/lx-music-source") },
             onSendFromPhone = onOpenInputPanel,
         )
     }
     deleteFor?.let { record ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { deleteFor = null },
             title = { Text("删除 ${record.name}？") },
             text = { Text("会删除本机保存的脚本；已有歌曲和歌单不会删除，之后取流回退到内置接口。") },
@@ -242,13 +264,21 @@ internal fun LxSourcesSettingsScreen(
                     model.delete(record)
                     selectedId = null
                     deleteFor = null
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { deleteFor = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { deleteFor = null }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
+        )
+    }
+    filePickerError?.let { message ->
+        AppAlertDialog(
+            onDismissRequest = { filePickerError = null },
+            title = { Text("无法打开文件选择器") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { filePickerError = null }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("知道了") } },
         )
     }
     notice?.let { update ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = model::dismissNotice,
             title = { Text("${update.name} 有更新提示") },
             text = { Text(update.log, Modifier.verticalScroll(rememberScrollState())) },
@@ -257,13 +287,13 @@ internal fun LxSourcesSettingsScreen(
                     TextButton(onClick = {
                         openUri(update.updateUrl)
                         model.dismissNotice()
-                    }) { Text("查看更新") }
+                    }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("查看更新") }
                 } else {
-                    TextButton(onClick = model::dismissNotice) { Text("知道了") }
+                    TextButton(onClick = model::dismissNotice, modifier = Modifier.tvFocusRing(CircleShape)) { Text("知道了") }
                 }
             },
             dismissButton = if (update.updateUrl.isNotBlank()) {
-                { TextButton(onClick = model::dismissNotice) { Text("关闭") } }
+                { TextButton(onClick = model::dismissNotice, modifier = Modifier.tvFocusRing(CircleShape)) { Text("关闭") } }
             } else null,
         )
     }
@@ -279,6 +309,7 @@ private fun LxSourceDetailSheet(
     testResult: String,
     error: String?,
     onDismiss: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
     onTest: () -> Unit,
     onUpdate: () -> Unit,
     onReplace: () -> Unit,
@@ -307,11 +338,26 @@ private fun LxSourceDetailSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            val infoCount = if (record.homepage.isBlank()) 2 else 3
             SegmentedGroup {
+                // 电视上列表里的开关只作显示，启停改到这里：整行可确认，遥控器不会只停在开关上
+                SwitchRow(
+                    title = if (record.enabled) "已启用" else "已关闭",
+                    checked = record.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    index = 0,
+                    count = infoCount,
+                    summary = if (record.enabled) {
+                        "关闭后脚本保留，不再参与取流"
+                    } else {
+                        "脚本仍保存在本机，可随时重新启用"
+                    },
+                    icon = Icons.Filled.PowerSettingsNew,
+                )
                 ListRow(
                     title = "支持平台与音质",
-                    index = 0,
-                    count = if (record.homepage.isBlank()) 1 else 2,
+                    index = 1,
+                    count = infoCount,
                     onClick = null,
                     icon = Icons.Filled.Tune,
                     summary = sourceCapabilities(record),
@@ -320,8 +366,8 @@ private fun LxSourceDetailSheet(
                 if (record.homepage.isNotBlank()) {
                     ListRow(
                         title = "脚本主页",
-                        index = 1,
-                        count = 2,
+                        index = 2,
+                        count = infoCount,
                         onClick = onOpenHomepage,
                         icon = Icons.AutoMirrored.Filled.OpenInNew,
                         summary = record.homepage.substringAfter("://").substringBefore('/'),
@@ -364,10 +410,15 @@ private fun LxSourceDetailSheet(
                     summary = "第 ${index + 1} 位，共 $count 个音源",
                     showChevron = false,
                     trailing = {
-                        IconButton(onClick = { onMove(-1) }, enabled = index > 0) {
+                        // 电视上这两个钮是这一行唯一的焦点位，没有描边的话遥控器停上来看不出来
+                        IconButton(onClick = { onMove(-1) }, enabled = index > 0, modifier = Modifier.tvFocusRing(CircleShape)) {
                             Icon(Icons.Filled.KeyboardArrowUp, "上移${record.name}")
                         }
-                        IconButton(onClick = { onMove(1) }, enabled = index < count - 1) {
+                        IconButton(
+                            onClick = { onMove(1) },
+                            enabled = index < count - 1,
+                            modifier = Modifier.tvFocusRing(CircleShape),
+                        ) {
                             Icon(Icons.Filled.KeyboardArrowDown, "下移${record.name}")
                         }
                     },
@@ -452,18 +503,30 @@ private fun LxImportSheet(
                     enabled = !busy,
                     trailingIcon = {
                         Row {
-                            IconButton(onClick = { clipboard.getText()?.text?.let { url = it } }, enabled = !busy) {
+                            IconButton(
+                                onClick = { clipboard.getText()?.text?.let { url = it } },
+                                enabled = !busy,
+                                modifier = Modifier.tvFocusRing(CircleShape),
+                            ) {
                                 Icon(Icons.Filled.ContentPaste, "粘贴脚本地址")
                             }
                             if (tv) {
-                                IconButton(onClick = { remoteInput = true }, enabled = !busy) {
+                                IconButton(
+                                    onClick = { remoteInput = true },
+                                    enabled = !busy,
+                                    modifier = Modifier.tvFocusRing(CircleShape),
+                                ) {
                                     Icon(Icons.Filled.PhoneAndroid, "用手机输入脚本地址")
                                 }
                             }
                         }
                     },
                 )
-                TextButton(onClick = onOpenCatalog, enabled = !busy, modifier = Modifier.align(Alignment.End)) {
+                TextButton(
+                    onClick = onOpenCatalog,
+                    enabled = !busy,
+                    modifier = Modifier.align(Alignment.End).tvFocusRing(CircleShape),
+                ) {
                     Text("打开 pdone 音源合集")
                     Spacer(Modifier.width(4.dp))
                     Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp))
@@ -477,14 +540,13 @@ private fun LxImportSheet(
                     Text(if (busy) "下载并验证中…" else "下载并导入", Modifier.padding(start = 8.dp))
                 }
             } else {
-                // 电视上常常没有文件管理器：占位应用也能解析 OPEN_DOCUMENT，launch 不抛异常、只弹一句
-                // 「没有可以执行此操作的应用」（issue #61），所以先查一遍，查不到就把这条收起来，
-                // 只留扫码面板和授权浏览电视存储这两条
+                // 电视、车机和定制 ROM 都可能没有文件选择器；占位应用还会让 launch 到系统层才抛异常，
+                // 所以所有设备都先查真实 handler，不能只靠 isTv 判断（issue #63）。
                 val canPickFile = remember(context) {
-                    !tv || hasRealActivity(context, Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"))
+                    hasRealActivity(context, Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"))
                 }
-                // 电视上常常没有文件管理器，本地选择会直接失败；扫码面板是能用的那条路。
-                val phoneChannel = onSendFromPhone != null && tv
+                // 没有本地选择器时，手机输入面板是车机等非电视设备的备用入口。
+                val phoneChannel = onSendFromPhone != null && (tv || !canPickFile)
                 // 面板翻电视存储要「所有文件管理」；用户可能正在电视设置里开，回前台重新查
                 var storageGranted by remember { mutableStateOf(canBrowseStorage(context)) }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { storageGranted = canBrowseStorage(context) }
@@ -507,8 +569,11 @@ private fun LxImportSheet(
                     if (mode == "local" && tv && !storageGranted) askStorage()
                 }
                 val grantRow = tv && !storageGranted
-                val rows = (if (canPickFile) 1 else 0) + (if (phoneChannel) 1 else 0) + (if (grantRow) 1 else 0)
-                val phoneIndex = if (canPickFile) 1 else 0
+                val missingPickerRow = !canPickFile
+                val rows = (if (canPickFile) 1 else 0) + (if (missingPickerRow) 1 else 0) +
+                    (if (phoneChannel) 1 else 0) + (if (grantRow) 1 else 0)
+                val missingPickerIndex = if (canPickFile) 1 else 0
+                val phoneIndex = missingPickerIndex + (if (missingPickerRow) 1 else 0)
                 val grantIndex = phoneIndex + (if (phoneChannel) 1 else 0)
                 SegmentedGroup {
                     if (canPickFile) {
@@ -525,6 +590,21 @@ private fun LxImportSheet(
                             } else null,
                         )
                     }
+                    if (missingPickerRow) {
+                        ListRow(
+                            title = "此设备没有文件选择器",
+                            index = missingPickerIndex,
+                            count = rows,
+                            onClick = null,
+                            icon = Icons.Filled.FileOpen,
+                            summary = if (phoneChannel) {
+                                "请改用在线地址，或用手机输入面板选择脚本文件"
+                            } else {
+                                "请切换到「在线地址」导入脚本"
+                            },
+                            showChevron = false,
+                        )
+                    }
                     if (phoneChannel) {
                         ListRow(
                             title = "用手机选择脚本文件",
@@ -532,7 +612,7 @@ private fun LxImportSheet(
                             count = rows,
                             onClick = onSendFromPhone,
                             icon = Icons.Filled.PhoneAndroid,
-                            summary = "扫码后在手机上翻这台电视的文件夹，或从手机存储上传",
+                            summary = "扫码后在手机上翻这台设备的文件夹，或从手机存储上传",
                         )
                     }
                     if (grantRow) {

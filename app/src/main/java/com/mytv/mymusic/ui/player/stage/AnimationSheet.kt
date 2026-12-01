@@ -48,11 +48,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material3.AlertDialog
+import com.mytv.mymusic.ui.components.AppAlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
+import com.mytv.mymusic.ui.components.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -696,7 +696,7 @@ private fun PresetNameDialog(request: PresetNaming, onDismiss: () -> Unit, onCon
     val fieldFocus = remember { FocusRequester() }
     val saveFocus = remember { FocusRequester() }
     val name = field.text.trim()
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             DialogAvoidsFold()
@@ -795,12 +795,13 @@ private val SONG_ROW_INLINE_WIDTH = 330.dp
 /** 列出全部卡片的下拉菜单，[current] 那个打勾。 */
 @Composable
 private fun ModeMenu(open: Boolean, cards: List<LyricVisualizer>, current: String?, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    DropdownMenu(open, onDismissRequest = onDismiss, shape = RoundedCornerShape(20.dp)) {
+    AppDropdownMenu(open, onDismissRequest = onDismiss, shape = RoundedCornerShape(20.dp)) {
         cards.forEach { mode ->
             DropdownMenuItem(
                 text = { Text(mode.label) },
                 trailingIcon = if (mode.id == current) ({ Icon(Icons.Filled.Check, null) }) else null,
                 onClick = { onPick(mode.id) },
+                modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
             )
         }
     }
@@ -957,7 +958,7 @@ private fun ModeCard(
             }
         }
         if (menu != null) {
-            DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }, shape = RoundedCornerShape(20.dp)) {
+            AppDropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }, shape = RoundedCornerShape(20.dp)) {
                 menu().forEach { item ->
                     DropdownMenuItem(
                         text = { Text(item.label, color = if (item.danger) MaterialTheme.colorScheme.error else Color.Unspecified) },
@@ -966,6 +967,7 @@ private fun ModeCard(
                             menuOpen = false
                             item.onClick()
                         },
+                        modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
                     )
                 }
             }
@@ -1340,7 +1342,7 @@ private fun DiscardDialog(diff: List<String>, canSave: Boolean, onSave: () -> Un
     val tv = LocalAppWindow.current.isTv
     val saveFocus = remember { FocusRequester() }
     val discardFocus = remember { FocusRequester() }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onBack,
         title = {
             DialogAvoidsFold()

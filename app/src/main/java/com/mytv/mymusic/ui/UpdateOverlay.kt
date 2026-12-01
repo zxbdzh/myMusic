@@ -21,7 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material3.AlertDialog
+import com.mytv.mymusic.ui.components.AppAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -163,7 +163,7 @@ private fun UpdateReminderPill(info: UpdateInfo, actions: MusicActions, modifier
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = actions::reopenUpdatePrompt) { Text("更新") }
+        TextButton(onClick = actions::reopenUpdatePrompt, modifier = Modifier.tvFocusRing(CircleShape)) { Text("更新") }
     }
 }
 
@@ -184,7 +184,7 @@ fun UpdatePromptDialog(info: UpdateInfo, actions: MusicActions) {
             if (info.publishedAt.isNotBlank()) append(" · ${formatReleaseDate(info.publishedAt, zone)}")
         }
     }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = actions::postponeUpdate,
         modifier = Modifier.widthIn(max = 440.dp),
         title = {
@@ -296,10 +296,10 @@ private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, modi
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = actions::downloadUpdate) {
+        TextButton(onClick = actions::downloadUpdate, modifier = Modifier.tvFocusRing(CircleShape)) {
             Text("重试", color = scheme.onErrorContainer, fontWeight = FontWeight.Bold)
         }
-        IconButton(onClick = actions::dismissUpdate) {
+        IconButton(onClick = actions::dismissUpdate, modifier = Modifier.tvFocusRing(CircleShape)) {
             Icon(Icons.Filled.Close, "关闭更新提示", tint = scheme.onErrorContainer)
         }
     }
@@ -358,7 +358,7 @@ private fun InstallPermissionCard(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
-            TextButton(onClick = actions::dismissUpdate) { Text("稍后") }
+            TextButton(onClick = actions::dismissUpdate, modifier = Modifier.tvFocusRing(CircleShape)) { Text("稍后") }
             Button(
                 onClick = actions::openInstallPermission,
                 modifier = Modifier.focusRequester(actionFocus).tvFocusRing(CircleShape),

@@ -31,7 +31,7 @@ class SourceResolver(
         val ext: String = "",
         val bitrate: Int = 0,
         val extra: Map<String, String> = emptyMap(),
-        /** 取这条地址时的音质偏好；偏好一变整条缓存作废。 */
+        /** 这条地址实际对应的档位；锁档失败回退 Auto 后不能继续记成用户请求的高档。 */
         val quality: String = AudioQuality.Auto.id,
         val generation: Long = 0,
         /** 洛雪实际命中的歌曲可能与列表展示用的锚点歌曲不同。 */
@@ -305,6 +305,7 @@ class SourceResolver(
 
         var failure: Throwable? = null
         var resolvedSong = source.song
+        var fellBackToAuto = false
         suspend fun fetch(quality: AudioQuality): PlayableStream? = runCatching {
             when {
                 custom -> {
@@ -322,8 +323,8 @@ class SourceResolver(
         }.getOrNull()
         var stream = fetch(requestedQuality)
         if (stream?.url.isNullOrBlank() && requestedQuality != AudioQuality.Auto) {
-            // 用户锁了音质而这个平台给不了（没上架无损、账号没会员）：退回自动档再取一次，
-            // 宁可降档也要让这首歌响，不能因为一个音质偏好就整首播不出来。
+            // 用户锁了音质但平台无法提供时退回 Auto，同时记录真实缓存档位。
+            fellBackToAuto = true
             stream = fetch(AudioQuality.Auto)
         }
         val url = stream?.url.orEmpty()
@@ -349,6 +350,13 @@ class SourceResolver(
         val preview = if (fromCustom) stream?.preview == true else {
             source.isPreview || stream?.preview == true || isPreviewSource(source.providerId, source.song)
         }
+        val actualQuality = stream?.level?.let { AudioQuality.normalize(it) }
+        val cachedQuality = when {
+            fellBackToAuto -> AudioQuality.Auto.id
+            qualityId != AudioQuality.Auto.id && actualQuality != null && actualQuality != AudioQuality.Auto ->
+                actualQuality.id
+            else -> qualityId
+        }
         val resolvedSource = source.copy(song = resolvedSong).withQuality(
             stream?.ext.orEmpty(),
             stream?.bitrate ?: 0,
@@ -362,7 +370,7 @@ class SourceResolver(
                 ext = resolvedSource.song.ext,
                 bitrate = resolvedSource.song.bitrate,
                 extra = stream?.extra.orEmpty(),
-                quality = qualityId,
+                quality = cachedQuality,
                 generation = customGeneration,
                 song = resolvedSong,
             )

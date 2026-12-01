@@ -175,7 +175,9 @@ import com.mytv.mymusic.data.update.updatePromptFor
 import com.mytv.mymusic.lyricon.LyriconController
 import com.mytv.mymusic.lyricon.LyriconMapper
 import com.mytv.mymusic.lyricon.LyriconTrackInput
+import com.mytv.mymusic.playback.ActualAudioFormat
 import com.mytv.mymusic.playback.AppleWidevineDrmCallback
+import com.mytv.mymusic.playback.AudioFormatStatus
 import com.mytv.mymusic.playback.CrossfadeHandoff
 import com.mytv.mymusic.playback.CrossfadeLyrics
 import com.mytv.mymusic.playback.MEDIA_EXTRA_ALBUM_KEY
@@ -396,6 +398,8 @@ data class MusicUiState(
     val current: Song? = null,
     val currentTrack: CanonicalTrack? = null,
     val currentSource: TrackSource? = null,
+    /** 播放器实际解出的音频格式；开始播放后才有，和 [current] 对不上时界面不采用。 */
+    val actualAudio: ActualAudioFormat? = null,
     val playing: Boolean = false,
     val duration: Long = 0,
     val shuffle: Boolean = false,
@@ -438,6 +442,14 @@ data class MusicUiState(
     val playbackNotice: String = "",
     val deepLink: String = "",
 ) {
+    /**
+     * 播放页、均衡器页和桌面组件写的音质：开始播放后按播放器实际解出的格式，
+     * 还没开始（或刚换歌、格式没到时）先用来源元数据里的标称值。
+     */
+    val playbackQualityLabel: String
+        get() = actualAudio?.takeIf { it.mediaId == current?.key }?.label
+            ?: currentSource?.qualityLabel?.takeUnless { it == "音质未知" }.orEmpty()
+
     /**
      * 来源胶囊用的平台：先按 [filter] 筛能力，再按设置里的音乐源顺序排（见 [AggregationSettings.priorityFor]）。
      * 没启用的平台排在后面而不是消失——换源、组件配置仍可能用到它们。
@@ -972,6 +984,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             combine(base, anchor, connected) { ui, at, player -> widgetSnapshot(ui, at, player) }
                 .distinctUntilChanged()
                 .collect { WidgetHub.playback.value = it }
+        }
+        viewModelScope.launch {
+            AudioFormatStatus.current.collect { format ->
+                base.update { if (it.actualAudio == format) it else it.copy(actualAudio = format) }
+            }
         }
         viewModelScope.launch(Dispatchers.IO) {
             val cutoff = System.currentTimeMillis() - 90L * 24 * 60 * 60 * 1000
@@ -5909,10 +5926,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val song = source.song
         // 列表里的 url 不一定能直接放，切歌时交回解析器重新取流：
         //  - 汽水：可能是试听或加密流，要签名/解密；
-        //  - Apple：url 恒为 30 秒试听片段（`previews[0]`），整曲是 Widevine 加密的 HLS，
+        //  - Apple：url 恒为 30 秒试听片段（previews[0]），整曲是 Widevine 加密的 HLS，
         //    只有 playableStream 才拿得到。不清掉的话 onMediaItemTransition 看到 url 非空
         //    就直接放片段，永远不会解析，DRM 三件套也就挂不上 MediaItem。
+        //  - 用户锁了音质时，所有网络源都不能复用加入队列前那条地址：它可能是 Auto 选的
+        //    低档、别的账号权益或已经过期的 CDN 地址。本地文件不受音质偏好影响。
+        val lockedQuality = (AudioQuality.normalize(settingsState.value.audioQuality) ?: AudioQuality.Auto) != AudioQuality.Auto
         return if (song.source in NEEDS_RESOLVE_ON_SWITCH ||
+            (lockedQuality && song.source != LOCAL_SOURCE) ||
             (policy.mode == PlaybackMode.Auto && candidates.size > 1)
         ) song.copy(url = "") else song
     }
@@ -7504,7 +7525,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             lyricsReady = ui.lyricsKey == song.key,
             seed = ui.coverSeed,
             sourceName = ui.currentSource?.actualProviderName ?: providerName(song.source),
-            quality = ui.currentSource?.qualityLabel?.takeUnless { it == "音质未知" }.orEmpty(),
+            quality = ui.playbackQualityLabel,
             feedModeId = ui.listeningFeed?.modeId.orEmpty(),
             hasPrevious = ui.queue.size > 1,
             hasNext = index < ui.queue.lastIndex || looping || ui.listeningFeed != null,
@@ -7634,6 +7655,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setPlayerStyle(value: SchemeStyle) = viewModelScope.launch { app.settings.playerStyle(value.name) }
     fun setContrast(value: Float) = viewModelScope.launch { app.settings.contrast(value) }
     fun setFontScale(value: FontScale) = viewModelScope.launch { app.settings.fontScale(value.scale) }
+    fun setHapticStrength(value: com.mytv.mymusic.data.HapticStrength) =
+        viewModelScope.launch { app.settings.hapticStrength(value) }
     fun setAmoled(value: Boolean) = viewModelScope.launch { app.settings.amoled(value) }
     fun setBlurMode(value: BlurMode) = viewModelScope.launch { app.settings.blurMode(value.name) }
 
@@ -7671,8 +7694,33 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun setPlayerVolume(value: Int) =
         viewModelScope.launch { app.settings.playerVolume(value) }
-    fun setAudioQuality(value: AudioQuality) =
-        viewModelScope.launch { app.settings.audioQuality(value.id) }
+    fun setAudioQuality(value: AudioQuality) = viewModelScope.launch {
+        val currentQuality = AudioQuality.normalize(settingsState.value.audioQuality) ?: AudioQuality.Auto
+        if (currentQuality == value) return@launch
+        app.settings.audioQuality(value.id)
+        // 偏好变了，旧地址缓存和队列里预解析的 URL 都不能再用；当前正在播的那首不动，
+        // 从下一首起按新档位重新取流，避免已经在队列里的 QQ/网易/咪咕等平台继续放旧档。
+        resolver.clearCache()
+        val currentIndex = controller?.currentMediaItemIndex
+            ?: base.value.queue.indexOfFirst { it.key == base.value.current?.key }
+        val queued = base.value.queue
+        val updated = queued.mapIndexed { index, song ->
+            if (index != currentIndex && song.source != LOCAL_SOURCE && song.url.isNotBlank()) {
+                song.copy(url = "")
+            } else {
+                song
+            }
+        }
+        if (updated != queued) {
+            val player = controller
+            updated.forEachIndexed { index, song ->
+                if (song != queued[index] && player != null && index < player.mediaItemCount) {
+                    player.replaceMediaItem(index, mediaItem(song))
+                }
+            }
+            base.value = base.value.copy(queue = updated)
+        }
+    }
     fun setLyricsBackground(value: LyricsBackgroundMode) = viewModelScope.launch { app.settings.lyricsBackground(value) }
     fun setNotificationLyrics(value: Boolean) = viewModelScope.launch { app.settings.notificationLyrics(value) }
     fun setFloatingLyricsEnabled(value: Boolean) = viewModelScope.launch {
@@ -8505,6 +8553,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             accountProfileCache = accountProfileCache - providerId
             app.accountProfiles.remove(providerId)
         } else {
+            _loginExpired.update { it - providerId }
             refreshAccountProfile(providerId, cookie, force = true)
         }
         message("Cookie 已保存")
@@ -8591,7 +8640,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun resetSodaLoginDevice() = viewModelScope.launch {
         val (deviceId, installId) = app.settings.resetSodaLoginDevice()
         SodaProvider.configureLoginDevice(deviceId, installId)
-        message("已重置汽水登录设备，下次扫码用新设备身份")
+        // 新身份拿不到旧会话：清掉 Cookie、过期标记和账号资料，避免继续用半套凭据取流。
+        resolver.clearCache()
+        searchEngine.clearCache()
+        app.settings.cookie(SodaProvider.SODA_PROVIDER_ID, "")
+        app.sync.onLocalChange()
+        accountInfoJobs.remove(SodaProvider.SODA_PROVIDER_ID)?.cancel()
+        _accountProfiles.update { it - SodaProvider.SODA_PROVIDER_ID }
+        _loginExpired.update { it - SodaProvider.SODA_PROVIDER_ID }
+        accountProfileCache = accountProfileCache - SodaProvider.SODA_PROVIDER_ID
+        app.accountProfiles.remove(SodaProvider.SODA_PROVIDER_ID)
+        message("已重置汽水登录设备，请重新扫码登录")
     }
 
     /**
@@ -8649,6 +8708,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         app.sync.onLocalChange()
         accountInfoJobs.remove(providerId)?.cancel()
         _accountProfiles.update { it - providerId }
+        _loginExpired.update { it - providerId }
         accountProfileCache = accountProfileCache - providerId
         app.accountProfiles.remove(providerId)
         message("已退出平台账号")
@@ -8692,6 +8752,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         val previousCookie = settingsState.value.cookies[providerId].orEmpty()
                         app.settings.cookie(providerId, result.cookie)
                         app.sync.onLocalChange()
+                        _loginExpired.update { it - providerId }
+                        accountInfoJobs.remove(providerId)?.cancel()
+                        refreshAccountProfile(providerId, result.cookie, force = true)
                         base.value = base.value.copy(login = null, loginStatus = "", loginProviderId = "")
                         message("登录成功")
                         maybePromptPlatformImport(providerId, previousCookie, result.cookie)
@@ -9447,9 +9510,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         /**
          * 切歌时必须重新走一遍解析的来源：这些平台列表里给的 url 不是能直接放的流。
          * 见 [preferredSong]——不清掉 url，onMediaItemTransition 会把它当成已有地址直接放。
+         * 汽水可能要签名/解密，Apple 列表 url 是试听片段，酷狗/酷我要按账号权益重新选档；
          * 云听的直播/回听地址带签发时刻的令牌，队列里放久了会失效，同样要现取现放。
          */
-        val NEEDS_RESOLVE_ON_SWITCH = setOf("soda", "apple", YUNTING_SOURCE)
+        val NEEDS_RESOLVE_ON_SWITCH = setOf("soda", "apple", "kugou", "kuwo", YUNTING_SOURCE)
 
         /** 听歌模式队列剩这么多首时开始续取，避免放到最后一首才去请求。 */
         const val FEED_EXTEND_THRESHOLD = 3
@@ -9589,6 +9653,7 @@ internal fun AppSettings.toAppearance() = Appearance(
     amoled = amoled,
     blur = BlurMode.entries.find { it.name == blurMode } ?: BlurMode.Auto,
     reduceMotion = reduceMotion,
+    hapticStrength = hapticStrength,
     lastSeed = lastSeed,
 )
 

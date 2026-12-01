@@ -61,9 +61,9 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
+import com.mytv.mymusic.ui.components.AppAlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import com.mytv.mymusic.ui.components.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -121,12 +121,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.mytv.mymusic.ui.components.AppDialog
 import coil3.compose.AsyncImage
 import com.mytv.mymusic.aggregate.MatchStrictness
 import com.mytv.mymusic.aggregate.PlaybackMode
 import com.mytv.mymusic.data.CrossfadeAnimation
 import com.mytv.mymusic.data.CrossfadeMode
+import com.mytv.mymusic.data.HapticStrength
 import com.mytv.mymusic.data.native.AudioQuality
 import com.mytv.mymusic.data.ProviderInfo
 import com.mytv.mymusic.data.lx.LxPlatform
@@ -168,6 +169,7 @@ import com.mytv.mymusic.ui.theme.FontScale
 import com.mytv.mymusic.ui.theme.LayoutMode
 import com.mytv.mymusic.ui.theme.LocalAppearance
 import com.mytv.mymusic.ui.theme.SchemeStyle
+import com.mytv.mymusic.ui.theme.label
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
@@ -289,6 +291,16 @@ fun AppearanceSettingsScreen(
                 count = if (tv) 1 else 2,
                 summary = "关闭形变、波浪和页面转场",
                 icon = Icons.Filled.Animation,
+            )
+        }
+        item(key = "hapticHead", contentType = "sectionHeader") { SectionLabel("触控反馈") }
+        item(key = "haptic", contentType = "toggleGroup") {
+            ConnectedToggleGroup(
+                options = HapticStrength.entries,
+                selected = appearance.hapticStrength,
+                onSelect = actions::setHapticStrength,
+                label = { it.label },
+                modifier = groupWidth,
             )
         }
         item(key = "blurHead", contentType = "sectionHeader") { SectionLabel("模糊效果") }
@@ -1152,10 +1164,10 @@ private fun SourceRow(
                 )
             }
         } else {
-            IconButton(onClick = { onMove(-1) }, enabled = index > 0) {
+            IconButton(onClick = { onMove(-1) }, enabled = index > 0, modifier = Modifier.tvFocusRing(CircleShape)) {
                 Icon(Icons.Filled.KeyboardArrowUp, "上移$name")
             }
-            IconButton(onClick = { onMove(1) }, enabled = index < count - 1) {
+            IconButton(onClick = { onMove(1) }, enabled = index < count - 1, modifier = Modifier.tvFocusRing(CircleShape)) {
                 Icon(Icons.Filled.KeyboardArrowDown, "下移$name")
             }
         }
@@ -1407,7 +1419,7 @@ internal fun AccountsSettingsScreen(
         )
     }
     if (resetDeviceOpen) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { resetDeviceOpen = false },
             title = { Text("重置汽水登录设备") },
             text = {
@@ -1420,10 +1432,10 @@ internal fun AccountsSettingsScreen(
                 TextButton(onClick = {
                     actions.resetSodaLoginDevice()
                     resetDeviceOpen = false
-                }) { Text("重置") }
+                }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("重置") }
             },
             dismissButton = {
-                TextButton(onClick = { resetDeviceOpen = false }) { Text("取消") }
+                TextButton(onClick = { resetDeviceOpen = false }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") }
             },
         )
     }
@@ -1542,13 +1554,14 @@ private fun AccountRow(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        AppDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(
                                 text = { Text("导入我的歌单…") },
                                 onClick = {
                                     menuOpen = false
                                     onImport()
                                 },
+                                modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
                             )
                             DropdownMenuItem(
                                 text = { Text("下次登录再问一次") },
@@ -1556,6 +1569,7 @@ private fun AccountRow(
                                     menuOpen = false
                                     onResetPrompt()
                                 },
+                                modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
                             )
                         }
                     }
@@ -1568,7 +1582,7 @@ private fun AccountRow(
                     Spacer(Modifier.width(6.dp))
                     Text("登录", Modifier.semantics { contentDescription = "扫码登录${provider.name}" })
                 }
-                provider.loginRequired && !tv -> FilledTonalButton(onClick = onCookie) { Text("Cookie", Modifier.semantics { contentDescription = "用 Cookie 登录${provider.name}" }) }
+                provider.loginRequired && !tv -> FilledTonalButton(onClick = onCookie, modifier = Modifier.tvFocusRing(CircleShape)) { Text("Cookie", Modifier.semantics { contentDescription = "用 Cookie 登录${provider.name}" }) }
             }
         },
     )
@@ -1625,7 +1639,7 @@ private fun QrLoginPanel(
         }
         return
     }
-    Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         DialogAvoidsFold()
         Surface(
             shape = RoundedCornerShape(28.dp),
@@ -1759,7 +1773,7 @@ private fun QrLoginBody(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
             if (onCookie != null) {
-                TextButton(onClick = onCookie) { Text("改用 Cookie 登录") }
+                TextButton(onClick = onCookie, modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp))) { Text("改用 Cookie 登录") }
             }
             if (ended) {
                 Button(
@@ -1790,7 +1804,7 @@ private fun QrLoginBody(
 @Composable
 private fun CookieDialog(provider: ProviderInfo, initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
     var value by remember(provider.id) { mutableStateOf(initial) }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             DialogAvoidsFold()
@@ -1812,8 +1826,8 @@ private fun CookieDialog(provider: ProviderInfo, initial: String, onSave: (Strin
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(value) }) { Text("保存") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = { TextButton(onClick = { onSave(value) }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
     )
 }
 
@@ -1836,7 +1850,7 @@ private fun PasswordLoginDialog(
     val status = if (active) state.loginStatus else ""
     val busy = status == "登录中…"
     val error = status.takeIf { it.startsWith("登录失败") }.orEmpty()
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = {
             DialogAvoidsFold()
@@ -1881,10 +1895,11 @@ private fun PasswordLoginDialog(
             TextButton(
                 onClick = { onSubmit(username, password) },
                 enabled = username.isNotBlank() && password.isNotBlank() && !busy,
+                modifier = Modifier.tvFocusRing(CircleShape),
             ) { Text(if (busy) "登录中…" else "登录") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+            TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") }
         },
     )
 }
@@ -1932,7 +1947,7 @@ private fun SodaSignerDialog(
     var custom by remember { mutableStateOf(initialUrl.isNotBlank()) }
     var url by remember { mutableStateOf(initialUrl) }
     var token by remember { mutableStateOf(initialToken) }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             DialogAvoidsFold()
@@ -1953,7 +1968,11 @@ private fun SodaSignerDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { enabled = it },
+                        modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp)),
+                    )
                 }
                 if (enabled) {
                     Text(
@@ -2003,9 +2022,10 @@ private fun SodaSignerDialog(
                 onClick = {
                     onSave(if (custom) url else "", if (custom) token else "", enabled)
                 },
+                modifier = Modifier.tvFocusRing(CircleShape),
             ) { Text("保存") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
     )
 }
 

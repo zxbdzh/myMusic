@@ -60,7 +60,7 @@ import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
+import com.mytv.mymusic.ui.components.AppAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -316,6 +316,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun setPlayerStyle(value: com.mytv.mymusic.ui.theme.SchemeStyle) = model.setPlayerStyle(value)
     fun setContrast(value: Float) = model.setContrast(value)
     fun setFontScale(value: com.mytv.mymusic.ui.theme.FontScale) = model.setFontScale(value)
+    fun setHapticStrength(value: com.mytv.mymusic.data.HapticStrength) = model.setHapticStrength(value)
     fun setAmoled(value: Boolean) = model.setAmoled(value)
     fun setBlurMode(value: com.mytv.mymusic.ui.theme.BlurMode) = model.setBlurMode(value)
     fun setLyricsBackground(value: com.mytv.mymusic.data.LyricsBackgroundMode) = model.setLyricsBackground(value)
@@ -724,7 +725,7 @@ fun InputDialog(
     onDismiss: () -> Unit,
 ) {
     var value by remember { mutableStateOf(initial) }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             DialogAvoidsFold()
@@ -743,9 +744,10 @@ fun InputDialog(
             TextButton(
                 onClick = { onConfirm(value); onDismiss() },
                 enabled = value.isNotBlank(),
+                modifier = Modifier.tvFocusRing(CircleShape),
             ) { Text(confirmLabel) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
     )
 }
 
@@ -758,7 +760,7 @@ fun ConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             DialogAvoidsFold()
@@ -766,11 +768,11 @@ fun ConfirmDialog(
         },
         text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
-            TextButton(onClick = { onConfirm(); onDismiss() }) {
+            TextButton(onClick = { onConfirm(); onDismiss() }, modifier = Modifier.tvFocusRing(CircleShape)) {
                 Text(confirmLabel, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
     )
 }
 
@@ -911,7 +913,7 @@ fun TrackActionsSheet(
                         )
                     }
                 }
-                TextButton(onClick = { showPlaylists = false }, modifier = Modifier.padding(top = 8.dp)) { Text("返回") }
+                TextButton(onClick = { showPlaylists = false }, modifier = Modifier.padding(top = 8.dp).tvFocusRing(CircleShape)) { Text("返回") }
             }
         }
     }
@@ -1177,7 +1179,7 @@ fun PlaylistPickerSheet(
                         ) { Text("创建并加入") }
                     },
                 )
-                TextButton(onClick = { creating = false }, modifier = Modifier.padding(top = 8.dp)) { Text("返回") }
+                TextButton(onClick = { creating = false }, modifier = Modifier.padding(top = 8.dp).tvFocusRing(CircleShape)) { Text("返回") }
             } else {
                 if (tabs != null) {
                     // 分组 tab：默认选中项由调用方按当前音源算好，这里只负责显示和切换
@@ -1392,7 +1394,7 @@ fun MergeDialog(track: CanonicalTrack, candidates: List<CanonicalTrack>, onMerge
     val confirmFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     val tv = com.mytv.mymusic.ui.components.LocalAppWindow.current.isTv
     androidx.compose.runtime.LaunchedEffect(tv) { if (tv) runCatching { confirmFocus.requestFocus() } }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.widthIn(max = 440.dp),
         title = {

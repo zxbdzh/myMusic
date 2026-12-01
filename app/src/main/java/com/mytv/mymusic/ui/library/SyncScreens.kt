@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -79,7 +80,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.mytv.mymusic.ui.components.AppDialog
 import androidx.compose.ui.window.DialogProperties
 import com.mytv.mymusic.data.sync.InitialMergePreview
 import com.mytv.mymusic.data.sync.SyncConflictUi
@@ -660,17 +661,17 @@ private fun ConflictResolver(
                 }
                 Button(
                     onClick = apply,
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 56.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 56.dp).tvFocusRing(CircleShape),
                 ) { Text("应用") }
                 if (dismissible && dismissLabel != "取消") {
-                    TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text(dismissLabel) }
+                    TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().tvFocusRing(CircleShape)) { Text(dismissLabel) }
                 }
             }
         }
         return
     }
     // 大屏：居中对话框，宽 440dp；折叠屏书本 / 桌面姿态挪到右页 / 上半屏
-    Dialog(onDismissRequest = { if (dismissible) onCancel() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    AppDialog(onDismissRequest = { if (dismissible) onCancel() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         DialogAvoidsFold()
         Surface(
             shape = RoundedCornerShape(28.dp),
@@ -861,7 +862,7 @@ fun SyncConnectScreen(
             label = { Text("访问令牌") },
             leadingIcon = { Icon(Icons.Filled.Lock, null) },
             trailingIcon = {
-                IconButton(onClick = { showToken = !showToken }) {
+                IconButton(onClick = { showToken = !showToken }, modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp))) {
                     Icon(
                         if (showToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                         if (showToken) "隐藏令牌" else "显示令牌",

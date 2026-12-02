@@ -7,14 +7,19 @@ import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.mytv.mymusic.MyMusicApp
 import com.mytv.mymusic.data.SettingsStore
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -36,19 +41,13 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
-import org.robolectric.annotation.RealObject
 import org.robolectric.shadows.ShadowSettings
 
-/** 保留真实应用身份和设置，仅跳过与悬浮服务无关的播放、网络和后台调度初始化。 */
+/** 保留真实应用身份，仅跳过与悬浮服务无关的应用初始化。 */
 @Implements(MyMusicApp::class)
 class LyricsTestApplicationShadow : org.robolectric.shadows.ShadowApplication() {
-    @RealObject
-    private lateinit var app: MyMusicApp
-
     @Implementation
-    fun onCreate() {
-        app.settings = SettingsStore(app)
-    }
+    fun onCreate() = Unit
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -63,6 +62,8 @@ class FloatingLyricsServiceTest {
     private lateinit var app: MyMusicApp
     private lateinit var service: ServiceController<FloatingLyricsService>
     private val dispatcher = StandardTestDispatcher()
+    private val storeScope = CoroutineScope(dispatcher + SupervisorJob())
+    private var restoreStore = {}
     private var destroyed = false
 
     @Before
@@ -70,6 +71,8 @@ class FloatingLyricsServiceTest {
         // 每个用例使用自己的主调度器，避免协程缓存上一个 Robolectric 沙箱的 Looper。
         Dispatchers.setMain(dispatcher)
         app = RuntimeEnvironment.getApplication() as MyMusicApp
+        installTestStore()
+        app.settings = SettingsStore(app)
         ShadowSettings.setCanDrawOverlays(true)
         awaitOnMain {
             app.settings.floatingLyricsEnabled(true)
@@ -83,12 +86,33 @@ class FloatingLyricsServiceTest {
         assertTrue("撤权前悬浮窗已实际挂载", FloatingLyricsService.overlayAttached.value)
     }
 
+    private fun installTestStore() {
+        // 沙箱会复用 SettingsStore 的全局委托，但每条用例的临时目录都会随用例清理。
+        val delegate = Class.forName("com.mytv.mymusic.data.AppStoreKt")
+            .getDeclaredField("dataStore\$delegate").apply { isAccessible = true }.get(null)
+        val instance = delegate.javaClass.getDeclaredField("INSTANCE").apply { isAccessible = true }
+        val previous = instance.get(delegate)
+        // 沿用真实文件读写，把存储任务放进同一个测试调度器，避免文件替换与测试读盘争抢。
+        instance.set(delegate, PreferenceDataStoreFactory.create(scope = storeScope) {
+            app.preferencesDataStoreFile("mymusic")
+        })
+        restoreStore = { instance.set(delegate, previous) }
+    }
+
     @After
     fun tearDown() {
-        if (::service.isInitialized && !destroyed) service.destroy()
-        if (::app.isInitialized) app.appScope.cancel()
-        dispatcher.scheduler.runCurrent()
-        Dispatchers.resetMain()
+        try {
+            if (::service.isInitialized && !destroyed) service.destroy()
+            if (::app.isInitialized) awaitOnMain { app.appScope.coroutineContext.job.cancelAndJoin() }
+        } finally {
+            try {
+                // 等存储释放文件，再交还委托并让沙箱清理目录。
+                awaitOnMain { storeScope.coroutineContext.job.cancelAndJoin() }
+            } finally {
+                restoreStore()
+                Dispatchers.resetMain()
+            }
+        }
     }
 
     @Test

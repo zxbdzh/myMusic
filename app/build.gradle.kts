@@ -197,6 +197,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.tooling.preview)
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
     testImplementation(libs.kotlinx.coroutines.test)
     // WebDAV 客户端 / 同步位置的测试用它模拟服务器（PROPFIND、条件写入、412）
     testImplementation(libs.okhttp.mockwebserver)

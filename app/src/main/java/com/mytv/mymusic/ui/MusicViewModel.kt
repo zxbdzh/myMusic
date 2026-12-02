@@ -188,6 +188,8 @@ import com.mytv.mymusic.playback.albumTrackNumber
 import com.mytv.mymusic.playback.NowPlayingShape
 import com.mytv.mymusic.playback.PlaybackService
 import com.mytv.mymusic.playback.PlaybackOrigin
+import com.mytv.mymusic.playback.applyMediaCardLyrics
+import com.mytv.mymusic.playback.applyMediaCardFavorite
 import com.mytv.mymusic.playback.SavedCursor
 import com.mytv.mymusic.playback.SavedPlayback
 import com.mytv.mymusic.playback.SavedTrackRoute
@@ -7613,6 +7615,33 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    internal val mediaCardFavoriteQueueChanges = base.map { it.queue to it.canonicalQueue }.distinctUntilChanged()
+
+    internal fun isMediaCardFavorite(mediaId: String?): Boolean {
+        val key = mediaCardFavoriteSong(base.value, mediaId)?.key ?: return false
+        return favorites.value.any { it.key == key }
+    }
+
+    /** 等队列恢复后再核对会话曲目，但写入对象始终来自按钮发布时绑定的 ID。 */
+    internal suspend fun toggleFavoriteFromMediaSession(action: String, currentMediaId: () -> String?): Boolean {
+        awaitController() ?: return false
+        restoreJob?.await()
+        return applyMediaCardFavorite(action, currentMediaId()) { id ->
+            val song = mediaCardFavoriteSong(base.value, id) ?: return@applyMediaCardFavorite null
+            // 本地事务成功即视为收藏成功，异步平台同步失败不撤销本地结果。
+            changeFavorite(song, reportFailure = {})
+        }
+    }
+
+    /** 沿用悬浮歌词设置和服务，只在系统实际挂上或移除窗口后确认成功。 */
+    internal suspend fun setFloatingLyricsFromMediaSession(value: Boolean): Boolean = applyMediaCardLyrics(
+        value = value,
+        overlayAttached = FloatingLyricsService.overlayAttached,
+        canEnable = { !app.isTelevision() && FloatingLyricsService.hasPermission(app) },
+        saveEnabled = { app.settings.floatingLyricsEnabled(it) },
+        sync = { FloatingLyricsService.sync(app, it) },
+    )
+
     /** 组件里点榜单 / 歌单的一行（[startKey]）或“播放全部”“随机播放”：放整份列表，不弹出播放页。 */
     suspend fun playListFromWidget(songs: List<Song>, startKey: String?, shuffle: Boolean = false): Boolean {
         if (songs.isEmpty()) return false
@@ -9633,6 +9662,20 @@ internal fun queueInsertNextAt(current: Int, size: Int): Int = if (current in 0 
 /** 收藏写平台时优先用歌曲原本所属的平台，实际取流源只负责播放。 */
 internal fun favoriteSourceSong(song: Song, currentSong: Song?, primarySong: Song?): Song =
     if (currentSong?.key == song.key && primarySong != null) primarySong else song
+
+internal fun isFavoriteForCurrentPlayback(
+    song: Song,
+    currentSong: Song?,
+    primarySong: Song?,
+    favoriteKeys: Set<String>,
+): Boolean = favoriteSourceSong(song, currentSong, primarySong).key in favoriteKeys
+
+/** 媒体 ID 对应实际取流歌曲，收藏读写都归到同一队列项的原始来源。 */
+internal fun mediaCardFavoriteSong(state: MusicUiState, mediaId: String?): Song? {
+    val index = state.queue.indexOfFirst { it.key == mediaId }
+    val song = state.queue.getOrNull(index) ?: return null
+    return state.canonicalQueue.getOrNull(index)?.primarySource?.song ?: song
+}
 
 // favoriteFailureReason 已移到 FavoriteSyncUi.kt（上游同款实现），这里不再重复定义
 

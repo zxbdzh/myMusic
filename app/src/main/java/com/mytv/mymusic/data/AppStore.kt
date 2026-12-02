@@ -326,6 +326,7 @@ class SettingsStore(private val context: Context) {
     private val startupTabKey = stringPreferencesKey("startup_tab")
     private val playlistsModeKey = stringPreferencesKey("playlists_mode")
     private val listenGroupKey = stringPreferencesKey("listen_group")
+    private val aggregateListenSourcesKey = stringPreferencesKey("aggregate_listen_sources")
     private val themeKey = stringPreferencesKey("theme")
     private val layoutModeKey = stringPreferencesKey("layout_mode")
     private val cookiesKey = stringPreferencesKey("cookies")
@@ -454,6 +455,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             startupTab = values[startupTabKey] ?: "",
             playlistsMode = values[playlistsModeKey] ?: "",
             listenGroup = values[listenGroupKey] ?: "",
+            aggregateListenSources = values[aggregateListenSourcesKey],
             theme = values[themeKey] ?: "system",
             layoutMode = values[layoutModeKey] ?: "Auto",
             cookies = savedCredentials - APPLE_CARD_KEY,
@@ -561,6 +563,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun startupTab(value: String) = context.dataStore.edit { it[startupTabKey] = value }
     suspend fun playlistsMode(value: String) = context.dataStore.edit { it[playlistsModeKey] = value }
     suspend fun listenGroup(value: String) = context.dataStore.edit { it[listenGroupKey] = value }
+    suspend fun aggregateListenSources(value: String) = context.dataStore.edit { it[aggregateListenSourcesKey] = value }
     suspend fun theme(value: String) = context.dataStore.edit { it[themeKey] = value }
     suspend fun layoutMode(value: String) = context.dataStore.edit { it[layoutModeKey] = value }
     suspend fun dynamicColor(value: Boolean) = context.dataStore.edit { it[dynamicColorKey] = value }
@@ -1243,6 +1246,8 @@ data class AppSettings(
     val playlistsMode: String = "",
     /** 听歌模式页上次选的分组，空表示「全部」。 */
     val listenGroup: String = "",
+    /** null 表示首次使用；JSON 空对象表示用户主动关闭全部来源。 */
+    val aggregateListenSources: String? = null,
     val theme: String = "system",
     /** 界面布局：Auto / Phone / Tablet / Tv。 */
     val layoutMode: String = "Auto",

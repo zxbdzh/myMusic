@@ -6,9 +6,13 @@ import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.playback.applyMediaCardFavorite
 import com.mytv.mymusic.playback.applyMediaCardLyrics
 import com.mytv.mymusic.playback.applyMediaCardLyricsCommand
+import com.mytv.mymusic.playback.restoreFloatingLyrics
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.mytv.mymusic.playback.mediaCardButtonSpecs
@@ -36,9 +40,10 @@ class MediaCardButtonsTest {
         assertEquals("关闭桌面歌词", on[1].label)
         // OVERFLOW 按偏好顺序追加；系统上一首、播放/暂停、下一首仍由播放器命令提供。
         assertEquals(listOf(CommandButton.SLOT_OVERFLOW, CommandButton.SLOT_OVERFLOW), off.map { it.slot })
-        assertEquals(R.drawable.ic_w_fav_outline, off[0].iconRes)
-        assertEquals(R.drawable.ic_w_fav, on[0].iconRes)
-        assertEquals(R.drawable.ic_w_note, off[1].iconRes)
+        assertEquals(CommandButton.ICON_HEART_UNFILLED, off[0].icon)
+        assertEquals(CommandButton.ICON_HEART_FILLED, on[0].icon)
+        assertEquals(CommandButton.ICON_SUBTITLES_OFF, off[1].icon)
+        assertEquals(CommandButton.ICON_SUBTITLES, on[1].icon)
     }
 
     @Test
@@ -122,20 +127,104 @@ class MediaCardButtonsTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun lyricsAttachTimeoutRollsBackEvenWithPermission() = runTest {
+    fun savedLyricsOnIsClearedOnlyAfterCancellingTheUnattachedStart() = runTest {
         val attached = MutableStateFlow(false)
+        val starts = mutableListOf<Boolean>()
         val writes = mutableListOf<Boolean>()
-        var enabled = false
-        assertFalse(applyMediaCardLyrics(true, attached, { true }, {
+        var enabled = true
+        restoreFloatingLyrics(Mutex(), { enabled }, attached, { true }, {
+            assertEquals(listOf(true, false), starts)
             enabled = it
             writes += it
         }, {
             assertTrue(enabled)
+            starts += it
+            true
+        })
+        assertEquals(2_000L, testScheduler.currentTime)
+        assertEquals(listOf(false), writes)
+        assertFalse(enabled)
+    }
+
+    @Test
+    fun lyricsAttachTimeoutRollsBackEvenWithPermission() = runTest {
+        val attached = MutableStateFlow(false)
+        val starts = mutableListOf<Boolean>()
+        val writes = mutableListOf<Boolean>()
+        assertFalse(applyMediaCardLyrics(true, attached, { true }, { writes += it }, {
+            starts += it
             true
         }))
-        assertEquals(2_000L, testScheduler.currentTime)
         assertEquals(listOf(true, false), writes)
-        assertEquals(attached.value, enabled)
+        assertEquals(listOf(true, false), starts)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun queuedRestoreReadsTheUsersNewOffSettingUnderTheLock() = runTest {
+        val mutex = Mutex(locked = true)
+        val attached = MutableStateFlow(false)
+        val starts = mutableListOf<Boolean>()
+        var enabled = true
+        val restore = launch {
+            restoreFloatingLyrics(mutex, { enabled }, attached, { true }, {
+                error("用户已关闭，不得重写开关")
+            }, { starts += it; true })
+        }
+        runCurrent()
+        enabled = false
+        mutex.unlock()
+        restore.join()
+        assertEquals(listOf(false), starts)
+        assertFalse(enabled)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun newerUserStartWinsAfterRestoreTimeoutFinishesItsRollback() = runTest {
+        val mutex = Mutex()
+        val attached = MutableStateFlow(false)
+        var enabled = true
+        val rollbackStarted = CompletableDeferred<Unit>()
+        val finishRollback = CompletableDeferred<Unit>()
+        val restore = launch {
+            restoreFloatingLyrics(mutex, { enabled }, attached, { true }, {
+                rollbackStarted.complete(Unit)
+                finishRollback.await()
+                enabled = it
+            }, { true })
+        }
+        rollbackStarted.await()
+        val user = launch {
+            mutex.withLock {
+                assertTrue(applyMediaCardLyrics(true, attached, { true }, { enabled = it }, {
+                    attached.value = it
+                    true
+                }))
+            }
+        }
+        try {
+            runCurrent()
+            // 旧回写完成前，新的开启不能已挂上窗口。
+            assertFalse(attached.value)
+        } finally {
+            finishRollback.complete(Unit)
+        }
+        restore.join()
+        user.join()
+        assertTrue(enabled)
+        assertTrue(attached.value)
+    }
+
+    @Test
+    fun restoringWithoutPermissionClearsSavedOnAndCancelsPendingStart() = runTest {
+        val starts = mutableListOf<Boolean>()
+        var enabled = true
+        restoreFloatingLyrics(Mutex(), { enabled }, MutableStateFlow(false), { false }, {
+            enabled = it
+        }, { starts += it; true })
+        assertEquals(listOf(false), starts)
+        assertFalse(enabled)
     }
 
     @Test

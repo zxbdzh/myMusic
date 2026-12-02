@@ -62,6 +62,7 @@ class FloatingLyricsServiceTest {
         app = RuntimeEnvironment.getApplication() as MyMusicApp
         ShadowSettings.setCanDrawOverlays(true)
         runBlocking { app.settings.floatingLyricsEnabled(true) }
+        assertTrue(FloatingLyricsService.sync(app, enabled = true))
         service = Robolectric.buildService(FloatingLyricsService::class.java)
         assertTrue(service.get().application === app)
         service.create().startCommand(0, 1)
@@ -75,6 +76,33 @@ class FloatingLyricsServiceTest {
         if (::app.isInitialized) app.appScope.cancel()
         dispatcher.scheduler.runCurrent()
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun normalDestructionImmediatelyDetachesTheActualOverlay() {
+        val windowManager = app.getSystemService(android.view.WindowManager::class.java)
+        val windows = (shadowOf(windowManager) as org.robolectric.shadows.ShadowWindowManagerImpl).views.toList()
+        assertTrue(windows.any { it.isAttachedToWindow })
+        destroyService()
+        assertFalse(FloatingLyricsService.overlayAttached.value)
+        assertTrue(windows.none { it.isAttachedToWindow })
+    }
+
+    @Test
+    fun delayedStartAfterStopCannotAttachAnOverlay() {
+        destroyService()
+        assertTrue(FloatingLyricsService.sync(app, enabled = true))
+        assertTrue(FloatingLyricsService.sync(app, enabled = false))
+
+        // 仍交付先前排队的启动，检验服务自身是否会因迟到请求重新挂窗。
+        service = Robolectric.buildService(FloatingLyricsService::class.java)
+        destroyed = false
+        service.create().startCommand(0, 2)
+        shadowOf(Looper.getMainLooper()).idle()
+        val windowManager = app.getSystemService(android.view.WindowManager::class.java)
+        val windows = (shadowOf(windowManager) as org.robolectric.shadows.ShadowWindowManagerImpl).views
+        assertTrue(windows.none { it.isAttachedToWindow })
+        assertFalse(FloatingLyricsService.overlayAttached.value)
     }
 
     @Test

@@ -199,6 +199,7 @@ import com.mytv.mymusic.playback.SavedCursor
 import com.mytv.mymusic.playback.SavedPlayback
 import com.mytv.mymusic.playback.SavedTrackRoute
 import com.mytv.mymusic.playback.VolumeNormalization
+import com.mytv.mymusic.playback.restoreFloatingLyrics
 import com.mytv.mymusic.widget.PlaybackSnapshot
 import com.mytv.mymusic.widget.SearchRequest
 import com.mytv.mymusic.widget.WidgetHub
@@ -6038,11 +6039,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun startFloatingLyrics() {
         viewModelScope.launch {
             _settingsReady.first { it }
-            settingsState.map { it.floatingLyricsEnabled }.distinctUntilChanged().collect { enabled ->
-                FloatingLyricsService.sync(app, enabled)
-            }
+            restoreSavedFloatingLyrics()
         }
     }
+
+    private suspend fun restoreSavedFloatingLyrics() = restoreFloatingLyrics(
+        commandMutex = FloatingLyricsService.commandMutex,
+        readEnabled = { app.settings.state.first().floatingLyricsEnabled },
+        overlayAttached = FloatingLyricsService.overlayAttached,
+        canEnable = ::canEnableFloatingLyrics,
+        saveEnabled = { app.settings.floatingLyricsEnabled(it) },
+        sync = { FloatingLyricsService.sync(app, it) },
+    )
 
     private fun startLyricon() {
         viewModelScope.launch {
@@ -8030,14 +8038,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 沿用悬浮歌词设置和服务，只在系统实际挂上或移除窗口后确认成功。 */
-    internal suspend fun setFloatingLyricsFromMediaSession(value: Boolean): Boolean = applyMediaCardLyrics(
+    /** 调用方须持有悬浮歌词命令锁，等实际窗口状态确认后才算成功。 */
+    internal suspend fun applyFloatingLyricsEnabled(value: Boolean): Boolean = applyMediaCardLyrics(
         value = value,
         overlayAttached = FloatingLyricsService.overlayAttached,
-        canEnable = { !app.isTelevision() && FloatingLyricsService.hasPermission(app) },
+        canEnable = ::canEnableFloatingLyrics,
         saveEnabled = { app.settings.floatingLyricsEnabled(it) },
         sync = { FloatingLyricsService.sync(app, it) },
     )
+
+    private fun canEnableFloatingLyrics(): Boolean = !app.isTelevision() && FloatingLyricsService.hasPermission(app)
 
     /** 组件里点榜单 / 歌单的一行（[startKey]）或“播放全部”“随机播放”：放整份列表，不弹出播放页。 */
     suspend fun playListFromWidget(songs: List<Song>, startKey: String?, shuffle: Boolean = false): Boolean {
@@ -8150,23 +8160,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setLyricsBackground(value: LyricsBackgroundMode) = viewModelScope.launch { app.settings.lyricsBackground(value) }
     fun setNotificationLyrics(value: Boolean) = viewModelScope.launch { app.settings.notificationLyrics(value) }
     fun setFloatingLyricsEnabled(value: Boolean) = viewModelScope.launch {
-        if (value && app.isTelevision()) {
-            message("TV 不提供桌面歌词")
-            return@launch
+        FloatingLyricsService.commandMutex.withLock {
+            if (value && app.isTelevision()) {
+                message("TV 不提供桌面歌词")
+                return@launch
+            }
+            if (value && !FloatingLyricsService.hasPermission(app)) {
+                message("还没有悬浮窗权限，请在系统设置中允许 myMusic 显示在其他应用上层")
+                return@launch
+            }
+            val applied = applyFloatingLyricsEnabled(value)
+            message(
+                when {
+                    applied && value -> "悬浮歌词已开启，可拖动位置；点歌词返回应用"
+                    applied -> "悬浮歌词已关闭"
+                    value -> "未能开启悬浮歌词，请重试"
+                    else -> "未能关闭悬浮歌词，请重试"
+                },
+            )
         }
-        if (value && !FloatingLyricsService.hasPermission(app)) {
-            message("还没有悬浮窗权限，请在系统设置中允许 myMusic 显示在其他应用上层")
-            return@launch
-        }
-        app.settings.floatingLyricsEnabled(value)
-        val synced = FloatingLyricsService.sync(app, value)
-        message(
-            when {
-                !value -> "悬浮歌词已关闭"
-                synced -> "悬浮歌词已开启，可拖动位置；点歌词返回应用"
-                else -> "系统暂时不允许启动悬浮歌词，请回到应用后再试"
-            },
-        )
     }
     /**
      * 桌面歌词的颜色和字号。只写设置：悬浮窗自己盯着设置变（FloatingLyricsService.startObservers），
@@ -9720,7 +9732,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForeground() {
         app.sync.syncIfStaleOnForeground()
-        if (_settingsReady.value) FloatingLyricsService.sync(app, settingsState.value.floatingLyricsEnabled)
+        if (_settingsReady.value) viewModelScope.launch { restoreSavedFloatingLyrics() }
         val update = updateState.value
         if (pendingUpdateInstall) {
             // 从“安装未知来源”设置页返回：直接再试一次安装。不查 canRequestPackageInstalls，

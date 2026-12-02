@@ -43,6 +43,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -79,8 +81,8 @@ class FloatingLyricsService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (isTelevision()) {
-            stopSelf()
+        if (!overlayRequested || isTelevision()) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         if (!hasPermission(this)) {
@@ -88,8 +90,15 @@ class FloatingLyricsService : Service() {
             return START_NOT_STICKY
         }
         if (root == null && !showOverlay()) {
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
+        }
+        // 只在复用仍然真实挂载的窗口时恢复可见；已脱离的旧窗口不能谎报挂载成功。
+        root?.let { window ->
+            if (window.isAttachedToWindow) {
+                window.visibility = View.VISIBLE
+                _overlayAttached.value = true
+            }
         }
         render()
         return START_STICKY
@@ -248,7 +257,12 @@ class FloatingLyricsService : Service() {
         // 系统接受 startService 仍可能挂窗失败，媒体卡片只根据实际挂载变化更新。
         bar.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) {
-                _overlayAttached.value = true
+                // 已请求停服的窗口仍可能收到挂载回调；在销毁前保持不可见。
+                if (!overlayRequested) {
+                    view.visibility = View.INVISIBLE
+                } else {
+                    _overlayAttached.value = true
+                }
             }
 
             override fun onViewDetachedFromWindow(view: View) {
@@ -400,13 +414,13 @@ class FloatingLyricsService : Service() {
     }
 
     private fun closeFromOverlay() {
-        val app = application as? MyMusicApp
-        scope.launch {
-            if (app != null) {
-                withContext(Dispatchers.IO) { app.settings.floatingLyricsEnabled(false) }
+        val app = application as? MyMusicApp ?: return
+        app.appScope.launch {
+            commandMutex.withLock {
+                app.settings.floatingLyricsEnabled(false)
+                sync(app, false)
+                Toast.makeText(app, "悬浮歌词已关闭", Toast.LENGTH_SHORT).show()
             }
-            Toast.makeText(this@FloatingLyricsService, "悬浮歌词已关闭", Toast.LENGTH_SHORT).show()
-            stopSelf()
         }
     }
 
@@ -424,8 +438,10 @@ class FloatingLyricsService : Service() {
     }
 
     override fun onDestroy() {
-        _overlayAttached.value = false
-        root?.let { runCatching { windowManager.removeView(it) } }
+        // 同步移除后再确认关闭，避免 removeView 的延迟消息让卡片先于实际窗口报成功。
+        root?.let { runCatching { windowManager.removeViewImmediate(it) } }
+        _overlayAttached.value = root?.let { it.isAttachedToWindow && it.visibility == View.VISIBLE } == true &&
+            hasPermission(this)
         root = null
         scope.cancel()
         super.onDestroy()
@@ -441,22 +457,28 @@ class FloatingLyricsService : Service() {
         private val TEXT_SHADOW = 0xE6000000.toInt()
         private val _overlayAttached = MutableStateFlow(false)
         internal val overlayAttached = _overlayAttached.asStateFlow()
+        // 恢复、用户操作与撤权回写共用一把锁，避免旧操作最后才写入。
+        internal val commandMutex = Mutex()
+        // 只在主线程读写；系统重建进程时仍可恢复粘性服务，收到停服请求后屏蔽迟到的回调。
+        private var overlayRequested = true
 
         fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
 
         /** 撤权由应用级作用域收尾，避免 stopService 销毁服务后取消设置回写。 */
         private fun stopAfterPermissionRevoked(context: Context): Boolean {
             _overlayAttached.value = false
-            context.stopService(Intent(context, FloatingLyricsService::class.java))
+            sync(context, false)
             val app = (context as? MyMusicApp)
                 ?: context.applicationContext as? MyMusicApp ?: return false
-            // 关闭写入是幂等的；不能用进程级去重锁跳过新窗口的撤权收尾。
             app.appScope.launch {
-                stopFloatingLyricsForRevokedPermission(
-                    hasPermission = false,
-                    overlayAttached = _overlayAttached,
-                    saveEnabled = { withContext(Dispatchers.IO) { app.settings.floatingLyricsEnabled(it) } },
-                )
+                commandMutex.withLock {
+                    // 排队期间可能已重新授权并开启，不能按旧权限快照关闭新窗口。
+                    stopFloatingLyricsForRevokedPermission(
+                        hasPermission = hasPermission(app),
+                        overlayAttached = _overlayAttached,
+                        saveEnabled = { app.settings.floatingLyricsEnabled(it) },
+                    )
+                }
             }
             return true
         }
@@ -466,15 +488,20 @@ class FloatingLyricsService : Service() {
             Uri.parse("package:${context.packageName}"),
         )
 
-        /** 返回系统是否接受了启动 / 停止；后台启动受限时由下次回到应用再补一次。 */
+        /** 返回系统是否接受了启动 / 停止；挂窗结果由 [overlayAttached] 确认。 */
         fun sync(context: Context, enabled: Boolean): Boolean {
             val intent = Intent(context, FloatingLyricsService::class.java)
-            if (context.isTelevision() || !enabled) {
+            if (!enabled || context.isTelevision()) {
+                overlayRequested = false
                 context.stopService(intent)
                 return true
             }
             if (!hasPermission(context)) return stopAfterPermissionRevoked(context)
-            return runCatching { context.startService(intent); true }.getOrDefault(false)
+            return runCatching {
+                if (context.startService(intent) == null) return@runCatching false
+                overlayRequested = true
+                true
+            }.getOrDefault(false)
         }
     }
 }

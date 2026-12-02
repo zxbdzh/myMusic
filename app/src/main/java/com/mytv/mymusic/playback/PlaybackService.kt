@@ -60,7 +60,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -73,7 +72,6 @@ class PlaybackService : MediaSessionService() {
     private var crossfade: CrossfadeController? = null
     private var buttonStateJob: Job? = null
     private var advertisedFavoriteCommand: SessionCommand? = null
-    private val lyricsCommandMutex = Mutex()
     /** 两路播放器各自的过渡效果参数（低通 / 高通 / 回声），和音频线程共享。 */
     private val crossfadeParams = arrayOf(CrossfadeParams(), CrossfadeParams())
     private lateinit var mediaSourceFactory: MediaSource.Factory
@@ -467,12 +465,12 @@ class PlaybackService : MediaSessionService() {
                 val success = try {
                     if (isLyrics) {
                         // 等实际窗口挂载或移除，再接受下一次点击，切歌不会影响全局歌词开关。
-                        lyricsCommandMutex.withLock {
+                        FloatingLyricsService.commandMutex.withLock {
                             applyMediaCardLyricsCommand(
                                 sessionActive = this@PlaybackService.session === session,
                                 television = app.isTelevision(),
                             ) {
-                                app.musicViewModel.setFloatingLyricsFromMediaSession(!lyricsShowing())
+                                app.musicViewModel.applyFloatingLyricsEnabled(!lyricsShowing())
                             }
                         }
                     } else {

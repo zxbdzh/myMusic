@@ -1,6 +1,10 @@
 package com.mytv.mymusic.overlay
 
+import android.view.WindowManager.LayoutParams
+import com.mytv.mymusic.data.FloatingLyricsDisplay
+import com.mytv.mymusic.data.FloatingLyricsStyle
 import com.mytv.mymusic.data.Song
+import kotlinx.serialization.json.Json
 import com.mytv.mymusic.widget.PlaybackSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
@@ -10,6 +14,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FloatingLyricsRulesTest {
+    @Test
+    fun lockChangesTouchabilityAndUsesTheSystemLimitOnlyWhenLocked() {
+        val unlocked = floatingLyricsWindowFlags(false)
+        assertEquals(0, unlocked and LayoutParams.FLAG_NOT_TOUCHABLE)
+        assertEquals(unlocked or LayoutParams.FLAG_NOT_TOUCHABLE, floatingLyricsWindowFlags(true))
+        assertEquals(0.72f, floatingLyricsWindowAlpha(true, 0.72f), 0f)
+        assertEquals(1f, floatingLyricsWindowAlpha(false, 0.72f), 0f)
+        assertEquals(1f, floatingLyricsWindowAlpha(true, null), 0f)
+    }
+
     private fun snapshot(
         lyrics: String = "",
         lyricsReady: Boolean = true,
@@ -33,6 +47,7 @@ class FloatingLyricsRulesTest {
         val content = floatingLyricsContent(
             snapshot("[00:01.00]Hello\n[00:01.00]你好\n[00:03.00]Next"),
             now = 100,
+            display = FloatingLyricsDisplay.Translation,
         )
         assertEquals("Hello", content.primary)
         assertEquals("你好", content.secondary)
@@ -41,13 +56,32 @@ class FloatingLyricsRulesTest {
     }
 
     @Test
-    fun withoutTranslationTheNextLineIsTheSubtitle() {
-        val content = floatingLyricsContent(
-            snapshot("[00:01.00]Hello\n[00:03.00]Next"),
-            now = 100,
-        )
-        assertEquals("Hello", content.primary)
-        assertEquals("Next", content.secondary)
+    fun nextLineOnlyAppearsInNextMode() {
+        val track = snapshot("[00:01.00]Hello\n[00:03.00]Next")
+        assertEquals("Hello", floatingLyricsContent(track, 100).primary)
+        assertEquals("", floatingLyricsContent(track, 100).secondary)
+        assertEquals("", floatingLyricsContent(track, 100, FloatingLyricsDisplay.Translation).secondary)
+        assertEquals("Next", floatingLyricsContent(track, 100, FloatingLyricsDisplay.Next).secondary)
+        assertEquals("", floatingLyricsContent(track.copy(positionMs = 3_100), 100, FloatingLyricsDisplay.Next).secondary)
+    }
+
+    @Test
+    fun legacyStyleRetainsColorsAndFontAndUsesNewDefaults() {
+        val style = Json.decodeFromString<FloatingLyricsStyle>("""{"textColor":123,"secondaryColor":456,"fontScale":1.4}""")
+        assertEquals(123, style.textColor)
+        assertEquals(456, style.secondaryColor)
+        assertEquals(1.4f, style.fontScale, 0f)
+        assertEquals(FloatingLyricsDisplay.Current, style.display)
+        assertFalse(style.locked)
+    }
+
+    @Test
+    fun positionMigrationPicksThePreviousWidthAndLayoutKeepsRoomForControls() {
+        assertTrue(legacyFloatingLyricsOrientation(972, 1920, 1080))
+        assertFalse(legacyFloatingLyricsOrientation(1728, 1080, 1920))
+        assertEquals(750, floatingLyricsWidth(1000, 75, 152))
+        assertEquals(152, floatingLyricsWidth(270, 50, 152))
+        assertEquals(120, floatingLyricsWidth(120, 50, 152))
     }
 
     @Test

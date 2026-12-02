@@ -120,9 +120,9 @@ data class LyricFontPrefs(
 )
 
 /**
- * 桌面歌词（悬浮窗）的颜色和字号，设置 › 播放页 › 桌面歌词里改，改完悬浮窗立刻跟着变。
+ * 桌面歌词（悬浮窗）的样式及锁定状态，设置 › 播放页 › 桌面歌词里改，改完悬浮窗立刻跟着变。
  *
- * 颜色存 ARGB（[textColor] 是当前句，[secondaryColor] 是下面的翻译 / 下一句 / 歌手）；字号是倍率，
+ * 颜色存 ARGB（[textColor] 是当前句，[secondaryColor] 是下面的翻译 / 下一句）；字号是倍率，
  * 乘在悬浮窗原本的 20sp / 13sp 上，夹紧范围见 overlay 包的 FloatingLyricsRules。悬浮窗是原生 View，
  * 不跟着应用界面的字号设置走，只受这个倍率和系统字体缩放影响。
  */
@@ -131,7 +131,18 @@ data class FloatingLyricsStyle(
     val textColor: Int = 0xFFFFFFFF.toInt(),
     val secondaryColor: Int = 0xF2FFFFFF.toInt(),
     val fontScale: Float = 1f,
+    val locked: Boolean = false,
+    val display: FloatingLyricsDisplay = FloatingLyricsDisplay.Current,
+    val widthPercent: Int = 75,
+    val alignment: FloatingLyricsAlignment = FloatingLyricsAlignment.Center,
+    val background: Boolean = false,
 )
+
+@Serializable
+enum class FloatingLyricsDisplay(val label: String) { Current("当前句"), Translation("原文＋翻译"), Next("当前＋下一句") }
+
+@Serializable
+enum class FloatingLyricsAlignment(val label: String) { Start("靠前"), Center("居中"), End("靠后") }
 
 /**
  * 全屏歌词动画（设置 › 播放页 › 歌词动画，和全屏歌词页右上角 ✦ 打开的面板是同一份）。

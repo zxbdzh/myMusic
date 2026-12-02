@@ -143,6 +143,7 @@ internal fun WidePlayer(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     idle: IdleState,
     lyricsMode: Boolean,
     onLyricsMode: (Boolean) -> Unit,
@@ -218,7 +219,7 @@ internal fun WidePlayer(
                 {
                     if (showDefault) {
                         WideGuard(idle, lyricsMode, Modifier.graphicsLayer { alpha = defaultChrome() }) {
-                            MoreMenu(song, deepLink, actions, floatingLyrics, onOpenSource, onLyricsMode, onAddToPlaylist)
+                            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
                         }
                     }
                 },
@@ -260,7 +261,7 @@ internal fun WidePlayer(
                                 ToolbarQueueButton(onOpenQueue)
                                 ToolbarSleepButton(sleep, onOpenTimer)
                                 ToolbarSourceButton(onOpenSource)
-                                MoreMenu(song, deepLink, actions, floatingLyrics, onOpenSource, onLyricsMode, onAddToPlaylist)
+                                MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
                             }
                         }
                     }

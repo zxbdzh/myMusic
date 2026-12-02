@@ -123,6 +123,7 @@ internal fun PhonePlayer(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     idle: IdleState,
     lyricsMode: Boolean,
     onLyricsMode: (Boolean) -> Unit,
@@ -176,9 +177,9 @@ internal fun PhonePlayer(
             {
                 if (showDefault) {
                     if (short) {
-                        PhoneShortTopBar(song, sleep, deepLink, actions, floatingLyrics, onClose, onOpenSource, onLyricsMode, onOpenQueue, onOpenTimer, onAddToPlaylist, idle, lyricsMode, chromeAlpha)
+                        PhoneShortTopBar(song, sleep, deepLink, actions, floatingLyrics, floatingLyricsLocked, onClose, onOpenSource, onLyricsMode, onOpenQueue, onOpenTimer, onAddToPlaylist, idle, lyricsMode, chromeAlpha)
                     } else {
-                        PhoneTopBar(song, sourceProvider, sourceDetail, playbackMode, deepLink, actions, floatingLyrics, onClose, onOpenSource, onLyricsMode, onAddToPlaylist, idle, lyricsMode, chromeAlpha)
+                        PhoneTopBar(song, sourceProvider, sourceDetail, playbackMode, deepLink, actions, floatingLyrics, floatingLyricsLocked, onClose, onOpenSource, onLyricsMode, onAddToPlaylist, idle, lyricsMode, chromeAlpha)
                     }
                 }
             },
@@ -199,6 +200,7 @@ internal fun PhonePlayer(
                         deepLink = deepLink,
                         actions = actions,
                         floatingLyrics = floatingLyrics,
+                        floatingLyricsLocked = floatingLyricsLocked,
                         idle = idle,
                         blocked = lyricsMode,
                         alpha = chromeAlpha,
@@ -285,6 +287,7 @@ private fun PhoneTopBar(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     onClose: () -> Unit,
     onOpenSource: () -> Unit,
     onLyricsMode: (Boolean) -> Unit,
@@ -303,7 +306,7 @@ private fun PhoneTopBar(
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 SourcePill(song, sourceProvider, sourceDetail, playbackMode, onOpenSource)
             }
-            MoreMenu(song, deepLink, actions, floatingLyrics, onOpenSource, onLyricsMode, onAddToPlaylist)
+            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
         }
     }
 }
@@ -316,6 +319,7 @@ private fun PhoneShortTopBar(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     onClose: () -> Unit,
     onOpenSource: () -> Unit,
     onLyricsMode: (Boolean) -> Unit,
@@ -336,7 +340,7 @@ private fun PhoneShortTopBar(
             ToolbarLyricsButton(on = false, onToggle = onLyricsMode)
             ToolbarQueueButton(onOpenQueue)
             ToolbarSleepButton(sleep, onOpenTimer)
-            MoreMenu(song, deepLink, actions, floatingLyrics, onOpenSource, onLyricsMode, onAddToPlaylist)
+            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
         }
     }
 }
@@ -582,6 +586,7 @@ private fun PhoneControls(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     idle: IdleState,
     blocked: Boolean,
     alpha: () -> Float,
@@ -623,7 +628,7 @@ private fun PhoneControls(
                     ToolbarQueueButton(onOpenQueue)
                     ToolbarSleepButton(sleep, onOpenTimer)
                     ToolbarSourceButton(onOpenSource)
-                    MoreMenu(song, deepLink, actions, floatingLyrics, onOpenSource, onLyricsMode, onAddToPlaylist)
+                    MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
                 }
             }
         }

@@ -5,7 +5,10 @@ import com.mytv.mymusic.aggregate.TrackMatcher
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.playback.applyMediaCardFavorite
 import com.mytv.mymusic.playback.applyMediaCardLyrics
+import com.mytv.mymusic.playback.MediaCardLyricsAction
+import com.mytv.mymusic.playback.mediaCardLyricsAction
 import com.mytv.mymusic.playback.applyMediaCardLyricsCommand
+import com.mytv.mymusic.playback.awaitMediaCardLyricsUnlock
 import com.mytv.mymusic.playback.restoreFloatingLyrics
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,6 +32,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaCardButtonsTest {
+    @Test
+    fun unlockCommandNeverStartsOrClosesLyrics() {
+        assertEquals(MediaCardLyricsAction.Unlock, mediaCardLyricsAction(true, true, true))
+        assertEquals(null, mediaCardLyricsAction(false, true, true))
+        assertEquals(null, mediaCardLyricsAction(true, false, true))
+        assertEquals(null, mediaCardLyricsAction(true, true, false))
+        assertEquals(MediaCardLyricsAction.Disable, mediaCardLyricsAction(true, false, false))
+        assertEquals(MediaCardLyricsAction.Enable, mediaCardLyricsAction(false, false, false))
+        assertEquals("解锁桌面歌词", mediaCardButtonSpecs(false, true, locked = true).last().label)
+    }
+
+    @Test
+    fun mediaCardRequiresAnAttachedUnlockedWindowToReportSuccess() = runTest {
+        val attached = MutableStateFlow(true)
+        val locked = MutableStateFlow(true)
+        assertFalse(awaitMediaCardLyricsUnlock(attached, locked) { })
+        assertFalse(awaitMediaCardLyricsUnlock(attached, locked) { attached.value = false })
+        attached.value = true
+        assertTrue(awaitMediaCardLyricsUnlock(attached, locked) { locked.value = false })
+    }
+
     @Test
     fun favoriteAndLyricsStatesUseExpectedIconsAndLabels() {
         val off = mediaCardButtonSpecs(favorite = false, floatingLyrics = false)

@@ -6,10 +6,23 @@ import androidx.media3.session.SessionCommand
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal val mediaCardUnlockLyricsCommand by lazy { SessionCommand("mymusic.unlock_floating_lyrics", Bundle.EMPTY) }
+
+internal enum class MediaCardLyricsAction { Enable, Disable, Unlock }
+
+// 单独命令防止系统仍显示旧卡片时，把一次解锁误当成启停。
+internal fun mediaCardLyricsAction(showing: Boolean, locked: Boolean, unlockCommand: Boolean): MediaCardLyricsAction? = when {
+    unlockCommand -> MediaCardLyricsAction.Unlock.takeIf { showing && locked }
+    !showing -> MediaCardLyricsAction.Enable
+    !locked -> MediaCardLyricsAction.Disable
+    else -> null
+}
 
 private const val FAVORITE_ACTION_PREFIX = "mymusic.favorite:"
 internal val mediaCardLyricsCommand by lazy { SessionCommand("mymusic.floating_lyrics", Bundle.EMPTY) }
@@ -95,6 +108,19 @@ internal suspend fun applyMediaCardLyrics(
     }
 }
 
+internal suspend fun awaitMediaCardLyricsUnlock(
+    attached: StateFlow<Boolean>,
+    locked: StateFlow<Boolean>,
+    requestUnlock: suspend () -> Unit,
+): Boolean {
+    requestUnlock()
+    return withTimeoutOrNull(2_000) {
+        combine(attached, locked) { showing, isLocked -> showing to isLocked }
+            .first { (showing, isLocked) -> !showing || !isLocked }
+        attached.value && !locked.value
+    } == true
+}
+
 internal data class MediaCardButtonSpec(
     val icon: Int,
     val label: String,
@@ -102,7 +128,11 @@ internal data class MediaCardButtonSpec(
 )
 
 // Media3 1.11.1 的系统布局与默认通知都消费按钮偏好；OVERFLOW 提供附加操作且不替换上一首/下一首。
-internal fun mediaCardButtonSpecs(favorite: Boolean, floatingLyrics: Boolean): List<MediaCardButtonSpec> = listOf(
+internal fun mediaCardButtonSpecs(
+    favorite: Boolean,
+    floatingLyrics: Boolean,
+    locked: Boolean = false,
+): List<MediaCardButtonSpec> = listOf(
     MediaCardButtonSpec(
         icon = if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
         label = if (favorite) "已收藏" else "收藏",
@@ -110,7 +140,11 @@ internal fun mediaCardButtonSpecs(favorite: Boolean, floatingLyrics: Boolean): L
     ),
     MediaCardButtonSpec(
         icon = if (floatingLyrics) CommandButton.ICON_SUBTITLES else CommandButton.ICON_SUBTITLES_OFF,
-        label = if (floatingLyrics) "关闭桌面歌词" else "桌面歌词",
+        label = when {
+            floatingLyrics && locked -> "解锁桌面歌词"
+            floatingLyrics -> "关闭桌面歌词"
+            else -> "桌面歌词"
+        },
         slot = CommandButton.SLOT_OVERFLOW,
     ),
 )
@@ -119,13 +153,21 @@ internal fun mediaCardButtons(
     favoriteCommand: SessionCommand?,
     favorite: Boolean,
     floatingLyrics: Boolean,
+    locked: Boolean = false,
 ): List<CommandButton> =
-    mediaCardButtonSpecs(favorite, floatingLyrics).mapIndexedNotNull { index, spec ->
-        val command = if (index == 0) favoriteCommand ?: return@mapIndexedNotNull null else mediaCardLyricsCommand
+    mediaCardButtonSpecs(favorite, floatingLyrics, locked).mapIndexedNotNull { index, spec ->
+        val command = when {
+            index == 0 -> favoriteCommand ?: return@mapIndexedNotNull null
+            floatingLyrics && locked -> mediaCardUnlockLyricsCommand
+            else -> mediaCardLyricsCommand
+        }
         // 使用 Media3 的语义图标，让只显示图标的系统界面也能区分状态。
         CommandButton.Builder(spec.icon)
             .setSessionCommand(command)
             .setDisplayName(spec.label)
             .setSlots(spec.slot)
             .build()
+    }.let { buttons ->
+        // 系统只给一个附加槽时优先解锁，收藏仍保留在其余可用槽。
+        if (floatingLyrics && locked) buttons.reversed() else buttons
     }

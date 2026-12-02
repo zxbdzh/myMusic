@@ -319,8 +319,11 @@ class PlaybackService : MediaSessionService() {
         player?.addListener(mediaButtonStateListener)
         buttonStateJob = app.appScope.launch {
             val model = app.musicViewModel
-            combine(model.favorites, model.mediaCardFavoriteQueueChanges, FloatingLyricsService.overlayAttached) { favorites, queue, attached ->
-                Triple(favorites.mapTo(HashSet()) { it.key }, queue, attached)
+            combine(
+                model.favorites, model.mediaCardFavoriteQueueChanges,
+                FloatingLyricsService.overlayAttached, FloatingLyricsService.overlayLocked,
+            ) { favorites, queue, attached, locked ->
+                Triple(favorites.mapTo(HashSet()) { it.key }, queue, attached to locked)
             }.distinctUntilChanged().collect { refreshMediaButtonPreferences() }
         }
     }
@@ -334,13 +337,14 @@ class PlaybackService : MediaSessionService() {
     private fun mediaCardCommands(favorite: SessionCommand?): SessionCommands =
         MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
             add(mediaCardLyricsCommand)
+            add(mediaCardUnlockLyricsCommand)
             favorite?.let { add(it) }
         }.build()
 
     private fun buttonsFor(mediaId: String?, favoriteCommand: SessionCommand?): List<CommandButton> {
         val app = application as? MyMusicApp
         val favorite = app?.musicViewModel?.isMediaCardFavorite(mediaId) == true
-        return mediaCardButtons(favoriteCommand, favorite, lyricsShowing())
+        return mediaCardButtons(favoriteCommand, favorite, lyricsShowing(), FloatingLyricsService.overlayLocked.value)
     }
 
     private fun refreshMediaButtonPreferences() {
@@ -456,7 +460,8 @@ class PlaybackService : MediaSessionService() {
             }
             val app = application as? MyMusicApp
                 ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
-            val isLyrics = customCommand == mediaCardLyricsCommand
+            val unlockLyrics = customCommand == mediaCardUnlockLyricsCommand
+            val isLyrics = unlockLyrics || customCommand == mediaCardLyricsCommand
             if (!isLyrics && !isMediaCardFavoriteAction(customCommand.customAction)) {
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
             }
@@ -470,7 +475,14 @@ class PlaybackService : MediaSessionService() {
                                 sessionActive = this@PlaybackService.session === session,
                                 television = app.isTelevision(),
                             ) {
-                                app.musicViewModel.applyFloatingLyricsEnabled(!lyricsShowing())
+                                when (mediaCardLyricsAction(lyricsShowing(), FloatingLyricsService.overlayLocked.value, unlockLyrics)) {
+                                    MediaCardLyricsAction.Unlock -> awaitMediaCardLyricsUnlock(
+                                        FloatingLyricsService.overlayAttached, FloatingLyricsService.overlayLocked,
+                                    ) { app.settings.floatingLyricsStyle { it.copy(locked = false) } }
+                                    MediaCardLyricsAction.Enable -> app.musicViewModel.applyFloatingLyricsEnabled(true)
+                                    MediaCardLyricsAction.Disable -> app.musicViewModel.applyFloatingLyricsEnabled(false)
+                                    null -> false
+                                }
                             }
                         }
                     } else {

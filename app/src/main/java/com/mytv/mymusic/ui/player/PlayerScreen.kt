@@ -506,6 +506,7 @@ fun PlayerScreen(
                     deepLink = state.deepLink,
                     actions = actions,
                     floatingLyrics = state.floatingLyricsEnabled,
+                    floatingLyricsLocked = state.floatingLyricsStyle.locked,
                     top = state.tabletopTop,
                     lyricsMode = lyricsMode,
                     onLyricsMode = { lyricsMode = it },
@@ -539,6 +540,7 @@ fun PlayerScreen(
                     deepLink = state.deepLink,
                     actions = actions,
                     floatingLyrics = state.floatingLyricsEnabled,
+                    floatingLyricsLocked = state.floatingLyricsStyle.locked,
                     idle = idle,
                     lyricsMode = lyricsMode,
                     onLyricsMode = { lyricsMode = it },
@@ -572,6 +574,7 @@ fun PlayerScreen(
                     deepLink = state.deepLink,
                     actions = actions,
                     floatingLyrics = state.floatingLyricsEnabled,
+                    floatingLyricsLocked = state.floatingLyricsStyle.locked,
                     idle = idle,
                     lyricsMode = lyricsMode,
                     onLyricsMode = { lyricsMode = it },
@@ -693,6 +696,7 @@ internal fun MoreMenu(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     onOpenSource: () -> Unit,
     onLyricsMode: (Boolean) -> Unit,
     onAddToPlaylist: () -> Unit,
@@ -719,6 +723,12 @@ internal fun MoreMenu(
                 )
             }
             if (!context.isTelevision()) {
+                if (floatingLyricsLocked) {
+                    DropdownMenuItem(
+                        text = { Text("解锁桌面歌词") },
+                        onClick = { open = false; actions.setFloatingLyricsLocked(false) },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(if (floatingLyrics) "关闭桌面歌词" else "开启桌面歌词") },
                     leadingIcon = { Icon(Icons.Filled.Lyrics, null) },

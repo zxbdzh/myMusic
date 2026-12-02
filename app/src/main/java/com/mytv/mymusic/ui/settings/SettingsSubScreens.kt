@@ -906,7 +906,7 @@ internal fun PlaybackSettingsScreen(
     }
     if (editingCard) {
         var card by remember { mutableStateOf("") }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { editingCard = false },
             title = { Text("聆澜卡密") },
             text = {

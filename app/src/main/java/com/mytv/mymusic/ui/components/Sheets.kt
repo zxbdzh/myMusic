@@ -10,6 +10,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +52,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -64,6 +68,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.mytv.mymusic.ui.adaptive.DialogFoldAnchor
 import com.mytv.mymusic.ui.adaptive.dialogFoldAnchor
 import com.mytv.mymusic.ui.adaptive.rememberDialogFoldSplit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
@@ -147,6 +152,15 @@ fun AdaptiveSheet(
         val current = guard.value
         if (current?.blocked() == true) current.onBlocked() else onDismiss()
     }
+    var panelHasFocus by remember { mutableStateOf(false) }
+    val panelFocus = remember { FocusRequester() }
+    LaunchedEffect(window.isTv) {
+        if (!window.isTv) return@LaunchedEffect
+        // 内容里的 TvDefaultFocus 先拿它指定的目标；300ms 后仍无焦点才落到关闭按钮。
+        // 面板根节点不能做焦点目标：焦点停在外壳时方向键进不了里面的列表。
+        delay(300)
+        if (!panelHasFocus) panelFocus.requestFocusWithRetry()
+    }
     AppDialog(
         onDismissRequest = requestDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -223,6 +237,13 @@ fun AdaptiveSheet(
                 exit = slideOutHorizontally { it * toward } + fadeOut(),
             ) {
                 val tv = window.isTv
+                val panelModifier = if (tv) {
+                    Modifier
+                        .onFocusChanged { panelHasFocus = it.hasFocus }
+                        .focusGroup()
+                } else {
+                    Modifier
+                }
                 val insets = when {
                     tv -> Modifier
                     // 上屏底下是铰链，不是导航栏
@@ -233,6 +254,7 @@ fun AdaptiveSheet(
                     modifier = Modifier
                         .fillMaxHeight()
                         .width(if (tv) 360.dp else pageWidth?.coerceAtMost(400.dp) ?: 400.dp)
+                        .then(panelModifier)
                         .then(insets)
                         .graphicsLayer {
                             alpha = 1f - backProgress
@@ -243,7 +265,13 @@ fun AdaptiveSheet(
                     shadowElevation = 6.dp,
                 ) {
                     Column(Modifier.fillMaxSize().padding(top = if (tv) 36.dp else 16.dp, bottom = 16.dp)) {
-                        SheetHeader(title, subtitle, subtitleProvider, if (tv) null else requestDismiss)
+                        SheetHeader(
+                            title,
+                            subtitle,
+                            subtitleProvider,
+                            requestDismiss,
+                            if (tv) Modifier.focusRequester(panelFocus) else Modifier,
+                        )
                         CompositionLocalProvider(LocalSheetClose provides close) { content() }
                     }
                 }
@@ -253,7 +281,13 @@ fun AdaptiveSheet(
 }
 
 @Composable
-private fun SheetHeader(title: String, subtitle: String, subtitleProvider: (() -> String)?, onClose: (() -> Unit)?) {
+private fun SheetHeader(
+    title: String,
+    subtitle: String,
+    subtitleProvider: (() -> String)?,
+    onClose: (() -> Unit)?,
+    closeModifier: Modifier = Modifier,
+) {
     Row(
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -267,7 +301,7 @@ private fun SheetHeader(title: String, subtitle: String, subtitleProvider: (() -
             }
         }
         if (onClose != null) {
-            IconButton(onClick = onClose, modifier = Modifier.tvFocusRing(CircleShape)) { Icon(Icons.Filled.Close, "关闭") }
+            IconButton(onClick = onClose, modifier = closeModifier.tvFocusRing(CircleShape)) { Icon(Icons.Filled.Close, "关闭") }
         }
     }
 }

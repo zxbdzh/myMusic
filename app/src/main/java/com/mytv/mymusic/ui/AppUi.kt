@@ -119,6 +119,7 @@ import com.mytv.mymusic.data.CrossfadeMode
 import com.mytv.mymusic.data.native.AudioQuality
 import com.mytv.mymusic.data.DownloadRecord
 import com.mytv.mymusic.data.MiniPlayerTarget
+import com.mytv.mymusic.data.PlaybackIslandMode
 import com.mytv.mymusic.data.SearchKind
 import com.mytv.mymusic.data.Playlist
 import com.mytv.mymusic.data.ProviderInfo
@@ -203,6 +204,11 @@ class MusicActions(private val model: MusicViewModel) {
     fun closeSource() = model.closeSource()
     fun chooseSource(providerId: String, remember: Boolean) =
         model.chooseSource(providerId, remember)
+    fun openQuality() = model.openQuality()
+    fun closeQuality() = model.closeQuality()
+    fun refreshQuality() = model.refreshQuality()
+    fun selectQuality(id: String) = model.selectQuality(id)
+    fun restoreDefaultQuality() = model.restoreDefaultQuality()
     fun playAlternative(track: CanonicalTrack, source: TrackSource) = model.playAlternative(track, source)
     fun splitSource(track: CanonicalTrack, source: TrackSource) = model.splitSource(track, source)
     fun openMerge(track: CanonicalTrack) = model.openMerge(track)
@@ -325,11 +331,13 @@ class MusicActions(private val model: MusicViewModel) {
     fun setAmoled(value: Boolean) = model.setAmoled(value)
     fun setBlurMode(value: com.mytv.mymusic.ui.theme.BlurMode) = model.setBlurMode(value)
     fun setLyricsBackground(value: com.mytv.mymusic.data.LyricsBackgroundMode) = model.setLyricsBackground(value)
-    fun setNotificationLyrics(value: Boolean) = model.setNotificationLyrics(value)
+    fun setNotificationLyricsMode(value: com.mytv.mymusic.data.NotificationLyricsMode) =
+        model.setNotificationLyricsMode(value)
     fun setFloatingLyricsEnabled(value: Boolean) = model.setFloatingLyricsEnabled(value)
     fun setFloatingLyricsLocked(value: Boolean) = setFloatingLyricsStyle { it.copy(locked = value) }
     fun setFloatingLyricsStyle(transform: (com.mytv.mymusic.data.FloatingLyricsStyle) -> com.mytv.mymusic.data.FloatingLyricsStyle) =
         model.setFloatingLyricsStyle(transform)
+    fun setPlaybackIslandMode(value: PlaybackIslandMode) = model.setPlaybackIslandMode(value)
     fun setFloatingLyricsColor(textColor: Int? = null, secondaryColor: Int? = null) =
         model.setFloatingLyricsColor(textColor, secondaryColor)
     fun setFloatingLyricsFontScale(value: Float) = model.setFloatingLyricsFontScale(value)

@@ -65,6 +65,25 @@ enum class LyricsBackgroundMode { Off, Ambient, Reactive }
 private fun String?.toLyricsBackgroundMode(): LyricsBackgroundMode =
     LyricsBackgroundMode.entries.firstOrNull { it.name == this } ?: LyricsBackgroundMode.Ambient
 
+/** 系统媒体播放条歌词：关闭，或用当前歌词替换歌名 / 歌手名。 */
+enum class NotificationLyricsMode { Off, ReplaceTitle, ReplaceArtist }
+
+/** 悬浮播放岛：关闭、原生岛不可用时自动兜底，或始终显示。原生系统岛不受这个开关控制。 */
+enum class PlaybackIslandMode { Off, Auto, AlwaysFloating }
+
+private fun String?.toPlaybackIslandMode(): PlaybackIslandMode =
+    PlaybackIslandMode.entries.firstOrNull { it.name == this } ?: PlaybackIslandMode.Off
+
+private fun String?.toNotificationLyricsMode(): NotificationLyricsMode =
+    NotificationLyricsMode.entries.firstOrNull { it.name == this } ?: NotificationLyricsMode.Off
+
+internal fun resolveNotificationLyricsMode(modeName: String?, legacyEnabled: Boolean?): NotificationLyricsMode =
+    when {
+        modeName != null -> modeName.toNotificationLyricsMode()
+        legacyEnabled == true -> NotificationLyricsMode.ReplaceArtist
+        else -> NotificationLyricsMode.Off
+    }
+
 /**
  * 歌词背景“律动”跟拍的幅度：柔和只有光晕和流光跟拍；标准再加上封面弹跳和小节首拍的光环；强烈弹得更明显、每拍都有光环。
  * 旧版存的 Soft / Standard 照常读出。
@@ -88,6 +107,15 @@ enum class LyricSubline { Translation, Romanization, Both }
 
 /** 全屏歌词每首歌换不换动画：固定、随机、按速度。 */
 enum class LyricAutoSwitch { Fixed, Random, Tempo }
+
+/**
+ * Folia 歌词模组铺在歌词下面的背景。上游的内置背景里挑了不晃的几样：
+ * [Latent] 隐现（MeshGradient 加抖动点阵，动态）；[LatentStill] 同一个隐现的第 0 帧，不动；
+ * [Cover] 通用背景的封面雾化层（模糊封面加对角渐变，静止）；[Nomand] 漫游（封面像素画，静止）；
+ * [Geometric] 通用背景的几何图形（缓慢漂移的图形和粒子）；[Solid] 纯色底。
+ * 经典、AMLL、Rush、动感波光这些自己画背景的动画不受影响。
+ */
+enum class StageBackdropStyle { Latent, LatentStill, Cover, Nomand, Geometric, Solid }
 
 /** 按速度换动画的一档：每分钟拍数低于 [maxBpm]（左闭右开，上一档的上限是这一档的下限）时用 [mode]。 */
 @Serializable
@@ -155,6 +183,8 @@ data class LyricStagePrefs(
     val auto: LyricAutoSwitch = LyricAutoSwitch.Fixed,
     val tempoRules: List<TempoRule> = DefaultTempoRules,
     val spectrum: Boolean = false,
+    /** Folia 歌词模组的宿主背景，见 [StageBackdropStyle]。 */
+    val backdrop: StageBackdropStyle = StageBackdropStyle.Latent,
     val subline: LyricSubline = LyricSubline.Translation,
     val pluginSettings: Map<String, Map<String, String>> = emptyMap(),
     val pins: Map<String, String> = emptyMap(),
@@ -382,9 +412,12 @@ class SettingsStore(private val context: Context) {
 /** WebDAV 同步文件上限（MB），默认 4；用户可在同步页调大。 */
 private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val lyricsBackgroundKey = stringPreferencesKey("lyrics_background")
+    // 旧版只存“是否替换歌手名”；新键存三选一，读到旧键时按原行为迁移。
     private val notificationLyricsKey = booleanPreferencesKey("notification_lyrics")
+    private val notificationLyricsModeKey = stringPreferencesKey("notification_lyrics_mode")
     private val floatingLyricsEnabledKey = booleanPreferencesKey("floating_lyrics_enabled")
     private val floatingLyricsStyleKey = stringPreferencesKey("floating_lyrics_style")
+    private val playbackIslandModeKey = stringPreferencesKey("playback_island_mode")
     private val lyriconProviderEnabledKey = booleanPreferencesKey("lyricon_provider_enabled")
     private val lyriconSubscriberEnabledKey = booleanPreferencesKey("lyricon_subscriber_enabled")
     /** Apple Music 匿名歌词走第三方中转（zarz / paxsenix / AMLL）的总开关。 */
@@ -443,6 +476,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val lyricVisualizerMemoryKey = stringPreferencesKey("lyric_visualizer_memory")
     private val lyricPluginSettingsKey = stringPreferencesKey("lyric_plugin_settings")
     private val lyricSpectrumKey = booleanPreferencesKey("lyric_spectrum")
+    private val lyricStageBackdropKey = stringPreferencesKey("lyric_stage_backdrop")
     private val lyricSublineKey = stringPreferencesKey("lyric_subline")
     private val lyricHintSeenKey = booleanPreferencesKey("lyric_visualizer_hint_seen")
     private val lyricRandomPoolKey = stringPreferencesKey("lyric_random_pool")
@@ -495,9 +529,13 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             audioQuality = values[audioQualityKey] ?: "auto",
             showBottomNav = values[showBottomNavKey] ?: true,
             lyricsBackground = values[lyricsBackgroundKey].toLyricsBackgroundMode(),
-            notificationLyrics = values[notificationLyricsKey] ?: false,
+            notificationLyricsMode = resolveNotificationLyricsMode(
+                values[notificationLyricsModeKey],
+                values[notificationLyricsKey],
+            ),
             floatingLyricsEnabled = values[floatingLyricsEnabledKey] ?: false,
             floatingLyricsStyle = floatingLyricsStylePrefs(values),
+            playbackIslandMode = values[playbackIslandModeKey].toPlaybackIslandMode(),
             lyriconProviderEnabled = values[lyriconProviderEnabledKey] ?: true,
             lyriconSubscriberEnabled = values[lyriconSubscriberEnabledKey] ?: false,
             rhythmIntensity = values[rhythmIntensityKey].toRhythmIntensity(),
@@ -597,8 +635,13 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun amoled(value: Boolean) = context.dataStore.edit { it[amoledKey] = value }
     suspend fun blurMode(value: String) = context.dataStore.edit { it[blurModeKey] = value }
     suspend fun lyricsBackground(value: LyricsBackgroundMode) = context.dataStore.edit { it[lyricsBackgroundKey] = value.name }
-    suspend fun notificationLyrics(value: Boolean) = context.dataStore.edit { it[notificationLyricsKey] = value }
+    suspend fun notificationLyricsMode(value: NotificationLyricsMode) = context.dataStore.edit {
+        it[notificationLyricsModeKey] = value.name
+        it.remove(notificationLyricsKey)
+    }
     suspend fun floatingLyricsEnabled(value: Boolean) = context.dataStore.edit { it[floatingLyricsEnabledKey] = value }
+    suspend fun playbackIslandMode(value: PlaybackIslandMode) =
+        context.dataStore.edit { it[playbackIslandModeKey] = value.name }
 
     private fun floatingLyricsStylePrefs(values: Preferences) = runCatching {
         json.decodeFromString<FloatingLyricsStyle>(values[floatingLyricsStyleKey] ?: "")
@@ -929,6 +972,7 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         tempoRules = runCatching { json.decodeFromString<List<TempoRule>>(values[lyricTempoRulesKey] ?: "") }
             .getOrNull()?.takeIf { it.size == DefaultTempoRules.size } ?: DefaultTempoRules,
         spectrum = values[lyricSpectrumKey] ?: false,
+        backdrop = StageBackdropStyle.entries.firstOrNull { it.name == values[lyricStageBackdropKey] } ?: StageBackdropStyle.Latent,
         subline = LyricSubline.entries.firstOrNull { it.name == values[lyricSublineKey] } ?: LyricSubline.Translation,
         pluginSettings = runCatching {
             json.decodeFromString<Map<String, Map<String, String>>>(values[lyricPluginSettingsKey] ?: "{}")
@@ -948,6 +992,7 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         it[lyricVisualizerAutoKey] = value.auto.name
         it[lyricTempoRulesKey] = json.encodeToString(value.tempoRules)
         it[lyricSpectrumKey] = value.spectrum
+        it[lyricStageBackdropKey] = value.backdrop.name
         it[lyricSublineKey] = value.subline.name
         it[lyricPluginSettingsKey] = json.encodeToString(value.pluginSettings)
         it[lyricVisualizerPinsKey] = json.encodeToString(value.pins)
@@ -1303,11 +1348,13 @@ data class AppSettings(
     val audioQuality: String = "auto",
     val showBottomNav: Boolean = true,
     val lyricsBackground: LyricsBackgroundMode = LyricsBackgroundMode.Ambient,
-    /** 系统媒体播放条第二行显示当前歌词（顶掉歌手名）；默认关。 */
-    val notificationLyrics: Boolean = false,
+    /** 系统媒体播放条是否显示当前歌词，以及替换歌名还是歌手名；默认关。 */
+    val notificationLyricsMode: NotificationLyricsMode = NotificationLyricsMode.Off,
     /** 系统悬浮窗歌词；默认关，开启前还要取得系统悬浮窗权限。 */
     val floatingLyricsEnabled: Boolean = false,
     val floatingLyricsStyle: FloatingLyricsStyle = FloatingLyricsStyle(),
+    /** 原生岛优先、悬浮岛兜底；只控制悬浮岛，不关闭系统媒体通知。 */
+    val playbackIslandMode: PlaybackIslandMode = PlaybackIslandMode.Off,
     /** 词幕 Provider 默认开；Subscriber 只在用户主动打开后连接。两项都只存在本机。 */
     val lyriconProviderEnabled: Boolean = true,
     val lyriconSubscriberEnabled: Boolean = false,

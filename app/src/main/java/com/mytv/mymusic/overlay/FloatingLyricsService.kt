@@ -80,6 +80,8 @@ class FloatingLyricsService : Service() {
     private var renderJob: Job? = null
     private var startJob: Job? = null
     private var words = emptyList<FloatingLyricWord>()
+    private var hideControlsAt = Long.MAX_VALUE
+    private var nextPermissionCheckAt = 0L
     private var snapshot: PlaybackSnapshot? = null
     private var shown: FloatingLyricsContent? = null
     /** 设置里导入的歌词字体；换字体时跟着刷新。 */
@@ -536,6 +538,15 @@ class FloatingLyricsService : Service() {
         renderJob = scope.launch {
             while (isActive) {
                 val now = SystemClock.elapsedRealtime()
+                // 撤销权限时系统可能只隐藏窗口；按秒检查，避免每次歌词换句都查权限。
+                if (now >= nextPermissionCheckAt) {
+                    nextPermissionCheckAt = now + 1_000L
+                    if (!hasPermission(this@FloatingLyricsService)) {
+                        reconcileRevokedAccess()
+                        return@launch
+                    }
+                }
+                if (controlsVisible && now >= hideControlsAt) hideControls()
                 val content = floatingLyricsContent(snapshot, now, style.display)
                 render(content, now)
                 delay(floatingLyricsRefreshDelay(snapshot, now, content.nextStartMs, words) ?: break)

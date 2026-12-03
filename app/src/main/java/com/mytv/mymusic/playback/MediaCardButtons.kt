@@ -1,12 +1,14 @@
 package com.mytv.mymusic.playback
 
 import android.os.Bundle
+import androidx.annotation.DrawableRes
 import androidx.media3.session.CommandButton
 import androidx.media3.session.SessionCommand
+import com.mytv.mymusic.R
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -122,7 +124,7 @@ internal suspend fun awaitMediaCardLyricsUnlock(
 }
 
 internal data class MediaCardButtonSpec(
-    val icon: Int,
+    @DrawableRes val iconRes: Int,
     val label: String,
     val slot: Int,
 )
@@ -134,12 +136,12 @@ internal fun mediaCardButtonSpecs(
     locked: Boolean = false,
 ): List<MediaCardButtonSpec> = listOf(
     MediaCardButtonSpec(
-        icon = if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+        iconRes = if (favorite) R.drawable.ic_w_fav else R.drawable.ic_w_fav_outline,
         label = if (favorite) "已收藏" else "收藏",
         slot = CommandButton.SLOT_OVERFLOW,
     ),
     MediaCardButtonSpec(
-        icon = if (floatingLyrics) CommandButton.ICON_SUBTITLES else CommandButton.ICON_SUBTITLES_OFF,
+        iconRes = R.drawable.ic_w_note,
         label = when {
             floatingLyrics && locked -> "解锁桌面歌词"
             floatingLyrics -> "关闭桌面歌词"
@@ -154,15 +156,18 @@ internal fun mediaCardButtons(
     favorite: Boolean,
     floatingLyrics: Boolean,
     locked: Boolean = false,
+    includeLyrics: Boolean = true,
 ): List<CommandButton> =
     mediaCardButtonSpecs(favorite, floatingLyrics, locked).mapIndexedNotNull { index, spec ->
+        if (index == 1 && !includeLyrics) return@mapIndexedNotNull null
         val command = when {
             index == 0 -> favoriteCommand ?: return@mapIndexedNotNull null
             floatingLyrics && locked -> mediaCardUnlockLyricsCommand
             else -> mediaCardLyricsCommand
         }
-        // 使用 Media3 的语义图标，让只显示图标的系统界面也能区分状态。
-        CommandButton.Builder(spec.icon)
+        // 用自定义图标资源，只显示图标的系统界面也能区分收藏与歌词状态。
+        CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+            .setCustomIconResId(spec.iconRes)
             .setSessionCommand(command)
             .setDisplayName(spec.label)
             .setSlots(spec.slot)

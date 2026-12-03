@@ -38,6 +38,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
+import com.google.common.collect.ImmutableList
 import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -50,6 +52,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.mytv.mymusic.MyMusicApp
 import com.mytv.mymusic.R
+import com.mytv.mymusic.overlay.PlaybackIslandService
 import com.mytv.mymusic.data.native.YUNTING_LIVE_HOST
 import com.mytv.mymusic.overlay.FloatingLyricsService
 import com.mytv.mymusic.ui.theme.isTelevision
@@ -72,6 +75,7 @@ class PlaybackService : MediaSessionService() {
     private var crossfade: CrossfadeController? = null
     private var buttonStateJob: Job? = null
     private var advertisedFavoriteCommand: SessionCommand? = null
+    private val notificationActions by lazy { MediaCardNotificationActions(this) }
     /** 两路播放器各自的过渡效果参数（低通 / 高通 / 回声），和音频线程共享。 */
     private val crossfadeParams = arrayOf(CrossfadeParams(), CrossfadeParams())
     private lateinit var mediaSourceFactory: MediaSource.Factory
@@ -82,7 +86,25 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         // 不设置的话媒体通知会用 Media3 自带的小图标（一个圈里的播放键），和品牌图标对不上
         setMediaNotificationProvider(
-            DefaultMediaNotificationProvider(this).apply { setSmallIcon(R.drawable.ic_stat_mymusic) }
+            object : DefaultMediaNotificationProvider(this) {
+                override fun addNotificationActions(
+                    session: MediaSession,
+                    mediaButtons: ImmutableList<CommandButton>,
+                    builder: NotificationCompat.Builder,
+                    actionFactory: MediaNotification.ActionFactory,
+                ): IntArray = super.addNotificationActions(
+                    session, mediaButtons, builder,
+                    object : MediaNotification.ActionFactory by actionFactory {
+                        override fun createCustomActionFromCustomCommandButton(
+                            session: MediaSession, button: CommandButton,
+                        ): NotificationCompat.Action {
+                            val action = actionFactory.createCustomActionFromCustomCommandButton(session, button)
+                            return NotificationCompat.Action.Builder(action.iconCompat, action.title,
+                                notificationActions.pendingIntent(session.id, requireNotNull(button.sessionCommand))).build()
+                        }
+                    },
+                )
+            }.apply { setSmallIcon(R.drawable.ic_stat_mymusic) }
         )
         val app = application as? MyMusicApp
         val cache = app?.mediaCache
@@ -134,50 +156,45 @@ class PlaybackService : MediaSessionService() {
                 val drm = mediaItem.localConfiguration?.drmConfiguration
                 if (drm?.scheme != C.WIDEVINE_UUID) return@setDrmSessionManagerProvider DrmSessionManager.DRM_UNSUPPORTED
                 val uri = drm.licenseUri?.toString().orEmpty()
-                val params = AppleWidevineDrmCallback.parseQuery(uri)
-                AppLog.i(
-                    "PlaybackDrm",
-                    "建 Widevine session manager adamId=${params["adamId"]} pssh=${params["pssh"]?.length ?: 0}B",
-                )
-                if (drmInfoLogged.compareAndSet(false, true)) {
-                    // 真机上 4003 的排查线索：L1 设备会要求硬件安全解码器。
-                    // 每个属性单独取，某个属性不支持不影响其它几项。
-                    val secureAac = AppleWidevineDrmCallback.hasSecureDecoder("audio/mp4a-latm")
-                    runCatching {
-                        val md = androidx.media3.exoplayer.drm.FrameworkMediaDrm.newInstance(C.WIDEVINE_UUID)
-                        try {
-                            fun prop(name: String) = runCatching {
-                                md.getPropertyString(name)
-                            }.getOrElse { "<${it.message?.take(40)}>" }
-                            AppLog.i(
-                                "PlaybackDrm",
-                                "CDM vendor=${prop("vendor")} version=${prop("version")} level=${prop("securityLevel")} " +
-                                    "安全AAC解码器=$secureAac",
-                            )
-                        } finally {
-                            md.release()
-                        }
-                    }.onFailure { AppLog.w("PlaybackDrm", "CDM 信息读取失败: ${it.message}") }
-                }
+                if (drmInfoLogged.compareAndSet(false, true)) logDrmInfo()
                 synchronized(drmLock) {
                     drmManagers.getOrPut(uri) {
-                        DefaultDrmSessionManager.Builder()
-                            // 清单里两把 key 各保各的段：默认 key 保开头 30s 左右，轮换 key
-                            // 保正片。过界时两把 key 要同时在，所以开多会话。
-                            .setMultiSession(true)
-                            // L1 设备的明文只交给安全解码器，详见 provider 的注释
-                            .setUuidAndExoMediaDrmProvider(
-                                C.WIDEVINE_UUID,
-                                AppleWidevineDrmCallback.SECURE_IF_AVAILABLE_PROVIDER,
+                        if (SpotifyWidevineDrmCallback.isSpotifyLicenseUri(uri)) {
+                            // Spotify 整曲：凭据由 provider 取流时写进 SpotifyDrmSession，
+                            // 这里只按曲目建会话管理器（同一首重放不重复建）。
+                            val trackId = SpotifyWidevineDrmCallback.trackIdFrom(uri)
+                            AppLog.i("PlaybackDrm", "建 Spotify Widevine session manager track=$trackId")
+                            DefaultDrmSessionManager.Builder()
+                                .setMultiSession(true)
+                                .setUuidAndExoMediaDrmProvider(
+                                    C.WIDEVINE_UUID,
+                                    SpotifyWidevineDrmCallback.MEDIA_DRM_PROVIDER,
+                                )
+                                .build(SpotifyWidevineDrmCallback(trackId))
+                        } else {
+                            val params = AppleWidevineDrmCallback.parseQuery(uri)
+                            AppLog.i(
+                                "PlaybackDrm",
+                                "建 Widevine session manager adamId=${params["adamId"]} pssh=${params["pssh"]?.length ?: 0}B",
                             )
-                            .build(
-                            AppleWidevineDrmCallback(
-                                cookieProvider = { AppleSession.cookie },
-                                adamId = params["adamId"].orEmpty(),
-                                pssh = params["pssh"].orEmpty(),
-                                isLibrary = params["library"] == "1",
-                            ),
-                        )
+                            DefaultDrmSessionManager.Builder()
+                                // 清单里两把 key 各保各的段：默认 key 保开头 30s 左右，轮换 key
+                                // 保正片。过界时两把 key 要同时在，所以开多会话。
+                                .setMultiSession(true)
+                                // L1 设备的明文只交给安全解码器，详见 provider 的注释
+                                .setUuidAndExoMediaDrmProvider(
+                                    C.WIDEVINE_UUID,
+                                    AppleWidevineDrmCallback.SECURE_IF_AVAILABLE_PROVIDER,
+                                )
+                                .build(
+                                    AppleWidevineDrmCallback(
+                                        cookieProvider = { AppleSession.cookie },
+                                        adamId = params["adamId"].orEmpty(),
+                                        pssh = params["pssh"].orEmpty(),
+                                        isLibrary = params["library"] == "1",
+                                    ),
+                                )
+                        }
                     }
                 }
             }
@@ -204,6 +221,26 @@ class PlaybackService : MediaSessionService() {
             .setSessionActivity(openPlayer)
             .build()
         startButtonStateUpdates(app)
+    }
+
+    /** 真机上 4003 的排查线索：L1 设备会要求硬件安全解码器。每个属性单独取，某个不支持不影响其它几项。 */
+    private fun logDrmInfo() {
+        val secureAac = AppleWidevineDrmCallback.hasSecureDecoder("audio/mp4a-latm")
+        runCatching {
+            val md = androidx.media3.exoplayer.drm.FrameworkMediaDrm.newInstance(C.WIDEVINE_UUID)
+            try {
+                fun prop(name: String) = runCatching {
+                    md.getPropertyString(name)
+                }.getOrElse { "<${it.message?.take(40)}>" }
+                AppLog.i(
+                    "PlaybackDrm",
+                    "CDM vendor=${prop("vendor")} version=${prop("version")} level=${prop("securityLevel")} " +
+                        "安全AAC解码器=$secureAac",
+                )
+            } finally {
+                md.release()
+            }
+        }.onFailure { AppLog.w("PlaybackDrm", "CDM 信息读取失败: ${it.message}") }
     }
 
     /**
@@ -297,8 +334,9 @@ class PlaybackService : MediaSessionService() {
 
     private fun publishActualAudio(exo: ExoPlayer, format: Format?) {
         val mediaId = exo.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }
+        val streamUrl = exo.currentMediaItem?.localConfiguration?.uri?.toString().orEmpty()
         AudioFormatStatus.publish(
-            if (mediaId == null || format == null) null else actualAudioFormat(mediaId, format),
+            if (mediaId == null || format == null) null else actualAudioFormat(mediaId, format, streamUrl),
         )
     }
 
@@ -336,15 +374,21 @@ class PlaybackService : MediaSessionService() {
 
     private fun mediaCardCommands(favorite: SessionCommand?): SessionCommands =
         MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
-            add(mediaCardLyricsCommand)
-            add(mediaCardUnlockLyricsCommand)
+            if (!isTelevision()) {
+                add(mediaCardLyricsCommand)
+                add(mediaCardUnlockLyricsCommand)
+            }
             favorite?.let { add(it) }
         }.build()
 
     private fun buttonsFor(mediaId: String?, favoriteCommand: SessionCommand?): List<CommandButton> {
         val app = application as? MyMusicApp
         val favorite = app?.musicViewModel?.isMediaCardFavorite(mediaId) == true
-        return mediaCardButtons(favoriteCommand, favorite, lyricsShowing(), FloatingLyricsService.overlayLocked.value)
+        return mediaCardButtons(
+            favoriteCommand, favorite, lyricsShowing(),
+            locked = FloatingLyricsService.overlayLocked.value,
+            includeLyrics = !isTelevision(),
+        )
     }
 
     private fun refreshMediaButtonPreferences() {
@@ -363,7 +407,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Media3 会把这个 Intent 伪装成内部通知控制器，不能只在 onCustomCommand 校验。
+        if (!notificationActions.accepts(intent)) return START_NOT_STICKY
         val result = super.onStartCommand(intent, flags, startId)
+        (application as? MyMusicApp)?.let { app ->
+            if (app.hasMusicViewModel) app.musicViewModel.syncPlaybackIsland()
+        }
         // 蓝牙耳机、系统媒体控件在 App 没运行时按播放：媒体按键接收器用 startForegroundService 拉起服务，
         // 系统要求几秒内进前台。继续播放要先解析地址，断网时可能放不起来，到时还没进前台就自己收场，不让系统崩掉进程
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON && Build.VERSION.SDK_INT >= 26 && !isPlaybackOngoing()) {
@@ -412,6 +461,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         buttonStateJob?.cancel()
+        PlaybackIslandService.stop(this)
         AudioFormatStatus.publish(null)
         handler.removeCallbacks(foregroundGuard)
         crossfade?.release()
@@ -479,7 +529,13 @@ class PlaybackService : MediaSessionService() {
                                     MediaCardLyricsAction.Unlock -> awaitMediaCardLyricsUnlock(
                                         FloatingLyricsService.overlayAttached, FloatingLyricsService.overlayLocked,
                                     ) { app.settings.floatingLyricsStyle { it.copy(locked = false) } }
-                                    MediaCardLyricsAction.Enable -> app.musicViewModel.applyFloatingLyricsEnabled(true)
+                                    MediaCardLyricsAction.Enable -> {
+                                        // 媒体卡片入口没有设置页的引导，先提示补权限，再由统一状态回写处理
+                                        if (!FloatingLyricsService.hasPermission(app)) {
+                                            android.widget.Toast.makeText(app, "请先在应用内允许悬浮窗权限", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                        app.musicViewModel.applyFloatingLyricsEnabled(true)
+                                    }
                                     MediaCardLyricsAction.Disable -> app.musicViewModel.applyFloatingLyricsEnabled(false)
                                     null -> false
                                 }

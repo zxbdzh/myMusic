@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -63,6 +66,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
@@ -155,7 +159,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * 折叠屏书本姿态、双竖：平板布局按折痕分成左右两页（竖着握的大折叠也走它）；桌面姿态、双横：上看下控的
  * [TabletopPlayer]，控件不自动隐藏。只在播放页本来就开着时换排法，半开不会自己打开播放页。
  *
- * @param sheetOpen 播放页上开着队列或定时面板（换源面板从 [MusicUiState.sourcePickerTrack] 自己判断）：期间不进入空闲。
+ * @param sheetOpen 播放页上开着队列、定时或当前曲音质面板（换源面板从 [MusicUiState.sourcePickerTrack] 自己判断）：期间不进入空闲。
  */
 /**
  * 播放页里请求打开歌词分享的回调。电视控制条和手机「更多」菜单都从这里取，
@@ -203,8 +207,9 @@ fun PlayerScreen(
     var share by remember { mutableStateOf<ShareSession?>(null) }
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
+    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen
     val idle = rememberIdleState(
-        holdAwake = sheetOpen || (animationOpen && !window.isTv) || playlistSong != null || state.sourcePickerTrack != null || tabletop,
+        holdAwake = overlayOpen || tabletop,
         forceIdle = animationOpen && window.isTv,
     )
     // 电视环境模式（全屏歌词页）里快退快进的浮层提示：按左右方向键时显示，1.2 秒淡出
@@ -371,6 +376,9 @@ fun PlayerScreen(
     val onOpenSource: () -> Unit = {
         state.currentTrack?.let { track -> actions.openSource(track, state.canonicalQueue.ifEmpty { listOf(track) }) }
     }
+    val qualityEntry = if (state.canSwitchQuality) {
+        PlayerQualityEntry(state.currentQualityTierLabel) { actions.openQuality() }
+    } else null
     val onFavoriteBurst: () -> Unit = {
         if (!favorite) actions.favorite(song)
         burst++
@@ -450,6 +458,7 @@ fun PlayerScreen(
         val stageCover = if (share != null) Modifier.clearAndSetSemantics {} else Modifier
         // 两个 CompositionLocal 都要带：官方舞台底色与 Latent 状态，本地分享歌词请求也要保留
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
+            LocalPlayerQuality provides qualityEntry,
             LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed },
             LocalShareLyricsRequest provides { openShare() },
             LocalStageBackdrop provides stageBackdrop,
@@ -482,6 +491,7 @@ fun PlayerScreen(
                     seekHint = seekHint,
                     addedToPlaylist = addedToPlaylist,
                     playlistSheetOpen = playlistSong != null,
+                    overlayOpen = overlayOpen,
                     animationSheetOpen = animationOpen,
                     onAddToPlaylist = onAddToPlaylist,
                     onOpenQueue = onOpenQueue,
@@ -690,6 +700,11 @@ internal fun rememberIdleAlpha(idle: IdleState, spec: AnimationSpec<Float> = spr
     return alpha.asState()
 }
 
+internal data class PlayerQualityEntry(val label: String, val open: () -> Unit)
+
+/** 同一播放页里的胶囊、更多菜单和电视控制条共用一个当前曲音质入口。 */
+internal val LocalPlayerQuality = androidx.compose.runtime.staticCompositionLocalOf<PlayerQualityEntry?> { null }
+
 @Composable
 internal fun MoreMenu(
     song: Song,
@@ -702,6 +717,7 @@ internal fun MoreMenu(
     onAddToPlaylist: () -> Unit,
 ) {
     val context = LocalContext.current
+    val quality = LocalPlayerQuality.current
     // 开桌面歌词要先有悬浮窗权限：没有就跳系统授权页，回来再开
     val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (FloatingLyricsService.hasPermission(context)) actions.setFloatingLyricsEnabled(true)
@@ -746,6 +762,13 @@ internal fun MoreMenu(
             // 收起播放页，露出队列海报墙
             DropdownMenuItem(text = { Text("海报墙") }, leadingIcon = { Icon(Icons.Filled.GridView, null) }, onClick = { open = false; actions.openPosterWall() })
             DropdownMenuItem(text = { Text("选择音源") }, leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) }, onClick = { open = false; onOpenSource() })
+            if (quality != null) {
+                DropdownMenuItem(
+                    text = { Text("当前歌曲音质") },
+                    leadingIcon = { Icon(Icons.Filled.HighQuality, null) },
+                    onClick = { open = false; quality.open() },
+                )
+            }
             if (!song.isLive && actions.supportsComments(song)) {
                 DropdownMenuItem(
                     text = { Text("查看评论") },
@@ -900,8 +923,8 @@ private fun Modifier.longPressFirst(onLongPress: () -> Unit): Modifier = pointer
 }
 
 /**
- * 音源胶囊：32dp 高、16dp 圆角，主色圆点 + 平台名 + “· 音质”，右侧小箭头，点开换源面板。
- * 读屏文案沿用音源 chip（含音质 / 顺序 / 首选模式），胶囊上不显示模式。
+ * 音源胶囊：视觉 32dp 高；有当前曲音质入口时左侧换源、右侧切音质，各有 48dp 高触摸热区。
+ * 本地音乐 / 直播没有多档入口，保留原来的单一换源胶囊。电视上这个胶囊只展示，动作走控制条。
  */
 @Composable
 internal fun SourcePill(
@@ -913,33 +936,100 @@ internal fun SourcePill(
     modifier: Modifier = Modifier,
 ) {
     val provider = sourceProvider ?: if (song.url.startsWith("file:")) "本机" else song.source
-    Surface(
-        onClick = onOpenSource,
-        modifier = modifier
-            .height(32.dp)
-            .tvFocusRing(RoundedCornerShape(16.dp))
-            .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Row(
-            Modifier.padding(start = 10.dp, end = 8.dp).clearAndSetSemantics {},
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+    val quality = LocalPlayerQuality.current
+    if (quality == null) {
+        Surface(
+            onClick = onOpenSource,
+            modifier = modifier
+                .height(32.dp)
+                .tvFocusRing(RoundedCornerShape(16.dp))
+                .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
-            ProviderIcon(id = song.source, name = provider, size = 18.dp, corner = 5.dp)
-            Text(provider, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            if (sourceDetail.isNotBlank()) {
-                Text(
-                    "· $sourceDetail",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+            Row(
+                Modifier.padding(start = 10.dp, end = 8.dp).clearAndSetSemantics {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                ProviderIcon(id = song.source, name = provider, size = 18.dp, corner = 5.dp)
+                Text(provider, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                if (sourceDetail.isNotBlank()) {
+                    Text(
+                        "· $sourceDetail",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp))
             }
-            Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp))
+        }
+        return
+    }
+
+    val container = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)
+    val leftShape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+    val rightShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+    val qualityText = quality.label.ifBlank { sourceDetail }.ifBlank { "音质" }
+    Row(modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            onClick = onOpenSource,
+            modifier = Modifier.height(48.dp).tvFocusRing(leftShape)
+                .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
+            shape = leftShape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Box(
+                Modifier.fillMaxHeight().padding(vertical = 8.dp).background(container, leftShape)
+                    .padding(start = 10.dp, end = 8.dp).clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ProviderIcon(id = song.source, name = provider, size = 18.dp, corner = 5.dp)
+                    Text(
+                        provider,
+                        Modifier.widthIn(max = 96.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Box(Modifier.width(1.dp).height(32.dp).background(container), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(1.dp).height(16.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)))
+        }
+        Surface(
+            onClick = quality.open,
+            modifier = Modifier.height(48.dp).tvFocusRing(rightShape)
+                .semantics { contentDescription = "当前音质：$qualityText。点按切换当前歌曲音质" },
+            shape = rightShape,
+            color = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Box(
+                Modifier.fillMaxHeight().padding(vertical = 8.dp).background(container, rightShape)
+                    .padding(start = 8.dp, end = 8.dp).clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        qualityText,
+                        Modifier.widthIn(max = 110.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp))
+                }
+            }
         }
     }
 }

@@ -71,6 +71,8 @@ data class TrackSource(
     /** 组合源的解析缓存键；原生源留空，继续按歌曲 key 缓存。 */
     val resolutionKey: String = "",
     val playbackMethod: PlaybackMethod = PlaybackMethod.Direct,
+    /** 实际取流响应的 level；不能仅凭 FLAC 和码率猜普通无损还是 Hi-Res。 */
+    val actualQuality: String = "",
 ) {
     val playbackKey: String get() = resolutionKey.ifBlank { song.key }
     // 旧聆澜队列把 256 kbps 按 bps 存盘，恢复后也参与码率比较。

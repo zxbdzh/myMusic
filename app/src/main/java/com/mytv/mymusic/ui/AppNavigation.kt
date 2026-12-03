@@ -115,6 +115,7 @@ import com.mytv.mymusic.ui.player.LyricFonts
 import com.mytv.mymusic.ui.player.LyricFontRuntime
 import com.mytv.mymusic.ui.player.PlayerBottomChrome
 import com.mytv.mymusic.ui.player.PlayerScreen
+import com.mytv.mymusic.ui.player.QualityPickerSheet
 import com.mytv.mymusic.ui.player.QueueSheet
 import com.mytv.mymusic.ui.player.rememberScreenReaderOn
 import com.mytv.mymusic.ui.player.SleepTimerSheet
@@ -556,7 +557,7 @@ fun MyMusicApp(model: MusicViewModel) {
                         onClose = actions::closePlayer,
                         onOpenQueue = { queueOpen = true },
                         onOpenTimer = { timerOpen = true },
-                        sheetOpen = queueOpen || timerOpen,
+                        sheetOpen = queueOpen || timerOpen || state.qualityPicker.open,
                         lyricsRequest = lyricsRequest,
                         onLyricsRequestHandled = model::consumeLyricsView,
                     )
@@ -616,6 +617,9 @@ fun MyMusicApp(model: MusicViewModel) {
             onOpenAccounts = { openSettings("settings/accounts") },
             onConnectWebDav = { nav.navigate(com.mytv.mymusic.ui.local.localWebDavRoute(app)) { launchSingleTop = true } },
         )
+        if (state.qualityPicker.open) {
+            if (covered) PlayerTheme { QualityPickerSheet(state, actions) } else QualityPickerSheet(state, actions)
+        }
         if (state.sourcePickerTrack != null) {
             // 从播放页、海报墙打开时沿用它们的深色配色
             if (covered) PlayerTheme { SourcePickerSheet(state, actions) } else SourcePickerSheet(state, actions)

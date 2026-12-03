@@ -64,10 +64,10 @@ class MediaCardButtonsTest {
         assertEquals("关闭桌面歌词", on[1].label)
         // OVERFLOW 按偏好顺序追加；系统上一首、播放/暂停、下一首仍由播放器命令提供。
         assertEquals(listOf(CommandButton.SLOT_OVERFLOW, CommandButton.SLOT_OVERFLOW), off.map { it.slot })
-        assertEquals(CommandButton.ICON_HEART_UNFILLED, off[0].icon)
-        assertEquals(CommandButton.ICON_HEART_FILLED, on[0].icon)
-        assertEquals(CommandButton.ICON_SUBTITLES_OFF, off[1].icon)
-        assertEquals(CommandButton.ICON_SUBTITLES, on[1].icon)
+        assertEquals(R.drawable.ic_w_fav_outline, off[0].iconRes)
+        assertEquals(R.drawable.ic_w_fav, on[0].iconRes)
+        assertEquals(R.drawable.ic_w_note, off[1].iconRes)
+        assertEquals(R.drawable.ic_w_note, on[1].iconRes)
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.mytv.mymusic.ui.settings
 
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
@@ -109,6 +111,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
@@ -123,11 +126,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mytv.mymusic.ui.components.AppDialog
 import coil3.compose.AsyncImage
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.mytv.mymusic.aggregate.MatchStrictness
 import com.mytv.mymusic.aggregate.PlaybackMode
 import com.mytv.mymusic.data.CrossfadeAnimation
 import com.mytv.mymusic.data.CrossfadeMode
 import com.mytv.mymusic.data.HapticStrength
+import com.mytv.mymusic.data.PlaybackIslandMode
 import com.mytv.mymusic.data.native.AudioQuality
 import com.mytv.mymusic.data.ProviderInfo
 import com.mytv.mymusic.data.lx.LxPlatform
@@ -135,6 +141,9 @@ import com.mytv.mymusic.data.lx.LxSources
 import com.mytv.mymusic.data.playreport.PlayReportHub
 import com.mytv.mymusic.playback.AutomixPlanner
 import com.mytv.mymusic.playback.PlayerVolumeState
+import com.mytv.mymusic.overlay.PlaybackIslandService
+import com.mytv.mymusic.overlay.PlaybackIslandSupport
+import com.mytv.mymusic.overlay.floatingIslandRequested
 import com.mytv.mymusic.ui.AccountProfile
 import com.mytv.mymusic.ui.Cover
 import com.mytv.mymusic.ui.adaptive.DialogAvoidsFold
@@ -162,6 +171,7 @@ import com.mytv.mymusic.ui.formatBytes
 import com.mytv.mymusic.ui.providerName
 import com.mytv.mymusic.ui.player.stage.tvSliderKeys
 import com.mytv.mymusic.ui.theme.BlurMode
+import com.mytv.mymusic.ui.theme.isTelevision
 import com.mytv.mymusic.ui.theme.BrandSeed
 import com.mytv.mymusic.ui.theme.ColorSource
 import com.mytv.mymusic.ui.theme.CustomSeedSwatches
@@ -676,7 +686,7 @@ private val QUALITY_PREFERENCE_OPTIONS = listOf(
     AudioQuality.Master,
 )
 
-/** 播放与换源：换源模式按钮组、平台顺序入口、匹配选项。 */
+/** 播放与换源：播放岛、换源模式按钮组、平台顺序入口、匹配选项。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaybackSettingsScreen(
@@ -693,10 +703,85 @@ internal fun PlaybackSettingsScreen(
     val pinnable = searchable + listOfNotNull(lxProvider.takeIf { lxRecords.isNotEmpty() })
     val priority = aggregation.priorityFor(searchable.map { it.id } + LxPlatform.PROVIDER_ID)
     var editingCard by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val television = remember(context) { context.isTelevision() }
+    val nativeIsland = remember(context) { PlaybackIslandSupport.detect(context) }
+    var islandOverlayGranted by remember { mutableStateOf(PlaybackIslandService.hasPermission(context)) }
+    var pendingIslandModeName by rememberSaveable { mutableStateOf("") }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        islandOverlayGranted = PlaybackIslandService.hasPermission(context)
+    }
+    val islandPermissionPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        islandOverlayGranted = PlaybackIslandService.hasPermission(context)
+        val pending = PlaybackIslandMode.entries.firstOrNull { it.name == pendingIslandModeName }
+        pendingIslandModeName = ""
+        if (pending != null) actions.setPlaybackIslandMode(pending)
+    }
+    val selectIslandMode: (PlaybackIslandMode) -> Unit = { mode ->
+        val needsPermission = floatingIslandRequested(mode, nativeIsland.supported, television) && !islandOverlayGranted
+        if (needsPermission) {
+            pendingIslandModeName = mode.name
+            runCatching { islandPermissionPicker.launch(PlaybackIslandService.permissionIntent(context)) }
+                .onFailure {
+                    pendingIslandModeName = ""
+                    actions.setPlaybackIslandMode(mode)
+                }
+        } else {
+            actions.setPlaybackIslandMode(mode)
+        }
+    }
+    val islandNeedsPermission = floatingIslandRequested(state.playbackIslandMode, nativeIsland.supported, television) &&
+        !islandOverlayGranted
     SettingsPage(SettingsSection.Playback, embedded, onBack) {
         item(key = "volumeHead", contentType = "sectionHeader") { SectionLabel("播放音量") }
         item(key = "volume", contentType = "slider") {
             PlayerVolumeCard(state.playerVolume) { actions.setPlayerVolume(it) }
+        }
+        if (!television) {
+            item(key = "islandHead", contentType = "sectionHeader") { SectionLabel("播放岛") }
+            item(key = "islandMode", contentType = "toggleGroup") {
+                ConnectedToggleGroup(
+                    options = PlaybackIslandMode.entries,
+                    selected = state.playbackIslandMode,
+                    onSelect = selectIslandMode,
+                    label = {
+                        when (it) {
+                            PlaybackIslandMode.Off -> "关闭"
+                            PlaybackIslandMode.Auto -> "自动"
+                            PlaybackIslandMode.AlwaysFloating -> "始终悬浮"
+                        }
+                    },
+                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                )
+            }
+            item(key = "islandStatus", contentType = "settingRow") {
+                ListRow(
+                    title = "当前显示方式",
+                    index = 0,
+                    count = 1,
+                    onClick = if (islandNeedsPermission) {
+                        { selectIslandMode(state.playbackIslandMode) }
+                    } else null,
+                    icon = Icons.Filled.MusicNote,
+                    value = when {
+                        state.playbackIslandMode == PlaybackIslandMode.Off -> "悬浮岛关闭"
+                        nativeIsland.supported && state.playbackIslandMode == PlaybackIslandMode.Auto -> nativeIsland.kind.label
+                        islandNeedsPermission -> "待授权"
+                        else -> "悬浮岛"
+                    },
+                    summary = when {
+                        state.playbackIslandMode == PlaybackIslandMode.Off ->
+                            "支持原生岛的设备仍会通过系统媒体通知自动上岛"
+                        nativeIsland.supported && state.playbackIslandMode == PlaybackIslandMode.Auto ->
+                            "已检测到${nativeIsland.kind.label}；若系统没有显示，可切换为始终悬浮"
+                        islandNeedsPermission ->
+                            "需要“显示在其他应用上层”权限，点按这里打开系统授权页面"
+                        else ->
+                            "在状态栏下方显示封面、歌曲和进度；点一下展开控制，再点歌曲返回播放页"
+                    },
+                    showChevron = islandNeedsPermission,
+                )
+            }
         }
         item(key = "crossHead", contentType = "sectionHeader") { SectionLabel("切歌过渡") }
         item(key = "crossSwitch", contentType = "switch") {
@@ -791,7 +876,7 @@ internal fun PlaybackSettingsScreen(
                 }
                 SettingsNote(
                     "锁了档位就只取那一档；平台给不了（没上架、账号没有会员）时先换平台，仍不行才退回自动档。" +
-                        "各平台能选哪些档取决于当前账号和使用的播放方式。",
+                        "各平台能选哪些档取决于当前账号和使用的播放方式；Spotify 未登录时只有试听片段，登录后可听整曲。",
                 )
             }
         }
@@ -1906,6 +1991,10 @@ private fun PasswordLoginDialog(
 
 /** 个别平台的 Cookie 有固定格式，按平台给提示；没有特殊要求的用通用说明。 */
 private fun cookieHint(provider: ProviderInfo): String = when (provider.id) {
+    // 整曲走网页播放器那条链路，登录态由 sp_dc 决定；没有它只能放 30 秒试听。
+    "spotify" -> "粘贴 open.spotify.com 登录后的网页 Cookie（从浏览器开发者工具复制整条即可，至少要有 sp_dc）。" +
+        "不登录也能搜索、看歌单和播放 30 秒试听；登录后整曲经本机 Widevine 授权播放。" +
+        "走的是网页播放器的非公开接口，只用自己的账号，存在被 Spotify 限制的风险。"
     // Apple 的歌词在 /songs/{id}/lyrics 子资源上，只有带 media-user-token 才返回；
     // 商店还要和歌曲所属目录一致，中国区账号需要显式声明 storefront。
     "apple" -> "粘贴 Apple Music 网页版的 Cookie，必须包含 media-user-token，否则拿不到歌词。" +
@@ -2266,6 +2355,7 @@ fun LicensesScreen(onBack: () -> Unit, embedded: Boolean = false) {
         "music-lib" to "平台能力来源。当前纳入 commit 90b2942，保留 Go 源码用于移植参考与许可证说明。",
         "music-lib / Kotlin 移植" to "使用 OkHttp、原生加密工具与 Kotlin 实现，不引入 GoMobile、AAR 或额外后端。",
         "music-lib / Spotify" to "Spotify 平台的匿名 Web Player 检索、公开嵌入与榜单镜像兜底、Web API 客户端凭据流程均移植自 music-lib 的 spotify 包（AGPL-3.0）。",
+        "MySpotify / Spotify 整曲" to "登录态 Web Player 取加密 HLS、Widevine 授权端点与请求头、按 init 段判定 cenc/cbcs 均对照 MySpotify 的 media.go / account.go 实现（AGPL-3.0）；解码与密钥始终由设备自带的 CDM 处理。",
         "music-lib / 音质阶梯" to "各平台的可选音质档位、码率标签与「不静默降档」判定移植自 music-lib 的 model/quality.go 与各平台 quality.go（AGPL-3.0）。",
         "SodaM / libresoda" to "汽水签名服务协议（POST /sign、GET /config、x-helios / x-medusa）、取流链路与加密流解密逻辑的来源（AGPL-3.0）。应用默认连接 SodaM 的公共签名服务，可在设置里换成自建实例。",
         "MHub / music.op.wiki" to "YouTube Music 的音频准备接口来源：MHub 公开实例（AGPL-3.0）。应用只调用它的 HTTP API，不打包其代码；音频由服务端逐首准备，客户端按它的限流要求串行请求。",

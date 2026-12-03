@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 仅调试构建：给聚合漫游卡片做一个可截图的入口，不进入 release。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".debug.AggregateCardPreviewActivity"
+            android:exported="true"
+            android:label="聚合漫游卡片预览" />
+    </application>
+</manifest>

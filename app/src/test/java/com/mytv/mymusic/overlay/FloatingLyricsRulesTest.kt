@@ -4,7 +4,9 @@ import android.view.WindowManager.LayoutParams
 import com.mytv.mymusic.data.FloatingLyricsDisplay
 import com.mytv.mymusic.data.FloatingLyricsStyle
 import com.mytv.mymusic.data.Song
+import com.mytv.mymusic.data.migrateFloatingLyricsStyle
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import com.mytv.mymusic.widget.PlaybackSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
@@ -73,6 +75,81 @@ class FloatingLyricsRulesTest {
         assertEquals(1.4f, style.fontScale, 0f)
         assertEquals(FloatingLyricsDisplay.Current, style.display)
         assertFalse(style.locked)
+        assertFalse(style.sublineSwitches)
+        assertFalse(style.showTranslation)
+        assertEquals(1, style.primaryMaxLines)
+        assertEquals(100, style.textAlpha)
+        assertTrue(style.fadeAnimation)
+    }
+
+    @Test
+    fun legacyDisplayMigratesToIndependentSwitchesOnce() {
+        val translation = migrateFloatingLyricsStyle(FloatingLyricsStyle(display = FloatingLyricsDisplay.Translation))
+        assertTrue(translation.sublineSwitches)
+        assertTrue(translation.showTranslation)
+        assertFalse(translation.showNextLine)
+
+        val next = migrateFloatingLyricsStyle(FloatingLyricsStyle(display = FloatingLyricsDisplay.Next))
+        assertTrue(next.showNextLine)
+        assertFalse(next.showTranslation)
+
+        // 已经写过新版开关后，不再让旧的 display 覆盖用户的选择。
+        val explicit = migrateFloatingLyricsStyle(
+            FloatingLyricsStyle(display = FloatingLyricsDisplay.Next, sublineSwitches = true, showTranslation = true),
+        )
+        assertTrue(explicit.showTranslation)
+        assertFalse(explicit.showNextLine)
+    }
+
+    @Test
+    fun newStyleFieldsSurviveJsonRoundTrip() {
+        val style = FloatingLyricsStyle(
+            showTranslation = true,
+            showRomanization = true,
+            showNextLine = true,
+            sublineSwitches = true,
+            primaryMaxLines = 2,
+            textAlpha = 35,
+            fadeAnimation = false,
+        )
+        assertEquals(style, Json.decodeFromString<FloatingLyricsStyle>(Json.encodeToString(style)))
+    }
+
+    @Test
+    fun sublinesFollowIndependentSwitchesAndKeepAtMostTwo() {
+        val track = snapshot("[00:01.00]Hello\n[00:01.00]ni hao\n[00:01.00]哈喽\n[00:03.00]Next")
+        val all = floatingLyricsContent(
+            track, 100,
+            showTranslation = true, showRomanization = true, showNextLine = true,
+        )
+        // 翻译 > 音译 > 下一句，超过两条时下一句让位。
+        assertEquals(listOf("哈喽", "ni hao"), all.secondaries)
+        assertEquals(3_000L, all.lineEndMs)
+
+        val withoutTranslation = floatingLyricsContent(
+            track, 100,
+            showTranslation = false, showRomanization = true, showNextLine = true,
+        )
+        assertEquals(listOf("ni hao", "Next"), withoutTranslation.secondaries)
+
+        // 不传新开关时仍按旧枚举工作。
+        assertEquals(listOf("Next"), floatingLyricsContent(track, 100, FloatingLyricsDisplay.Next).secondaries)
+        assertEquals(listOf("哈喽"), floatingLyricsContent(track, 100, FloatingLyricsDisplay.Translation).secondaries)
+    }
+
+    @Test
+    fun lastLineEndsAtTrackDuration() {
+        assertEquals(10_000L, floatingLyricsContent(snapshot("[00:01.00]Hello"), 100).lineEndMs)
+    }
+
+    @Test
+    fun textAlphaOnlyScalesTheTextColorAndValuesAreClamped() {
+        assertEquals(0x7FFFFFFF, floatingLyricsTextColor(0xFFFFFFFF.toInt(), 50))
+        assertEquals(0x80FFFFFF.toInt(), floatingLyricsTextColor(0x80FFFFFF.toInt(), 100))
+        assertEquals(10, clampFloatingLyricsTextAlpha(0))
+        assertEquals(100, clampFloatingLyricsTextAlpha(999))
+        assertEquals(1, clampFloatingLyricsPrimaryMaxLines(0))
+        assertEquals(2, clampFloatingLyricsPrimaryMaxLines(9))
     }
 
     @Test

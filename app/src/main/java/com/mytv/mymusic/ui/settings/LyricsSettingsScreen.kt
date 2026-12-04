@@ -56,15 +56,17 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.mytv.mymusic.data.CoverShapeChoice
 import com.mytv.mymusic.data.FloatingLyricsAlignment
-import com.mytv.mymusic.data.FloatingLyricsDisplay
+import com.mytv.mymusic.data.FloatingLyricsStyle
 import com.mytv.mymusic.data.LyricSubline
 import com.mytv.mymusic.data.LyricsBackgroundMode
 import com.mytv.mymusic.data.MiniPlayerTarget
@@ -78,6 +80,10 @@ import com.mytv.mymusic.data.TvProgressStyle
 import com.mytv.mymusic.lyricon.LyriconSubscriptionState
 import com.mytv.mymusic.overlay.FloatingLyricsService
 import com.mytv.mymusic.overlay.clampFloatingLyricsFontScale
+import com.mytv.mymusic.overlay.clampFloatingLyricsPrimaryMaxLines
+import com.mytv.mymusic.overlay.clampFloatingLyricsTextAlpha
+import com.mytv.mymusic.overlay.floatingLyricsPrimaryTextSize
+import com.mytv.mymusic.overlay.floatingLyricsSecondaryTextSize
 import com.mytv.mymusic.overlay.FLOATING_LYRICS_WIDTH_RANGE
 import com.mytv.mymusic.ui.MusicActions
 import com.mytv.mymusic.ui.MusicUiState
@@ -433,13 +439,66 @@ internal fun LyricsSettingsScreen(
             item(key = "floatingNote", contentType = "note") {
                 SettingsNote("点一下歌词显示按钮，再点歌词返回 myMusic；按钮几秒后自动隐藏。拖动调整位置并自动记住，撤掉系统权限后歌词会隐藏。")
             }
-            item(key = "floatingDisplay", contentType = "toggleGroup") {
-                ConnectedToggleGroup(
-                    options = FloatingLyricsDisplay.entries,
-                    selected = state.floatingLyricsStyle.display,
-                    onSelect = { value -> actions.setFloatingLyricsStyle { it.copy(display = value) } },
-                    label = { it.label },
-                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+            item(key = "floatingSubline") {
+                SegmentedGroup {
+                    val floating = state.floatingLyricsStyle
+                    SwitchRow(
+                        title = "显示翻译",
+                        checked = floating.showTranslation,
+                        onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(showTranslation = value) } },
+                        index = 0,
+                        count = 3,
+                        summary = "外语歌的译文跟在主行下面。",
+                    )
+                    SwitchRow(
+                        title = "显示罗马音",
+                        checked = floating.showRomanization,
+                        onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(showRomanization = value) } },
+                        index = 1,
+                        count = 3,
+                        summary = "没有罗马音的歌曲自动跳过。",
+                    )
+                    SwitchRow(
+                        title = "显示下一句",
+                        checked = floating.showNextLine,
+                        onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(showNextLine = value) } },
+                        index = 2,
+                        count = 3,
+                        summary = "副行最多两条，按翻译、罗马音、下一句的顺序取。",
+                    )
+                }
+            }
+            item(key = "floatingPrimaryLines") {
+                SwitchRow(
+                    title = "长句双行显示",
+                    checked = state.floatingLyricsStyle.primaryMaxLines >= 2,
+                    onCheckedChange = { value ->
+                        actions.setFloatingLyricsStyle { it.copy(primaryMaxLines = if (value) 2 else 1) }
+                    },
+                    index = 0,
+                    count = 1,
+                    summary = "只影响当前句；关闭时超长句末尾省略。",
+                )
+            }
+            item(key = "floatingAlpha") {
+                val alpha = clampFloatingLyricsTextAlpha(state.floatingLyricsStyle.textAlpha)
+                FloatingLyricsSizeRow("文字透明度 $alpha%", "透明度", alpha == 100) { step ->
+                    actions.setFloatingLyricsStyle {
+                        it.copy(
+                            textAlpha = if (step == 0) 100
+                            else clampFloatingLyricsTextAlpha(it.textAlpha + step * 10),
+                        )
+                    }
+                }
+            }
+            item(key = "floatingFade") {
+                SwitchRow(
+                    title = "切句动画",
+                    checked = state.floatingLyricsStyle.fadeAnimation,
+                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(fadeAnimation = value) } },
+                    index = 0,
+                    count = 1,
+                    summary = "切到下一句时淡入并轻微上移；关闭后直接切换。",
                 )
             }
             item(key = "floatingAlignment", contentType = "toggleGroup") {
@@ -497,6 +556,9 @@ internal fun LyricsSettingsScreen(
                 FloatingLyricsSizeRow("字号 ${floatingLyricsFontScaleLabel(scale)}", "字号", scale == 1f) { step ->
                     actions.setFloatingLyricsFontScale(if (step == 0) 1f else scale + step * 0.1f)
                 }
+            }
+            item(key = "floatingPreview") {
+                FloatingLyricsPreview(state.floatingLyricsStyle)
             }
             item(key = "floatingStyleNote", contentType = "note") {
                 SettingsNote("更改立即生效。拖动后会分别记住横屏和竖屏的位置。")
@@ -751,9 +813,80 @@ private fun FloatingColorSwatch(argb: Int) {
     )
 }
 
+/** 设置页里的紧凑预览：颜色、字号、透明度、宽度、对齐和副行开关都跟着设置实时变。 */
+@Composable
+private fun FloatingLyricsPreview(style: FloatingLyricsStyle) {
+    val primarySize = floatingLyricsPrimaryTextSize(style.fontScale).sp
+    val secondarySize = floatingLyricsSecondaryTextSize(style.fontScale).sp
+    val textColor = previewLyricColor(style.textColor, style.textAlpha)
+    val secondaryColor = previewLyricColor(style.secondaryColor, style.textAlpha)
+    val sampleSecondary = buildList {
+        if (style.showTranslation) add("译文会显示在这一行")
+        if (style.showRomanization) add("romanization sample")
+        if (style.showNextLine) add("下一句就显示在这里")
+    }.take(2)
+    val align = when (style.alignment) {
+        FloatingLyricsAlignment.Start -> TextAlign.Start
+        FloatingLyricsAlignment.Center -> TextAlign.Center
+        FloatingLyricsAlignment.End -> TextAlign.End
+    }
+    val boxAlign = when (style.alignment) {
+        FloatingLyricsAlignment.Start -> Alignment.TopStart
+        FloatingLyricsAlignment.Center -> Alignment.TopCenter
+        FloatingLyricsAlignment.End -> Alignment.TopEnd
+    }
+    Box(
+        Modifier
+            .widthIn(max = 480.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black.copy(alpha = 0.82f))
+            .padding(12.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth(style.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE) / 100f)
+                .align(boxAlign),
+            horizontalAlignment = when (style.alignment) {
+                FloatingLyricsAlignment.Start -> Alignment.Start
+                FloatingLyricsAlignment.Center -> Alignment.CenterHorizontally
+                FloatingLyricsAlignment.End -> Alignment.End
+            },
+        ) {
+            Text(
+                "点亮桌面歌词的逐字效果",
+                fontSize = primarySize,
+                lineHeight = primarySize * 1.18f,
+                color = textColor,
+                fontWeight = FontWeight.Bold,
+                textAlign = align,
+                maxLines = clampFloatingLyricsPrimaryMaxLines(style.primaryMaxLines),
+                overflow = TextOverflow.Ellipsis,
+            )
+            for (line in sampleSecondary) {
+                Text(
+                    line,
+                    fontSize = secondarySize,
+                    color = secondaryColor,
+                    textAlign = align,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** 文字透明度只乘颜色 alpha，和悬浮窗里的处理保持一致。 */
+private fun previewLyricColor(color: Int, alphaPercent: Int): Color {
+    val base = Color(color)
+    return base.copy(alpha = base.alpha * clampFloatingLyricsTextAlpha(alphaPercent) / 100f)
+}
+
 /**
  * 桌面歌词字号：0.7–1.8 倍，一次 0.1。和跟拍校准一样用按钮而不是滑块：电视遥控器上一下一格，
  * 手机上也能点到整档；「默认」回到 1 倍。具体 sp 由悬浮窗自己算，这里只显示百分比。
+ * 透明度也复用这一行，一次 10%。
  */
 @Composable
 private fun FloatingLyricsSizeRow(label: String, field: String, isDefault: Boolean, onStep: (Int) -> Unit) {

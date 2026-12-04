@@ -122,11 +122,14 @@ class FloatingLyricsServiceTest {
         val texts = (0 until root.childCount).mapNotNull { root.getChildAt(it) as? TextView }
         val primary = texts[0] as FloatingKaraokeText
         val secondary = texts[1]
+        val tertiary = texts[2]
 
         assertEquals(1, primary.maxLines)
         assertEquals(1, secondary.maxLines)
+        assertEquals(1, tertiary.maxLines)
         assertEquals(TextUtils.TruncateAt.END, primary.ellipsize)
         assertEquals(TextUtils.TruncateAt.END, secondary.ellipsize)
+        assertEquals(TextUtils.TruncateAt.END, tertiary.ellipsize)
 
         // 窄宽度下主句只排一行，超出部分被省略，而不是折到第二行。
         primary.text = "这是一个用于验证窄宽度下单行省略行为的非常长的歌词内容".repeat(4)
@@ -153,6 +156,14 @@ class FloatingLyricsServiceTest {
         ).apply { isAccessible = true }
         render.invoke(service.get(), FloatingLyricsContent("主句", emptyList(), false, false), 0L)
         assertEquals(View.GONE, secondary.visibility)
+        assertEquals(View.GONE, tertiary.visibility)
+
+        // 两条副行分别落到第二、第三行；副行最多两条由内容层保证。
+        render.invoke(service.get(), FloatingLyricsContent("主句", listOf("译文", "下一句"), false, false), 0L)
+        assertEquals("译文", secondary.text)
+        assertEquals("下一句", tertiary.text)
+        assertEquals(View.VISIBLE, secondary.visibility)
+        assertEquals(View.VISIBLE, tertiary.visibility)
     }
 
     @Test

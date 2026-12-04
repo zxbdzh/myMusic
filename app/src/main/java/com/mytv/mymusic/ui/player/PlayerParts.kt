@@ -103,6 +103,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mytv.mymusic.ui.LyricLine
 import com.mytv.mymusic.ui.ParsedLyrics
+import com.mytv.mymusic.ui.linearWords
+import com.mytv.mymusic.ui.lyricLineEnd
 import com.mytv.mymusic.ui.components.LocalAppWindow
 import com.mytv.mymusic.ui.components.distinctKeys
 import com.mytv.mymusic.ui.components.tvFocusRing
@@ -673,6 +675,7 @@ private fun LyricsColumn(
         ) { index, line ->
             LyricRow(
                 line = line,
+                lineEndMs = lyricLineEnd(line.timeMs, lines.getOrNull(index + 1)?.timeMs, 0),
                 index = index,
                 active = active,
                 synced = lyrics.synced,
@@ -783,6 +786,7 @@ private fun LazyListState.anchorErrorOf(index: Int, anchor: Float): Float? {
 @Composable
 private fun LyricRow(
     line: LyricLine,
+    lineEndMs: Long,
     index: Int,
     active: State<Int>,
     synced: Boolean,
@@ -880,9 +884,23 @@ private fun LyricRow(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(LyricTranslationGap),
         ) {
-            // 逐字数据只用于当前行：其他行保持整行文本，避免列表里出现成倍的字级节点
-            if (current && synced && line.words.isNotEmpty() && position != null) {
-                KaraokeLine(line, position, playing.value, style, weight = LyricWeight, fadeUnsung = true)
+            // 逐字数据只用于当前行：有真实逐字用真实，没有就按整行时长估算，和桌面歌词一致。
+            if (current && synced && position != null) {
+                val karaoke = remember(line, lineEndMs) {
+                    if (line.words.isNotEmpty()) line
+                    else line.copy(words = linearWords(line.text, line.timeMs, lineEndMs))
+                }
+                if (karaoke.words.isNotEmpty()) {
+                    KaraokeLine(karaoke, position, playing.value, style, weight = LyricWeight, fadeUnsung = true)
+                } else {
+                    Text(
+                        line.text,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = style,
+                        fontWeight = LyricWeight,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             } else {
                 Text(
                     line.text,

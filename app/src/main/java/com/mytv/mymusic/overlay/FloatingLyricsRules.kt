@@ -198,3 +198,26 @@ fun floatingLyricsPrimaryTextSize(fontScale: Float): Float = 20f * clampFloating
 
 /** 下面那行（翻译 / 下一句）的字号（sp）：基准 13sp 乘同一个倍率，比例不变。 */
 fun floatingLyricsSecondaryTextSize(fontScale: Float): Float = 13f * clampFloatingLyricsFontScale(fontScale)
+
+/** 文字透明度取值范围；设置页滑块和悬浮窗读数共用。 */
+val FLOATING_LYRICS_TEXT_ALPHA_RANGE = 10..100
+
+fun clampFloatingLyricsTextAlpha(value: Int): Int =
+    value.coerceIn(FLOATING_LYRICS_TEXT_ALPHA_RANGE.first, FLOATING_LYRICS_TEXT_ALPHA_RANGE.last)
+
+/**
+ * 只把透明度乘到文字颜色的 alpha 上；窗口 alpha 仍专门留给锁定穿透判定
+ * （[floatingLyricsWindowAlpha]），两者不能混用。
+ */
+fun floatingLyricsTextColor(color: Int, alphaPercent: Int): Int {
+    val scale = clampFloatingLyricsTextAlpha(alphaPercent) / 100f
+    // 手动取 alpha 分量，避免单元测试里碰到 android.graphics.Color 的框架桩。
+    val alpha = (((color ushr 24) and 0xFF) * scale).toInt().coerceIn(0, 255)
+    return (alpha shl 24) or (color and 0x00FFFFFF)
+}
+
+/** 主行最多 1 行或 2 行；长句换行比横向滚动更稳。 */
+val FLOATING_LYRICS_PRIMARY_MAX_LINES = 1..2
+
+fun clampFloatingLyricsPrimaryMaxLines(value: Int): Int =
+    value.coerceIn(FLOATING_LYRICS_PRIMARY_MAX_LINES.first, FLOATING_LYRICS_PRIMARY_MAX_LINES.last)

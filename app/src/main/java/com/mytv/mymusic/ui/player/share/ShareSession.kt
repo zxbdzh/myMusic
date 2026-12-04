@@ -62,6 +62,12 @@ internal class ShareSession(
     var qrTargetPinned by mutableStateOf(false)
 
     /**
+     * 卡片二维码左上角在卡片里的位置（卡片像素）；空表示右下角默认位。
+     * 只属于这一次分享：拖动后保存，换样式或比例时回到默认位；预览和导出读的是同一个值。
+     */
+    var qrOffset by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
+
+    /**
      * 片段范围（毫秒）。首次进编辑页或换选句时由 [shareClipRange] 重算；
      * [clipSelection] 记住这份范围是按哪一组选句算/确认的，重进编辑页不再无条件覆盖用户拖过的结果。
      */

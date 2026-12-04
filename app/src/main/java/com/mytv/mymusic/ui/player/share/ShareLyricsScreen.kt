@@ -140,6 +140,7 @@ import com.materialkolor.ktx.darken
 import com.materialkolor.ktx.lighten
 import com.mytv.mymusic.data.LyricStagePrefs
 import com.mytv.mymusic.data.LyricSubline
+import com.mytv.mymusic.data.ShareCardAspect
 import com.mytv.mymusic.data.ShareCardCorners
 import com.mytv.mymusic.data.ShareCardPalette
 import com.mytv.mymusic.data.ShareCardShape
@@ -496,7 +497,7 @@ private fun ShareLyricsScreen(
                 withFrameNanos { }
                 snapshotFlow { bg.isRunning || fg.isRunning || corner.isRunning }.first { !it }
                 snapshotFlow { imagesState.value.ready }.first { it }
-                val bitmap = captureLayer(if (prefs.fullScreen) canvasLayer else cardLayer)
+                val bitmap = captureLayer(if (prefs.fullScreen && !prefs.style.mygo) canvasLayer else cardLayer)
                 if (bitmap == null) {
                     snack("卡片还没画好，稍等再试")
                     return@launch
@@ -658,8 +659,21 @@ private fun ShareLyricsScreen(
     BackHandler { requestClose() }
 
     // 预览里的卡片要随时录进图层（导出读图层），三种布局都只放一份
+    // 二维码位置是这一次分享的编辑状态：换样式/比例后卡片高度变了，回到默认位重新避让
+    LaunchedEffect(prefs.style, prefs.aspect) { session.qrOffset = null }
     val preview: @Composable (Modifier) -> Unit = { modifier ->
-        SharePreview(prefs, look, data, images, canvasColor, cardLayer, canvasLayer, modifier)
+        SharePreview(
+            prefs,
+            look,
+            data,
+            images,
+            canvasColor,
+            cardLayer,
+            canvasLayer,
+            session.qrOffset,
+            { session.qrOffset = it },
+            modifier,
+        )
     }
     var editingColor by remember { mutableStateOf<Boolean?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -875,6 +889,7 @@ private fun cardLook(
     player = player,
     // Rush 分享卡这里是 darken(1)，歌词页背景是 darken(2)
     hypnotic = rushGradientColors(container.lighten(2f), container.darken(1f), RUSH_HYPNOTIC_COLORS),
+    aspect = prefs.aspect,
 )
 
 /** 样式条里的一张缩略卡：真卡片，按当前选项（目标值，不跟过渡），不录制。 */
@@ -903,6 +918,7 @@ private fun ThumbCard(
 /**
  * 卡片预览：缩放到放得下（全屏画布不放大），双指放大 1–4 倍、平移夹在内容范围内、双击复位，换样式或开关全屏时复位。
  * 缩放都在录制之外（Rush 原话：ScaledToFit 在摆放时缩放，不影响录进图层的内容）。
+ * [qrOffset] / [onQrOffset] 是二维码在卡片里的位置：手指按在二维码上拖动，位置写回会话，预览和导出一致。
  */
 @Composable
 private fun SharePreview(
@@ -913,6 +929,8 @@ private fun SharePreview(
     canvasColor: Color,
     cardLayer: GraphicsLayer,
     canvasLayer: GraphicsLayer,
+    qrOffset: Offset?,
+    onQrOffset: (Offset) -> Unit,
     modifier: Modifier,
 ) {
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -938,7 +956,7 @@ private fun SharePreview(
                     offset = Offset.Zero
                 })
             }
-            .semantics { contentDescription = "卡片预览，双指放大，双击复位" },
+            .semantics { contentDescription = "卡片预览，双指放大，双击复位，二维码可以拖动" },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -951,8 +969,9 @@ private fun SharePreview(
         ) {
             ScaledToFit(allowUpscale = !prefs.fullScreen) {
                 CardPixels {
-                    ShareCanvas(prefs.fullScreen, canvasColor, canvasLayer) {
-                        ShareCard(data, look, images, Modifier.recordInto(cardLayer))
+                    // 新五款自带固定画幅，不再套 9:16 画布
+                    ShareCanvas(prefs.fullScreen && !prefs.style.mygo, canvasColor, canvasLayer) {
+                        ShareCard(data, look, images, Modifier.recordInto(cardLayer), qrOffset, onQrOffset)
                     }
                 }
             }
@@ -1190,44 +1209,65 @@ private fun ShareOptions(
         }
 
         SectionLabel("配色")
-        ConnectedToggleGroup(
-            options = ShareCardPalette.entries,
-            selected = prefs.palette,
-            onSelect = { palette ->
-                // 在粗糙卡上手动点了配色：离开粗糙卡时不再换回
-                session.paletteBeforeBrat = null
-                onChange(prefs.copy(palette = palette))
-            },
-            label = { it.label },
-            compact = true,
-        )
-        if (prefs.palette == ShareCardPalette.Custom) {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ColorSwatchButton("背景", Color(prefs.customBackground), Modifier.weight(1f)) { onEditColor(false) }
-                ColorSwatchButton("文字", Color(prefs.customContent), Modifier.weight(1f)) { onEditColor(true) }
+        if (prefs.style.mygo) {
+            // 五款的底色取 cardColors 的容器色：鲜艳/柔和是封面色，播放页是页面色，自定义是自选色
+            Text(
+                "这五款跟随当前配色混出纸面和暗底（鲜艳、柔和取封面色，播放页取页面色，自定义用自选色）；画幅固定，不跟圆角和封面形状走。",
+                Modifier.padding(4.dp),
+                fontSize = 12.sp,
+                color = scheme.onSurfaceVariant,
+            )
+            SectionLabel("卡片比例")
+            ConnectedToggleGroup(
+                options = ShareCardAspect.entries,
+                selected = prefs.aspect,
+                onSelect = { onChange(prefs.copy(aspect = it)) },
+                label = { it.label },
+                compact = true,
+            )
+        } else {
+            ConnectedToggleGroup(
+                options = ShareCardPalette.entries,
+                selected = prefs.palette,
+                onSelect = { palette ->
+                    // 在粗糙卡上手动点了配色：离开粗糙卡时不再换回
+                    session.paletteBeforeBrat = null
+                    onChange(prefs.copy(palette = palette))
+                },
+                label = { it.label },
+                compact = true,
+            )
+            if (prefs.palette == ShareCardPalette.Custom) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ColorSwatchButton("背景", Color(prefs.customBackground), Modifier.weight(1f)) { onEditColor(false) }
+                    ColorSwatchButton("文字", Color(prefs.customContent), Modifier.weight(1f)) { onEditColor(true) }
+                }
             }
-        }
 
-        SectionLabel("卡片圆角")
-        ConnectedToggleGroup(ShareCardCorners.entries, prefs.corners, { onChange(prefs.copy(corners = it)) }, { it.label })
+            SectionLabel("卡片圆角")
+            ConnectedToggleGroup(ShareCardCorners.entries, prefs.corners, { onChange(prefs.copy(corners = it)) }, { it.label })
 
-        val noArt = prefs.style == ShareCardStyle.Brat
-        SectionLabel(if (noArt) "封面形状 · 粗糙样式不放封面" else "封面形状") {
-            Text(prefs.shape.label, fontSize = 13.sp, color = scheme.onSurfaceVariant)
+            val noArt = prefs.style == ShareCardStyle.Brat
+            SectionLabel(if (noArt) "封面形状 · 粗糙样式不放封面" else "封面形状") {
+                Text(prefs.shape.label, fontSize = 13.sp, color = scheme.onSurfaceVariant)
+            }
+            ShapeGrid(prefs.shape, Modifier.alpha(if (noArt) 0.38f else 1f)) { onChange(prefs.copy(shape = it)) }
         }
-        ShapeGrid(prefs.shape, Modifier.alpha(if (noArt) 0.38f else 1f)) { onChange(prefs.copy(shape = it)) }
 
         Spacer(Modifier.height(16.dp))
         val rows = buildList<@Composable (Int, Int) -> Unit> {
-            add { i, n ->
-                SwitchRow(
-                    "全屏 9:16",
-                    prefs.fullScreen,
-                    { onChange(prefs.copy(fullScreen = it)) },
-                    i,
-                    n,
-                    summary = "卡片放进 1080×1920 的画布，适合发动态",
-                )
+            // 新五款自带 3:4 / 1:1 画幅，不再套 9:16 全屏画布
+            if (!prefs.style.mygo) {
+                add { i, n ->
+                    SwitchRow(
+                        "全屏 9:16",
+                        prefs.fullScreen,
+                        { onChange(prefs.copy(fullScreen = it)) },
+                        i,
+                        n,
+                        summary = "卡片放进 1080×1920 的画布，适合发动态",
+                    )
+                }
             }
             if (prefs.style == ShareCardStyle.Rushed || prefs.style == ShareCardStyle.AlbumArt) {
                 add { i, n ->
@@ -1287,6 +1327,18 @@ private fun ShareOptions(
                     color = scheme.onSurfaceVariant,
                 )
             }
+            if (qrTarget != ShareQrTarget.Off) {
+                // 拖动过的位置不会自动回去；给一个明确的复位入口（预览里也可以直接再拖）
+                TextButton(onClick = { session.qrOffset = null }, enabled = session.qrOffset != null) {
+                    Text("二维码回到右下角", fontSize = 12.sp)
+                }
+                Text(
+                    "在预览里按住二维码可以拖动；松手会自己避开文字。",
+                    Modifier.padding(start = 4.dp),
+                    fontSize = 11.5.sp,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
         }
         onlineUnavailableNote?.let { note ->
             Text(note, Modifier.padding(top = 12.dp, start = 4.dp), fontSize = 12.sp, color = scheme.onSurfaceVariant)
@@ -1331,6 +1383,7 @@ private fun StyleStrip(
 ) {
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
+    // 所有模板放同一个横向列表，不再按来源分组
     LazyRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

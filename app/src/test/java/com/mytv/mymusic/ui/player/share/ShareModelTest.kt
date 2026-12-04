@@ -106,6 +106,9 @@ class ShareModelTest {
         listOf(ShareCardStyle.Spotify, ShareCardStyle.Rushed, ShareCardStyle.Vertical, ShareCardStyle.Hypnotic, ShareCardStyle.Player).forEach {
             assertEquals(rows, rowsForStyle(it, rows))
         }
+        ShareCardStyle.entries.filter { it.mygo }.forEach {
+            assertEquals(listOf("line 1", "line 3", "line 4"), rowsForStyle(it, rows).map { row -> (row as ShareRow.Line).text })
+        }
     }
 
     @Test
@@ -117,6 +120,8 @@ class ShareModelTest {
         assertEquals("「引言」只用第一句，其余选中的句子不上卡。", unusedLinesNote(ShareCardStyle.Quote, 2))
         assertEquals("「乱排」只用第一句，其余选中的句子不上卡。", unusedLinesNote(ShareCardStyle.Messy, 5))
         assertEquals("「粗糙」只用第一句，其余选中的句子不上卡。", unusedLinesNote(ShareCardStyle.Brat, 2))
+        assertEquals("「极简」用前三句，其余选中的句子不上卡。", unusedLinesNote(ShareCardStyle.Minimal, 4))
+        assertNull(unusedLinesNote(ShareCardStyle.Minimal, 3))
         (1..8).forEach { assertNull(unusedLinesNote(ShareCardStyle.Spotify, it)) }
     }
 

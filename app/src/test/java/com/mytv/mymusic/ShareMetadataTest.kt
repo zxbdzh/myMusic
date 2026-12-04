@@ -163,6 +163,12 @@ class ShareMetadataTest {
         assertEquals("album-art", templateOf(ShareCardStyle.AlbumArt))
         assertEquals("spotify", templateOf(ShareCardStyle.Spotify))
         assertEquals("brat", templateOf(ShareCardStyle.Brat))
+        // 参考 oh my go 的五款复用服务端白名单里的旧桌面模板名
+        assertEquals("minimal", templateOf(ShareCardStyle.Minimal))
+        assertEquals("cinema", templateOf(ShareCardStyle.Cinema))
+        assertEquals("vinyl", templateOf(ShareCardStyle.Vinyl))
+        assertEquals("polaroid", templateOf(ShareCardStyle.Polaroid))
+        assertEquals("ticket", templateOf(ShareCardStyle.Ticket))
     }
 
     @Test

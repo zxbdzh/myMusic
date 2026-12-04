@@ -21,10 +21,28 @@ enum class ShareCardStyle(val label: String, val rushName: String, val lines: In
     Messy("乱排", "Messy", 1),
     Brat("粗糙", "Brat", 1),
     Player("播放页", "本应用", null),
+
+    // 参考 oh-my-go-music 桌面版的五款歌词卡：固定画幅、按封面取色，不跟配色/圆角/封面形状走
+    Minimal("极简", "Minimal", 3),
+    Cinema("电影感", "Cinematic", 3),
+    Vinyl("黑胶", "Vinyl", 3),
+    Polaroid("拍立得", "Polaroid", 3),
+    Ticket("票根", "Ticket", 3),
+    ;
+
+    /** 是否那五款参考 oh-my-go-music 的新卡片。 */
+    val mygo: Boolean
+        get() = this == Minimal || this == Cinema || this == Vinyl || this == Polaroid || this == Ticket
 }
 
 /** 卡片配色：鲜艳 / 柔和是封面色（Rush 的 VIBRANT / MUTED），播放页是 PlayerTheme 的表面色和文字色，自定义是两个色块。 */
 enum class ShareCardPalette(val label: String) { Vibrant("鲜艳"), Muted("柔和"), Player("播放页"), Custom("自定义") }
+
+/**
+ * 参考 oh-mygo-music 的卡片画幅：竖版 3:4、方形 1:1。只对那五款新样式生效，
+ * 原 Rush 样式仍是内容自适应高度。
+ */
+enum class ShareCardAspect(val label: String) { Portrait("竖版 3:4"), Square("方形 1:1") }
 
 /** 卡片圆角：照 Rush，直角 0px、圆角 32px（卡片按 720px 宽排版）。 */
 enum class ShareCardCorners(val label: String, val px: Int) { Square("直角", 0), Rounded("圆角", 32) }
@@ -51,6 +69,8 @@ data class SharePrefs(
     val palette: ShareCardPalette = ShareCardPalette.Vibrant,
     val corners: ShareCardCorners = ShareCardCorners.Rounded,
     val shape: ShareCardShape = ShareCardShape.Cookie12,
+    /** 新样式的画幅；原样式忽略。 */
+    val aspect: ShareCardAspect = ShareCardAspect.Portrait,
     /** 卡片放进 1080×1920 的画布（Rush 的全屏分享）。 */
     val fullScreen: Boolean = false,
     /** 每句下面带一行副行（翻译 / 罗马音，和全屏歌词同一份）。 */
@@ -74,6 +94,7 @@ object SharePrefsCodec {
     val palette = stringPreferencesKey("share_palette")
     val corners = stringPreferencesKey("share_corners")
     val shape = stringPreferencesKey("share_shape")
+    val aspect = stringPreferencesKey("share_aspect")
     val fullScreen = booleanPreferencesKey("share_full")
     val translation = booleanPreferencesKey("share_translation")
     val textFormat = stringPreferencesKey("share_text_format")
@@ -89,6 +110,7 @@ object SharePrefsCodec {
             palette = enumOr(values[palette], defaults.palette),
             corners = enumOr(values[corners], defaults.corners),
             shape = enumOr(values[shape], defaults.shape),
+            aspect = enumOr(values[aspect], defaults.aspect),
             fullScreen = values[fullScreen] ?: defaults.fullScreen,
             translation = values[translation] ?: defaults.translation,
             textFormat = enumOr(values[textFormat], defaults.textFormat),
@@ -103,6 +125,7 @@ object SharePrefsCodec {
         values[palette] = value.palette.name
         values[corners] = value.corners.name
         values[shape] = value.shape.name
+        values[aspect] = value.aspect.name
         values[fullScreen] = value.fullScreen
         values[translation] = value.translation
         values[textFormat] = value.textFormat.name

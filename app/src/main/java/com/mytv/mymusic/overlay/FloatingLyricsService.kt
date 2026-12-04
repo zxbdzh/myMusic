@@ -231,6 +231,7 @@ class FloatingLyricsService : Service() {
     private fun applyPrimaryTextColor() {
         primaryText?.setTextColor(floatingLyricsTextColor(primaryTextColor(), style.textAlpha))
     }
+
     private fun applyWindowLock(params: WindowManager.LayoutParams) {
         val maximumOpacity = if (style.locked && Build.VERSION.SDK_INT >= 31) {
             getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch

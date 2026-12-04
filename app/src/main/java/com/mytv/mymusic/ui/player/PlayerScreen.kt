@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
@@ -745,6 +746,7 @@ internal fun MoreMenu(
                 if (floatingLyricsLocked) {
                     DropdownMenuItem(
                         text = { Text("解锁桌面歌词") },
+                        leadingIcon = { Icon(Icons.Filled.LockOpen, null) },
                         onClick = { open = false; actions.setFloatingLyricsLocked(false) },
                     )
                 }

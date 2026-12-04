@@ -11,8 +11,10 @@
 - APK 输出命名为 `myMusic-<versionName>.apk`（如 `myMusic-1.0.apk`），格式与 myDV
   （`myDV-$appVersionName.apk`）一致，在 `app/build.gradle.kts` 的
   `androidComponents.onVariants` 里统一设置。
-- 版本号策略：`versionName` 固定，`versionCode` 取 `VERSION_CODE` 环境变量；
-  CI 用 `v<versionName>.<versionCode>` 标签区分每次发布。
+- 版本号策略：fork 用自己的 `versionName`（如 `1.1.1`，每次发版手动递增最后一位），
+  `versionCode` 取 `VERSION_CODE` 环境变量；CI 用 `coexist-v<versionName>.<versionCode>`
+  标签区分每次发布。Android 只按 `versionCode` 判断能否升级，`versionName` 仅用于展示和文件名，
+  不跟官方 `1.1` 保持一致、也不影响包名和签名。
 - `.github/workflows/build.yml` 以通配取 APK、下载 URL 由实际文件名推导，
   改名不影响发布流程。
 - 应用内更新的下载落地文件名为 `myMusic-<versionName>.apk`
@@ -61,3 +63,6 @@
   避免重复发包或撞号；官方 `release` 仍只在 `mytv-android/myMusic` 上跑。
 - fork 需要配置 `SIGNING_PROPERTIES`、`SIGN_KEY` 两个 secret。当前 fork 使用与本机
   107 共存包一致的 debug.keystore 签名，保证能覆盖安装；缺任一项会直接失败。
+- 发布说明固定写在 `docs/release/coexist-v<versionName>.md`：正文进 GitHub Release，
+  末尾 `## 应用内更新 notes` 下的 JSON 数组进 `update.json` 的 `notes`。缺文件或数组不合法时
+  CI 直接失败，不再拿提交标题当更新说明。发版前先补这个文件，只写用户可感知的变化和必要操作。

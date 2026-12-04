@@ -263,6 +263,25 @@ jobs:
           published_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           # 下载地址与 UpdateRepository 的 update.json 解析规则一致：本仓库 latest Release 的资产
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${name}"
+          # 发布说明按版本维护在 docs/release/coexist-v<versionName>.md：正文进 Release，
+          # 末尾「应用内更新 notes」的 JSON 数组进 update.json。缺文件或数组不合法就直接失败，
+          # 避免退回把提交标题当更新说明（应用内只看得到一行 commit message）。
+          notes_file="docs/release/coexist-v${version}.md"
+          [ -f "$notes_file" ] || {
+            echo "::error::缺少发布说明 $notes_file，先补写用户可见更新说明再发版"
+            exit 1
+          }
+          awk '/^## 应用内更新 notes/{exit} {print}' "$notes_file" > dist/release-notes.md
+          notes=$(awk '
+            /^## 应用内更新 notes/ { section=1; next }
+            section && /^```json/ { block=1; next }
+            block && /^```/ { exit }
+            block { print }
+          ' "$notes_file")
+          if [ -z "$notes" ] || ! printf '%s' "$notes" | jq -e 'type == "array" and length > 0' > /dev/null 2>&1; then
+            echo "::error::$notes_file 缺少「应用内更新 notes」JSON 数组"
+            exit 1
+          fi
           jq -n \
             --arg schema "mymusic.update" \
             --arg channel "stable" \
@@ -273,25 +292,9 @@ jobs:
             --arg url "$url" \
             --argjson size "$size" \
             --arg sha "$sha" \
-            --arg note "$(git log -1 --pretty=%s)" \
-            '{schema:$schema,channel:$channel,versionCode:$versionCode,versionName:$versionName,tag:$tag,publishedAt:$publishedAt,minSdk:23,apk:{url:$url,size:$size,sha256:$sha},notes:[$note]}' > dist/update.json
+            --argjson notes "$notes" \
+            '{schema:$schema,channel:$channel,versionCode:$versionCode,versionName:$versionName,tag:$tag,publishedAt:$publishedAt,minSdk:23,apk:{url:$url,size:$size,sha256:$sha},notes:$notes}' > dist/update.json
           echo "$sha  $name" > dist/update.apk.sha256
-          {
-            echo "共存包（com.mytv.mymusic.coexist），可与官方包同时安装。versionCode ${code}。"
-            echo
-            echo "应用内更新读取本仓库的 update.json，校验 SHA-256、包名与版本号后再交给系统安装器。"
-            echo
-            echo "## 更新内容"
-            echo
-            prev=$(git tag --list 'coexist-v*' --sort=-v:refname | head -1)
-            if [ -n "$prev" ]; then
-              git log --no-merges --pretty=format:'- %s (`%h`)' "$prev..HEAD"
-              echo
-            else
-              git log --no-merges --pretty=format:'- %s (`%h`)'
-            fi
-            echo
-          } > dist/release-notes.md
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "code=$code" >> "$GITHUB_OUTPUT"

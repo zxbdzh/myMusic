@@ -79,7 +79,10 @@ $env:VERSION_CODE = "$VersionCode"
 & (Join-Path $root 'gradlew.bat') :app:assembleCoexistRelease --console=plain
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$apk = Join-Path $root 'app\build\outputs\release\myMusic-1.1-coexist.apk'
-$file = Get-Item $apk
+# 版本号会随发版变化，不写死 APK 文件名
+$apk = Get-ChildItem (Join-Path $root 'app\build\outputs\release') -Filter 'myMusic-*-coexist.apk' |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $apk) { throw '没找到共存包产物' }
+$file = $apk
 Write-Host "`n共存包已生成：$($file.FullName)"
 Write-Host "versionCode $VersionCode · $([Math]::Round($file.Length / 1MB, 1)) MB"

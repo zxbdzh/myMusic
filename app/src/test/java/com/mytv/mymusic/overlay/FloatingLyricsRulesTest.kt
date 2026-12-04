@@ -4,14 +4,18 @@ import android.view.WindowManager.LayoutParams
 import com.mytv.mymusic.data.FloatingLyricsDisplay
 import com.mytv.mymusic.data.FloatingLyricsStyle
 import com.mytv.mymusic.data.Song
+import com.mytv.mymusic.data.migrateFloatingLyricsStyle
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import com.mytv.mymusic.widget.PlaybackSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.pow
 
 class FloatingLyricsRulesTest {
     @Test
@@ -73,6 +77,114 @@ class FloatingLyricsRulesTest {
         assertEquals(1.4f, style.fontScale, 0f)
         assertEquals(FloatingLyricsDisplay.Current, style.display)
         assertFalse(style.locked)
+        assertFalse(style.sublineSwitches)
+        assertFalse(style.showTranslation)
+        assertEquals(1, style.primaryMaxLines)
+        assertEquals(100, style.textAlpha)
+        assertTrue(style.fadeAnimation)
+        // 旧配置和新安装默认固定色，不会被悄悄切换成跟随封面
+        assertFalse(style.followCoverColor)
+    }
+
+    @Test
+    fun legacyDisplayMigratesToIndependentSwitchesOnce() {
+        val translation = migrateFloatingLyricsStyle(FloatingLyricsStyle(display = FloatingLyricsDisplay.Translation))
+        assertTrue(translation.sublineSwitches)
+        assertTrue(translation.showTranslation)
+        assertFalse(translation.showNextLine)
+
+        val next = migrateFloatingLyricsStyle(FloatingLyricsStyle(display = FloatingLyricsDisplay.Next))
+        assertTrue(next.showNextLine)
+        assertFalse(next.showTranslation)
+
+        // 已经写过新版开关后，不再让旧的 display 覆盖用户的选择。
+        val explicit = migrateFloatingLyricsStyle(
+            FloatingLyricsStyle(display = FloatingLyricsDisplay.Next, sublineSwitches = true, showTranslation = true),
+        )
+        assertTrue(explicit.showTranslation)
+        assertFalse(explicit.showNextLine)
+    }
+
+    @Test
+    fun newStyleFieldsSurviveJsonRoundTrip() {
+        val style = FloatingLyricsStyle(
+            showTranslation = true,
+            showRomanization = true,
+            showNextLine = true,
+            sublineSwitches = true,
+            primaryMaxLines = 2,
+            textAlpha = 35,
+            fadeAnimation = false,
+            followCoverColor = true,
+        )
+        assertEquals(style, Json.decodeFromString<FloatingLyricsStyle>(Json.encodeToString(style)))
+    }
+
+    @Test
+    fun sublinesFollowIndependentSwitchesAndKeepAtMostTwo() {
+        val track = snapshot("[00:01.00]Hello\n[00:01.00]ni hao\n[00:01.00]哈喽\n[00:03.00]Next")
+        val all = floatingLyricsContent(
+            track, 100,
+            showTranslation = true, showRomanization = true, showNextLine = true,
+        )
+        // 翻译 > 音译 > 下一句，超过两条时下一句让位。
+        assertEquals(listOf("哈喽", "ni hao"), all.secondaries)
+        assertEquals(3_000L, all.lineEndMs)
+
+        val withoutTranslation = floatingLyricsContent(
+            track, 100,
+            showTranslation = false, showRomanization = true, showNextLine = true,
+        )
+        assertEquals(listOf("ni hao", "Next"), withoutTranslation.secondaries)
+
+        // 不传新开关时仍按旧枚举工作。
+        assertEquals(listOf("Next"), floatingLyricsContent(track, 100, FloatingLyricsDisplay.Next).secondaries)
+        assertEquals(listOf("哈喽"), floatingLyricsContent(track, 100, FloatingLyricsDisplay.Translation).secondaries)
+    }
+
+    @Test
+    fun lastLineEndsAtTrackDuration() {
+        assertEquals(10_000L, floatingLyricsContent(snapshot("[00:01.00]Hello"), 100).lineEndMs)
+    }
+
+    @Test
+    fun textAlphaOnlyScalesTheTextColorAndValuesAreClamped() {
+        assertEquals(0x7FFFFFFF, floatingLyricsTextColor(0xFFFFFFFF.toInt(), 50))
+        assertEquals(0x80FFFFFF.toInt(), floatingLyricsTextColor(0x80FFFFFF.toInt(), 100))
+        assertEquals(10, clampFloatingLyricsTextAlpha(0))
+        assertEquals(100, clampFloatingLyricsTextAlpha(999))
+        assertEquals(1, clampFloatingLyricsPrimaryMaxLines(0))
+        assertEquals(2, clampFloatingLyricsPrimaryMaxLines(9))
+    }
+
+    @Test
+    fun coverSeedIsOnlyUsedWhenItBelongsToTheCurrentCover() {
+        assertEquals(0x112233, floatingLyricsCoverSeed(true, 0x112233, "cover-a", "cover-a"))
+        // 没开跟随、取色失败、无封面、或是上一首晚到的结果，都回退固定色
+        assertNull(floatingLyricsCoverSeed(false, 0x112233, "cover-a", "cover-a"))
+        assertNull(floatingLyricsCoverSeed(true, 0, "cover-a", "cover-a"))
+        assertNull(floatingLyricsCoverSeed(true, 0x112233, "", ""))
+        assertNull(floatingLyricsCoverSeed(true, 0x112233, "cover-a", "cover-b"))
+    }
+
+    @Test
+    fun coverTextColorKeepsBrightSeedsAndLiftsDarkOnes() {
+        assertEquals(0xFFFFFFFF.toInt(), floatingLyricsCoverTextColor(0xFFFFFFFF.toInt()))
+        assertEquals(0xFF00FF00.toInt(), floatingLyricsCoverTextColor(0xFF00FF00.toInt()))
+        // 透明封面种子也输出不透明色，透明度仍由 textAlpha 单独控制
+        assertEquals(0xFF, floatingLyricsCoverTextColor(0x3300FF00) ushr 24)
+
+        // 黑白或很暗的封面会被抬到最低可读亮度，而不是直接变成看不清的近黑色
+        assertTrue(relativeLuminance(floatingLyricsCoverTextColor(0x000000)) >= 0.34)
+        assertTrue(relativeLuminance(floatingLyricsCoverTextColor(0xFF000080.toInt())) >= 0.34)
+    }
+
+    private fun relativeLuminance(argb: Int): Double {
+        fun channel(shift: Int): Double {
+            val v = ((argb shr shift) and 0xFF) / 255.0
+            return if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
     }
 
     @Test

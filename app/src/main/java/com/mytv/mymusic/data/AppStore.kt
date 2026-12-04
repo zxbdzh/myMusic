@@ -160,10 +160,25 @@ data class FloatingLyricsStyle(
     val secondaryColor: Int = 0xF2FFFFFF.toInt(),
     val fontScale: Float = 1f,
     val locked: Boolean = false,
+    /** 旧版二选一，只用于迁移到下面的独立开关；新写入不再改它。 */
     val display: FloatingLyricsDisplay = FloatingLyricsDisplay.Current,
     val widthPercent: Int = 75,
     val alignment: FloatingLyricsAlignment = FloatingLyricsAlignment.Center,
     val background: Boolean = false,
+    /** 副行独立开关：翻译 > 音译 > 下一句，最多显示两条。 */
+    val showTranslation: Boolean = false,
+    val showRomanization: Boolean = false,
+    val showNextLine: Boolean = false,
+    /** 是否已经写过新版开关；false 时按旧 [display] 迁移一次。 */
+    val sublineSwitches: Boolean = false,
+    /** 主行最多行数：1 或 2。 */
+    val primaryMaxLines: Int = 1,
+    /** 文字透明度 10–100；只乘文字颜色，不动窗口 alpha。 */
+    val textAlpha: Int = 100,
+    /** 切句时主行淡入上移。 */
+    val fadeAnimation: Boolean = true,
+    /** 当前句跟随封面取色；副行仍用 [secondaryColor]，取不到色或属于上一首封面时回退 [textColor]。 */
+    val followCoverColor: Boolean = false,
 )
 
 @Serializable
@@ -171,6 +186,17 @@ enum class FloatingLyricsDisplay(val label: String) { Current("当前句"), Tran
 
 @Serializable
 enum class FloatingLyricsAlignment(val label: String) { Start("靠前"), Center("居中"), End("靠后") }
+
+/**
+ * 旧版只有“原文＋翻译 / 当前＋下一句”二选一，第一次读取时折成独立开关；
+ * 之后都按开关走，避免用户在旧版本里选的模式被悄悄丢掉。
+ */
+internal fun migrateFloatingLyricsStyle(style: FloatingLyricsStyle): FloatingLyricsStyle =
+    if (style.sublineSwitches) style else style.copy(
+        showTranslation = style.display == FloatingLyricsDisplay.Translation,
+        showNextLine = style.display == FloatingLyricsDisplay.Next,
+        sublineSwitches = true,
+    )
 
 /**
  * 全屏歌词动画（设置 › 播放页 › 歌词动画，和全屏歌词页右上角 ✦ 打开的面板是同一份）。
@@ -644,8 +670,8 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
         context.dataStore.edit { it[playbackIslandModeKey] = value.name }
 
     private fun floatingLyricsStylePrefs(values: Preferences) = runCatching {
-        json.decodeFromString<FloatingLyricsStyle>(values[floatingLyricsStyleKey] ?: "")
-    }.getOrDefault(FloatingLyricsStyle())
+        migrateFloatingLyricsStyle(json.decodeFromString<FloatingLyricsStyle>(values[floatingLyricsStyleKey] ?: ""))
+    }.getOrDefault(FloatingLyricsStyle(sublineSwitches = true))
 
     /** 桌面歌词的颜色和字号：同一次 edit 里读出当前值再写回，连着改颜色和字号不会互相覆盖。 */
     suspend fun floatingLyricsStyle(transform: (FloatingLyricsStyle) -> FloatingLyricsStyle) = context.dataStore.edit {

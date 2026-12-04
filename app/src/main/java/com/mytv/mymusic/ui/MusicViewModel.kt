@@ -385,6 +385,8 @@ data class MusicUiState(
     /** 酷狗概念版「听歌领会员」是否启动时自动领一天。 */
     val kugouWelfareAuto: Boolean = true,
     val coverSeed: Int = 0,
+    /** [coverSeed] 取自哪张封面；换歌后新色还没到时，悬浮窗靠它避免继续用上一首的颜色。 */
+    val coverSeedUrl: String = "",
     val sleepFade: Boolean = true,
     /** 切歌过渡总开关，见 [AppSettings.crossfadeEnabled]。 */
     val crossfadeEnabled: Boolean = false,
@@ -1058,7 +1060,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             base.map { it.current?.cover.orEmpty() }.distinctUntilChanged().collectLatest { url ->
                 if (url.isBlank()) return@collectLatest
                 val seed = coverSeeds.seedFor(url) ?: return@collectLatest
-                base.update { it.copy(coverSeed = seed) }
+                base.update { it.copy(coverSeed = seed, coverSeedUrl = url) }
                 app.settings.lastSeed(seed)
                 // 空闲时给队列里接下来几首预取色，切歌时直接命中缓存
                 delay(1500)
@@ -6694,6 +6696,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun supportsComments(song: Song): Boolean =
         commentTarget(song)?.let { app.repository.supportsComments(it.source) } == true
 
+    /** 相似歌曲同样落到实际平台曲目上；本地歌先取用户已经选好的平台匹配。 */
+    private fun similarTarget(song: Song): Song? = if (song.source == LOCAL_SOURCE) {
+        app.localLibrary.index.value.matchOf(song.id)
+    } else {
+        song
+    }
+
+    fun supportsSimilarSongs(song: Song): Boolean =
+        similarTarget(song)?.let { app.repository.supportsSimilarSongs(it.source) } == true
+
+    suspend fun similarSongs(song: Song): List<Song> {
+        val target = similarTarget(song)
+            ?: throw UnsupportedOperationException("本地歌还没有匹配平台版本，先在歌曲信息里选择匹配")
+        return app.repository.similarSongs(target.source, cookieFor(target.source), target)
+    }
+
     suspend fun songComments(song: Song, page: Int, limit: Int = 20): com.mytv.mymusic.data.SongCommentPage {
         val target = commentTarget(song)
             ?: throw UnsupportedOperationException("本地歌还没有匹配平台版本，先在歌曲信息里选择匹配")
@@ -8503,6 +8521,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             lyrics = if (ui.lyricsKey == song.key) ui.lyrics else "",
             lyricsReady = ui.lyricsKey == song.key,
             seed = ui.coverSeed,
+            seedCover = ui.coverSeedUrl,
             sourceName = ui.currentSource?.actualProviderName ?: providerName(song.source),
             quality = ui.playbackQualityLabel,
             feedModeId = ui.listeningFeed?.takeUnless { it.aggregate }?.modeId.orEmpty(),

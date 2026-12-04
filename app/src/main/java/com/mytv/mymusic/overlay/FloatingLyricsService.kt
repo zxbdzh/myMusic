@@ -72,6 +72,7 @@ class FloatingLyricsService : Service() {
     private var root: View? = null
     private var primaryText: FloatingKaraokeText? = null
     private var secondaryText: TextView? = null
+    private var tertiaryText: TextView? = null
     private var playButton: ImageButton? = null
     private var nextButton: ImageButton? = null
     private var controlsRow: View? = null
@@ -191,17 +192,19 @@ class FloatingLyricsService : Service() {
             FloatingLyricsAlignment.Center -> Gravity.CENTER_HORIZONTAL
             FloatingLyricsAlignment.End -> Gravity.END
         }
-        listOfNotNull(primaryText, secondaryText).forEach { text ->
+        listOfNotNull(primaryText, secondaryText, tertiaryText).forEach { text ->
             text.gravity = horizontalGravity
             text.textAlignment = View.TEXT_ALIGNMENT_GRAVITY
         }
         primaryText?.apply {
             textSize = floatingLyricsPrimaryTextSize(style.fontScale)
-            setTextColor(style.textColor)
+            setTextColor(floatingLyricsTextColor(style.textColor, style.textAlpha))
+            maxLines = clampFloatingLyricsPrimaryMaxLines(style.primaryMaxLines)
         }
-        secondaryText?.apply {
-            textSize = floatingLyricsSecondaryTextSize(style.fontScale)
-            setTextColor(style.secondaryColor)
+        val secondaryColor = floatingLyricsTextColor(style.secondaryColor, style.textAlpha)
+        listOfNotNull(secondaryText, tertiaryText).forEach { text ->
+            text.textSize = floatingLyricsSecondaryTextSize(style.fontScale)
+            text.setTextColor(secondaryColor)
         }
         root?.background = if (style.background) GradientDrawable().apply {
             cornerRadius = dp(10).toFloat()
@@ -240,6 +243,7 @@ class FloatingLyricsService : Service() {
     private fun applyLyricFont() {
         primaryText?.typeface = styledLyricTypeface(lyricFont, 700)
         secondaryText?.typeface = styledLyricTypeface(lyricFont, 400)
+        tertiaryText?.typeface = styledLyricTypeface(lyricFont, 400)
     }
 
     private fun dp(value: Int): Int = (value * windowContext.resources.displayMetrics.density).toInt()
@@ -307,8 +311,8 @@ class FloatingLyricsService : Service() {
             setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), TEXT_SHADOW)
             gravity = Gravity.CENTER_HORIZONTAL
             textAlignment = View.TEXT_ALIGNMENT_CENTER
-            // 双行模式的第二行由副句承担，主句省略长文本而不额外换行。
-            maxLines = 1
+            // 长句可选双行；1 行时超出部分省略，不额外撑高窗口。
+            maxLines = clampFloatingLyricsPrimaryMaxLines(style.primaryMaxLines)
             ellipsize = TextUtils.TruncateAt.END
         }
         val secondary = TextView(windowContext).apply {
@@ -321,8 +325,20 @@ class FloatingLyricsService : Service() {
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
         }
+        val tertiary = TextView(windowContext).apply {
+            textSize = floatingLyricsSecondaryTextSize(style.fontScale)
+            setTextColor(style.secondaryColor)
+            setTypeface(styledLyricTypeface(lyricFont, 400))
+            setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), TEXT_SHADOW)
+            gravity = Gravity.CENTER_HORIZONTAL
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
         bar.addView(primary, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         bar.addView(secondary, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        bar.addView(tertiary, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         fun button(icon: Int, description: String, action: () -> Unit): ImageButton = ImageButton(windowContext).apply {
             setImageResource(icon)
@@ -407,6 +423,7 @@ class FloatingLyricsService : Service() {
             root = bar
             primaryText = primary
             secondaryText = secondary
+            tertiaryText = tertiary
             playButton = play
             nextButton = next
             controlsRow = controls
@@ -443,7 +460,8 @@ class FloatingLyricsService : Service() {
             controlsVisible -> "点按歌词打开应用，拖动调整位置"
             else -> "点按显示操作条，拖动调整位置"
         }
-        root?.contentDescription = listOf(content.primary, content.secondary).filter { it.isNotBlank() }
+        root?.contentDescription = (listOf(content.primary) + content.secondaries)
+            .filter { it.isNotBlank() }
             .joinToString("，") + "。$interaction"
     }
 
@@ -547,7 +565,14 @@ class FloatingLyricsService : Service() {
                     }
                 }
                 if (controlsVisible && now >= hideControlsAt) hideControls()
-                val content = floatingLyricsContent(snapshot, now, style.display)
+                val content = floatingLyricsContent(
+                    snapshot,
+                    now,
+                    display = style.display,
+                    showTranslation = style.showTranslation,
+                    showRomanization = style.showRomanization,
+                    showNextLine = style.showNextLine,
+                )
                 render(content, now)
                 delay(floatingLyricsRefreshDelay(snapshot, now, content.nextStartMs, words) ?: break)
             }
@@ -555,13 +580,15 @@ class FloatingLyricsService : Service() {
     }
 
     private fun render(content: FloatingLyricsContent, now: Long) {
-        if (shown?.line !== content.line) words = floatingLyricWords(content.line)
-        if (shown?.primary != content.primary) primaryText?.text = content.primary
+        if (shown?.line !== content.line) words = floatingLyricWords(content.line, content.lineEndMs)
+        if (shown?.primary != content.primary) {
+            primaryText?.text = content.primary
+            animatePrimaryChange()
+        }
         primaryText?.highlightAt(words, snapshot?.positionAt(now) ?: 0L)
         if (content == shown) return
         shown = content
-        secondaryText?.text = content.secondary
-        secondaryText?.visibility = if (content.secondary.isBlank()) View.GONE else View.VISIBLE
+        applySecondaries(content.secondaries)
         playButton?.apply {
             setImageResource(if (content.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play)
             isEnabled = content.canControl
@@ -572,6 +599,28 @@ class FloatingLyricsService : Service() {
             alpha = if (content.canControl) CONTROL_ALPHA else 0.25f
         }
         updateOverlayDescription()
+    }
+
+    /** 最多两条副行；缺哪条就隐藏哪条，不留空行。 */
+    private fun applySecondaries(secondaries: List<String>) {
+        listOfNotNull(secondaryText, tertiaryText).forEachIndexed { index, view ->
+            view.text = secondaries.getOrNull(index).orEmpty()
+            view.visibility = if (view.text.isBlank()) View.GONE else View.VISIBLE
+        }
+    }
+
+    /** 切句时主行淡入并轻微上移；设置里可关。 */
+    private fun animatePrimaryChange() {
+        val view = primaryText ?: return
+        view.animate().cancel()
+        if (!style.fadeAnimation) {
+            view.alpha = 1f
+            view.translationY = 0f
+            return
+        }
+        view.alpha = 0f
+        view.translationY = dp(6).toFloat()
+        view.animate().alpha(1f).translationY(0f).setDuration(180L).start()
     }
 
     private fun transport(action: String) {

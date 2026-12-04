@@ -81,6 +81,8 @@ import com.mytv.mymusic.playback.SleepTimerState
 import com.mytv.mymusic.ui.LyricLine
 import com.mytv.mymusic.ui.MusicActions
 import com.mytv.mymusic.ui.ParsedLyrics
+import com.mytv.mymusic.ui.linearWords
+import com.mytv.mymusic.ui.lyricLineEnd
 import com.mytv.mymusic.ui.artist.artistNameRanges
 import com.mytv.mymusic.ui.components.LocalAppWindow
 import com.mytv.mymusic.ui.components.WavySeekBar
@@ -487,13 +489,14 @@ private fun PhoneLyricsPreview(
         Box(Modifier.fillMaxSize().clickable(onClickLabel = "打开全屏歌词", onClick = onOpen)) {
             val index = active.value
             val line = lyrics.lines.getOrNull(index) ?: return@Box
+            val lineEnd = lyricLineEnd(line.timeMs, lyrics.lines.getOrNull(index + 1)?.timeMs, 0)
             if (short) {
-                CurrentLyric(line, position, playing, previewLyricStyle(ShortPreviewStyle))
+                CurrentLyric(line, position, playing, previewLyricStyle(ShortPreviewStyle), lineEnd)
                 return@Box
             }
             val next = lyrics.lines.getOrNull(index + 1)?.text.orEmpty()
             Column {
-                CurrentLyric(line, position, playing && awake, previewLyricStyle(PreviewCurrentStyle))
+                CurrentLyric(line, position, playing && awake, previewLyricStyle(PreviewCurrentStyle), lineEnd)
                 if (next.isNotBlank()) {
                     Text(
                         next,
@@ -523,10 +526,11 @@ private fun PhoneIdleLyrics(
     Box(Modifier.fillMaxWidth().clipToBounds().graphicsLayer { alpha = (1f - chrome.value) * pageAlpha() }) {
         val index = active.value
         val line = lyrics.lines.getOrNull(index) ?: return@Box
+        val lineEnd = lyricLineEnd(line.timeMs, lyrics.lines.getOrNull(index + 1)?.timeMs, 0)
         val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
         val next = previewLyricStyle(IdleNextStyle)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            CurrentLyric(line, position, playing, previewLyricStyle(IdleCurrentStyle))
+            CurrentLyric(line, position, playing, previewLyricStyle(IdleCurrentStyle), lineEnd)
             // 外语歌的翻译跟着当前行；这一页只露三行，后两行不挤翻译
             if (line.translation.isNotBlank()) {
                 Text(
@@ -546,9 +550,13 @@ private fun PhoneIdleLyrics(
 }
 
 @Composable
-private fun CurrentLyric(line: LyricLine, position: State<Long>, playing: Boolean, style: TextStyle) {
-    if (line.words.isNotEmpty()) {
-        KaraokeLine(line, position, playing, style)
+private fun CurrentLyric(line: LyricLine, position: State<Long>, playing: Boolean, style: TextStyle, lineEndMs: Long) {
+    // 没有真实逐字时按整行时长估算扫色，和桌面歌词、海报墙共用同一条规则。
+    val karaoke = remember(line, lineEndMs) {
+        if (line.words.isNotEmpty()) line else line.copy(words = linearWords(line.text, line.timeMs, lineEndMs))
+    }
+    if (karaoke.words.isNotEmpty()) {
+        KaraokeLine(karaoke, position, playing, style)
     } else {
         Text(line.text, style = style, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }

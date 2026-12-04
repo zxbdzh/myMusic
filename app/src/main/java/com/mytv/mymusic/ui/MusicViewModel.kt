@@ -6696,11 +6696,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun supportsComments(song: Song): Boolean =
         commentTarget(song)?.let { app.repository.supportsComments(it.source) } == true
 
-    /** 相似歌曲同样落到实际平台曲目上；本地歌先取用户已经选好的平台匹配。 */
-    private fun similarTarget(song: Song): Song? = if (song.source == LOCAL_SOURCE) {
-        app.localLibrary.index.value.matchOf(song.id)
-    } else {
-        song
+    /** 相似歌曲落到歌曲的平台归属上；本地歌先取用户已经选好的平台匹配。 */
+    private fun similarTarget(song: Song): Song? {
+        if (song.source == LOCAL_SOURCE) return app.localLibrary.index.value.matchOf(song.id)
+        if (app.repository.supportsSimilarSongs(song.source)) return song
+        // 洛雪/卡密只是取流通道，不能改变平台归属；回到这次点播的原平台曲目再判断
+        return base.value.currentTrack?.sources?.firstOrNull()
+            ?.takeIf { app.repository.supportsSimilarSongs(it.providerId) }
+            ?.song
     }
 
     fun supportsSimilarSongs(song: Song): Boolean =

@@ -1210,9 +1210,9 @@ private fun ShareOptions(
 
         SectionLabel("配色")
         if (prefs.style.mygo) {
-            // 这五款照 oh mygo 的做法按封面自动取色，配色/圆角/封面形状都不参与
+            // 五款的底色取 cardColors 的容器色：鲜艳/柔和是封面色，播放页是页面色，自定义是自选色
             Text(
-                "这五款按封面自动取色，画幅固定，不跟配色、圆角和封面形状走。",
+                "这五款跟随当前配色混出纸面和暗底（鲜艳、柔和取封面色，播放页取页面色，自定义用自选色）；画幅固定，不跟圆角和封面形状走。",
                 Modifier.padding(4.dp),
                 fontSize = 12.sp,
                 color = scheme.onSurfaceVariant,

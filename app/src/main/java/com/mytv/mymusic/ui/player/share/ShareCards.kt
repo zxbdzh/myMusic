@@ -93,7 +93,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontSynthesis
@@ -321,17 +320,8 @@ private class ShareTextBounds {
     fun record(token: Any, coords: LayoutCoordinates) {
         val root = cardRoot ?: return
         if (!root.isAttached || !coords.isAttached || root.size.width <= 0) return
-        // 预览被 ScaledToFit 缩放过：用根节点在屏幕上的实际宽度反算缩放比例（size 只是布局尺寸，不含缩放）
-        val scale = root.boundsInRoot().width / SHARE_CARD_WIDTH
-        if (scale <= 0f) return
-        val rootTopLeft = root.positionInRoot()
-        val topLeft = coords.positionInRoot()
-        rects[token] = Rect(
-            left = (topLeft.x - rootTopLeft.x) / scale,
-            top = (topLeft.y - rootTopLeft.y) / scale,
-            right = (topLeft.x - rootTopLeft.x + coords.size.width) / scale,
-            bottom = (topLeft.y - rootTopLeft.y + coords.size.height) / scale,
-        )
+        val rect = cardLocalRect(cardScreen = root.boundsInRoot(), nodeScreen = coords.boundsInRoot()) ?: return
+        rects[token] = rect
     }
 
     fun forget(token: Any) {
@@ -339,6 +329,26 @@ private class ShareTextBounds {
     }
 
     fun snapshot(): List<Rect> = rects.values.toList()
+}
+
+/**
+ * 文字节点的屏幕范围 → 卡片本地坐标。
+ *
+ * 两边的 [Rect] 都取自 `boundsInRoot()`：它是轴对齐外包框，已经包含预览缩放、平移和文字自身的旋转，
+ * 所以统一用同一个缩放比例（卡片屏幕宽 / 卡片本地宽）除回去即可，不能拿未缩放的 `coords.size`
+ * 去和屏幕坐标相加——那样 scale<1 时范围会被放大 1/scale 倍，二维码会误避开大片空白。
+ */
+internal fun cardLocalRect(
+    cardScreen: Rect,
+    nodeScreen: Rect,
+    cardWidth: Float = SHARE_CARD_WIDTH.toFloat(),
+): Rect? {
+    if (cardScreen.width <= 0f || cardWidth <= 0f) return null
+    val scale = cardScreen.width / cardWidth
+    if (scale <= 0f) return null
+    val left = (nodeScreen.left - cardScreen.left) / scale
+    val top = (nodeScreen.top - cardScreen.top) / scale
+    return Rect(left, top, left + nodeScreen.width / scale, top + nodeScreen.height / scale)
 }
 
 private val LocalShareTextBounds = compositionLocalOf<ShareTextBounds?> { null }
@@ -517,9 +527,10 @@ private fun SubLine(row: ShareRow.Line, look: ShareCardLook, size: Int, color: C
 /** 两组不连续的句子中间的省略行，字号同正文。 */
 @Composable
 private fun GapLine(size: Int, color: Color) {
-    Text(
+    // 省略行也算歌词占位，必须登记给二维码避让，否则码会盖在中间
+    CardText(
         "⋯",
-        style = ShareFonts.style(700, size, size, color.copy(alpha = color.alpha * 0.45f)).copy(letterSpacing = 0.2.em),
+        ShareFonts.style(700, size, size, color.copy(alpha = color.alpha * 0.45f)).copy(letterSpacing = 0.2.em),
     )
 }
 
@@ -814,9 +825,10 @@ private fun MessyCard(data: ShareCardData, look: ShareCardLook, images: ShareIma
                     val back = if (word.highlight) look.content else look.container
                     val fore = if (word.highlight) look.container else look.content
                     Box(Modifier.rotate(word.angle.toFloat()).clip(shape).background(back).padding(8.dp)) {
-                        Text(
+                        // 每个乱排单词也登记避让范围：旋转后取的是轴对齐外包框，只会多避、不会漏避
+                        CardText(
                             word.text,
-                            style = TextStyle(
+                            TextStyle(
                                 fontFamily = ShareFonts.flex(word.weight, word.width),
                                 fontWeight = FontWeight(word.weight),
                                 fontSize = word.size.sp,
@@ -937,13 +949,14 @@ private fun karaokeBrush(text: Color): Brush = Brush.horizontalGradient(
 // ---------- 11–15. 参考 oh-my-go-music 的五款 ----------
 //
 // 排版参考 F:/github/mygo-music/internal/sharecard/render.go：720 宽卡片（原 1200），竖版 3:4 / 方形 1:1。
-// 取色照 material.go：从封面主色推出纸面、暗底、强调色，文字用固定的深/浅灰；二维码仍由 ShareCard 叠在最外层。
+// 混色比例照 material.go，但底色取当前配色的容器色（鲜艳/柔和是封面色、播放页是页面色、自定义是自选色），
+// 不是直接从封面取色；文字用固定的深/浅灰；二维码仍由 ShareCard 叠在最外层。
 
 /** 新五款的卡片高度：720 宽，竖版 3:4 = 960，方形 1:1 = 720。 */
 internal fun mygoCardHeight(aspect: ShareCardAspect): Int =
     if (aspect == ShareCardAspect.Square) SHARE_CARD_WIDTH else SHARE_CARD_WIDTH * 4 / 3
 
-/** 一套 mygo 卡片色：纸面、暗底、强调色由封面主色混出来，正文色固定（照 sharecard/material.go 的比例）。 */
+/** 一套 mygo 卡片色：纸面、暗底、强调色由当前配色的容器色混出来，正文色固定（照 sharecard/material.go 的比例）。 */
 @Immutable
 private class MygoTheme(val paper: Color, val dark: Color, val accent: Color, val ink: Color, val muted: Color)
 

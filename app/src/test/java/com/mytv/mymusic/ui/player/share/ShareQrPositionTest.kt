@@ -68,4 +68,44 @@ class ShareQrPositionTest {
         // 尺寸未知时不做网格搜索，直接返回夹过的目标
         assertFalse(resolveQrPosition(Offset(5f, 5f), zero, listOf(Rect(0f, 0f, 10f, 10f))).x < 0f)
     }
+
+    // 文字范围换算：预览可能被缩放到任意比例，屏幕范围要按卡片自身的缩放比换回本地坐标
+
+    @Test
+    fun `preview at 100 percent keeps text bounds unchanged`() {
+        val card = Rect(0f, 0f, 720f, 960f)
+        val node = Rect(60f, 400f, 660f, 500f)
+        assertEquals(node, cardLocalRect(card, node, SHARE_CARD_WIDTH.toFloat()))
+    }
+
+    @Test
+    fun `zoomed out preview divides screen sizes back to card pixels`() {
+        // 卡片宽 360 屏幕像素 = 本地 720 的一半
+        val card = Rect(0f, 0f, 360f, 480f)
+        val node = Rect(30f, 200f, 330f, 250f)
+        assertEquals(Rect(60f, 400f, 660f, 500f), cardLocalRect(card, node, SHARE_CARD_WIDTH.toFloat()))
+    }
+
+    @Test
+    fun `zoomed in preview divides screen sizes back to card pixels`() {
+        // 卡片宽 1440 屏幕像素 = 本地 720 的两倍
+        val card = Rect(0f, 0f, 1440f, 1920f)
+        val node = Rect(120f, 800f, 1320f, 1000f)
+        assertEquals(Rect(60f, 400f, 660f, 500f), cardLocalRect(card, node, SHARE_CARD_WIDTH.toFloat()))
+    }
+
+    @Test
+    fun `panning both the card and the text cancels out`() {
+        // 预览平移到 (100, 200) 后，根和文字一起位移，本地范围不变
+        val card = Rect(100f, 200f, 460f, 680f)
+        val node = Rect(130f, 400f, 430f, 450f)
+        assertEquals(Rect(60f, 400f, 660f, 500f), cardLocalRect(card, node, SHARE_CARD_WIDTH.toFloat()))
+    }
+
+    @Test
+    fun `unknown card width is ignored`() {
+        val node = Rect(0f, 0f, 10f, 10f)
+        assertEquals(null, cardLocalRect(Rect(0f, 0f, 0f, 0f), node, SHARE_CARD_WIDTH.toFloat()))
+        assertEquals(null, cardLocalRect(Rect(0f, 0f, -10f, 0f), node, SHARE_CARD_WIDTH.toFloat()))
+    }
 }

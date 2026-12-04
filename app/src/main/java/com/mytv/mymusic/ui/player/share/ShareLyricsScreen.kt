@@ -1382,6 +1382,29 @@ private fun StyleStrip(
     onSelect: (ShareCardStyle) -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        StyleRow(ShareCardStyle.entries.filterNot { it.mygo }, selected, width, thumb, enabled, onSelect)
+        // 参考 oh my go 的五款单独成组，避免和原来的 Rush 样式混在同一排
+        Text(
+            "参考 oh my go",
+            Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+            fontSize = 12.sp,
+            color = scheme.onSurfaceVariant,
+        )
+        StyleRow(ShareCardStyle.entries.filter { it.mygo }, selected, width, thumb, enabled, onSelect)
+    }
+}
+
+@Composable
+private fun StyleRow(
+    styles: List<ShareCardStyle>,
+    selected: ShareCardStyle,
+    width: Dp,
+    thumb: @Composable (ShareCardStyle) -> Unit,
+    enabled: Boolean,
+    onSelect: (ShareCardStyle) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     // 所有模板放同一个横向列表，不再按来源分组
     LazyRow(
@@ -1389,7 +1412,7 @@ private fun StyleStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
     ) {
-        items(ShareCardStyle.entries, key = { it.name }) { style ->
+        items(styles, key = { it.name }) { style ->
             val on = style == selected
             val corner by animateDpAsState(if (on) 18.dp else 12.dp, motion.fastSpatialSpec(), label = "styleThumb")
             val shape = RoundedCornerShape(corner)

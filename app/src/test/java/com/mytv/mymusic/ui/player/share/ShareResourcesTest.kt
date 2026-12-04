@@ -47,6 +47,16 @@ class ShareResourcesTest {
         assertTrue(tag, Regex("""android:maxSdkVersion\s*=\s*"28"""").containsMatchIn(tag))
     }
 
+    @Test
+    fun playerStageKeepsShareAndCommentEntries() {
+        // 同步官方时这里容易二选一：分享入口和评论入口必须同时传到播放页子树。
+        val providers = locate("src/main/java/com/mytv/mymusic/ui/player/PlayerScreen.kt").readText()
+            .substringAfter("val stageCover =").substringBefore("when {")
+        assertTrue(providers.contains("LocalShareLyricsRequest provides"))
+        assertTrue(providers.contains("LocalPlayerComments provides"))
+        assertTrue(providers.contains("LocalPlayerQuality provides"))
+    }
+
     private fun assertAxis(axis: Axis, min: Float, default: Float, max: Float) {
         assertEquals("${axis.tag} min", min, axis.min, 0.01f)
         assertEquals("${axis.tag} default", default, axis.default, 0.01f)

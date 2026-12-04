@@ -201,6 +201,8 @@ fun PlayerScreen(
     val wideLayout = book || (window.widthDp >= 600 && window.widthDp > window.heightDp)
     // 暂停时也照样计时：控制栏几秒后淡出，按确认键或点按唤醒。桌面姿态下半屏是平放着用手点的那一面，不进入空闲
     var animationOpen by rememberSaveable { mutableStateOf(false) }
+    // 歌曲评论：更多菜单和遥控器长按左键共用，切歌后自动关掉上一首的面板
+    var commentsOpen by remember(song.key) { mutableStateOf(false) }
     // 「加到歌单」面板：打开那一刻的这首。面板开着时切了歌，勾的还是打开时那首，不会悄悄改到下一首上
     var playlistSong by remember { mutableStateOf<Song?>(null) }
     // 歌词分享：全屏歌词长按任意一句进选句层，再进分享页；会话是长按那一刻的快照。
@@ -209,7 +211,7 @@ fun PlayerScreen(
     var share by remember { mutableStateOf<ShareSession?>(null) }
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
-    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen
+    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen
     val idle = rememberIdleState(
         holdAwake = overlayOpen || tabletop,
         forceIdle = animationOpen && window.isTv,
@@ -379,8 +381,22 @@ fun PlayerScreen(
         state.currentTrack?.let { track -> actions.openSource(track, state.canonicalQueue.ifEmpty { listOf(track) }) }
     }
     val qualityEntry = if (state.canSwitchQuality) {
-        PlayerQualityEntry(state.currentQualityTierLabel) { actions.openQuality() }
+        PlayerQualityEntry { actions.openQuality() }
     } else null
+    val commentsEntry = if (!song.isLive && actions.supportsComments(song)) {
+        PlayerCommentsEntry { commentsOpen = true }
+    } else null
+    val longPressShortcuts = window.isTv && state.tvPlayerLongPressShortcuts
+    val onPlayerLongPress: (PlayerLongPressAction) -> Unit = { action ->
+        if (!overlayOpen && share == null) {
+            when (action) {
+                PlayerLongPressAction.Queue -> onOpenQueue()
+                PlayerLongPressAction.Quality -> qualityEntry?.open()
+                PlayerLongPressAction.Comments -> commentsEntry?.open()
+                PlayerLongPressAction.Source -> onOpenSource()
+            }
+        }
+    }
     val onFavoriteBurst: () -> Unit = {
         if (!favorite) actions.favorite(song)
         burst++
@@ -405,9 +421,17 @@ fun PlayerScreen(
                 consumeKeyWhenIdle = window.isTv,
                 onSkip = onSkip,
                 onSeekBy = onSeekBy,
+                onLongPress = onPlayerLongPress.takeIf { longPressShortcuts },
                 onAnyKey = { com.mytv.mymusic.playback.CrossfadeStatus.dismissActive() },
                 // 选句层、分享页开着时下面的控件留在淡出状态，点按不唤醒
                 suspended = { share != null },
+                resetKey = overlayOpen || share != null,
+            )
+            // 控制条亮着时走冒泡阶段：进度条/歌词列表先消费，普通重复仍用于焦点导航，系统长按或第三次重复兜底
+            .playerLongPressKeys(
+                enabled = longPressShortcuts && !idle.idle && !overlayOpen && share == null,
+                onLongPress = onPlayerLongPress,
+                resetKey = overlayOpen || share != null,
             ),
     ) {
         val wideBackdrop = !tabletop && (window.isTv || wideLayout)
@@ -458,9 +482,10 @@ fun PlayerScreen(
         // 盖着的这层读屏也不该再读到
         val stageAlpha = animateFloatAsState(if (share != null) 0.2f else 1f, shareFade, label = "shareStageAlpha")
         val stageCover = if (share != null) Modifier.clearAndSetSemantics {} else Modifier
-        // 两个 CompositionLocal 都要带：官方舞台底色与 Latent 状态，本地分享歌词请求也要保留
+        // 官方音质、评论与舞台状态和自用分享入口共用作用域，保留电视歌词分享所需的本地入口。
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
             LocalPlayerQuality provides qualityEntry,
+            LocalPlayerComments provides commentsEntry,
             LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed },
             LocalShareLyricsRequest provides { openShare() },
             LocalStageBackdrop provides stageBackdrop,
@@ -637,6 +662,9 @@ fun PlayerScreen(
                 onDismiss = { animationOpen = false },
             )
         }
+        if (commentsOpen) {
+            CommentsSheet(song, actions, onDismiss = { commentsOpen = false })
+        }
         playlistSong?.let { target ->
             AddToPlaylistSheet(
                 song = target,
@@ -702,10 +730,15 @@ internal fun rememberIdleAlpha(idle: IdleState, spec: AnimationSpec<Float> = spr
     return alpha.asState()
 }
 
-internal data class PlayerQualityEntry(val label: String, val open: () -> Unit)
+internal data class PlayerQualityEntry(val open: () -> Unit)
 
 /** 同一播放页里的胶囊、更多菜单和电视控制条共用一个当前曲音质入口。 */
 internal val LocalPlayerQuality = androidx.compose.runtime.staticCompositionLocalOf<PlayerQualityEntry?> { null }
+
+internal data class PlayerCommentsEntry(val open: () -> Unit)
+
+/** 更多菜单与遥控器长按左键共用同一个评论面板。 */
+internal val LocalPlayerComments = androidx.compose.runtime.staticCompositionLocalOf<PlayerCommentsEntry?> { null }
 
 @Composable
 internal fun MoreMenu(
@@ -720,14 +753,13 @@ internal fun MoreMenu(
 ) {
     val context = LocalContext.current
     val quality = LocalPlayerQuality.current
+    val comments = LocalPlayerComments.current
     // 开桌面歌词要先有悬浮窗权限：没有就跳系统授权页，回来再开
     val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (FloatingLyricsService.hasPermission(context)) actions.setFloatingLyricsEnabled(true)
     }
     var open by remember { mutableStateOf(false) }
-    var commentsOpen by remember(song.key) { mutableStateOf(false) }
     var similarOpen by remember(song.key) { mutableStateOf(false) }
-    if (commentsOpen) CommentsSheet(song, actions, onDismiss = { commentsOpen = false })
     if (similarOpen) SimilarSongsSheet(song, actions, onDismiss = { similarOpen = false })
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
@@ -774,11 +806,11 @@ internal fun MoreMenu(
                     onClick = { open = false; quality.open() },
                 )
             }
-            if (!song.isLive && actions.supportsComments(song)) {
+            if (comments != null) {
                 DropdownMenuItem(
                     text = { Text("查看评论") },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.Comment, null) },
-                    onClick = { open = false; commentsOpen = true },
+                    onClick = { open = false; comments.open() },
                 )
             }
             // 只有平台真的实现了相似接口才显示：点开才请求，打开面板不改动当前队列
@@ -937,7 +969,8 @@ private fun Modifier.longPressFirst(onLongPress: () -> Unit): Modifier = pointer
 
 /**
  * 音源胶囊：视觉 32dp 高；有当前曲音质入口时左侧换源、右侧切音质，各有 48dp 高触摸热区。
- * 本地音乐 / 直播没有多档入口，保留原来的单一换源胶囊。电视上这个胶囊只展示，动作走控制条。
+ * 本地音乐 / 直播没有多档入口，保留原来的单一换源胶囊。电视上两半都是遥控器焦点位，
+ * 控制条上另有同样的「换音源」「当前歌曲音质」按钮。
  */
 @Composable
 internal fun SourcePill(
@@ -986,7 +1019,8 @@ internal fun SourcePill(
     val container = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)
     val leftShape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
     val rightShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
-    val qualityText = quality.label.ifBlank { sourceDetail }.ifBlank { "音质" }
+    // 只显示播放器实际解出的码率；档位名只出现在音质面板里
+    val qualityText = sourceDetail.ifBlank { "音质" }
     Row(modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         Surface(
             onClick = onOpenSource,

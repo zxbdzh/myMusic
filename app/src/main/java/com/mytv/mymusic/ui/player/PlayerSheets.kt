@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,9 +37,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,6 +75,7 @@ import com.mytv.mymusic.ui.components.distinctKeys
 import com.mytv.mymusic.ui.components.tvFocusRing
 import com.mytv.mymusic.ui.formatTime
 import com.mytv.mymusic.ui.theme.LocalAppearance
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import java.util.Locale
 import androidx.compose.foundation.layout.Box
@@ -387,3 +392,97 @@ fun SleepTimerSheet(state: MusicUiState, sleep: SleepTimerState, actions: MusicA
 
 /** 播放队列顶上两个模式键的内边距：比默认的 24dp 收紧，一行放得下海报墙和清空。 */
 private val QueueModePadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+
+/**
+ * 相似歌曲面板：打开时才向平台请求，不改变当前播放队列。
+ * 点一首从这首开始在结果里播；行尾按钮只把这一首加到队列末尾。
+ */
+@Composable
+internal fun SimilarSongsSheet(song: Song, actions: MusicActions, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var songs by remember(song.key) { mutableStateOf<List<Song>>(emptyList()) }
+    var loading by remember(song.key) { mutableStateOf(true) }
+    var error by remember(song.key) { mutableStateOf("") }
+    var notice by remember(song.key) { mutableStateOf("") }
+
+    fun load() {
+        loading = true
+        error = ""
+        scope.launch {
+            try {
+                songs = actions.similarSongs(song)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                error = failure.message ?: "相似歌曲读取失败"
+            } finally {
+                loading = false
+            }
+        }
+    }
+    LaunchedEffect(song.key) { load() }
+
+    AdaptiveSheet(
+        onDismiss = onDismiss,
+        title = "相似歌曲",
+        subtitle = song.title + if (songs.isNotEmpty()) " · ${songs.size} 首" else "",
+    ) {
+        if (notice.isNotBlank()) {
+            Text(
+                notice,
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        LazyColumn(
+            Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 560.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            itemsIndexed(songs, key = { _, item -> item.key }) { index, item ->
+                SongRow(
+                    title = item.title,
+                    subtitle = item.artist,
+                    cover = item.cover,
+                    index = index,
+                    count = songs.size,
+                    onClick = {
+                        notice = ""
+                        actions.play(item, songs)
+                        onDismiss()
+                    },
+                    trailing = {
+                        IconButton(onClick = { actions.addToQueue(item); notice = "已加入播放队列：${item.title}" }) {
+                            Icon(Icons.Filled.Add, "把「${item.title}」加入播放队列")
+                        }
+                    },
+                )
+            }
+            if (loading) {
+                item(key = "loading", contentType = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(32.dp))
+                    }
+                }
+            }
+            if (error.isNotBlank()) {
+                item(key = "error", contentType = "error") {
+                    Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { load() }, modifier = Modifier.tvFocusRing()) { Text("重试") }
+                    }
+                }
+            }
+            if (!loading && error.isBlank() && songs.isEmpty()) {
+                item(key = "empty", contentType = "empty") {
+                    Text(
+                        "暂时没有找到相似歌曲",
+                        Modifier.fillMaxWidth().padding(32.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}

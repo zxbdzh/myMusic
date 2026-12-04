@@ -6696,6 +6696,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun supportsComments(song: Song): Boolean =
         commentTarget(song)?.let { app.repository.supportsComments(it.source) } == true
 
+    /** 相似歌曲同样落到实际平台曲目上；本地歌先取用户已经选好的平台匹配。 */
+    private fun similarTarget(song: Song): Song? = if (song.source == LOCAL_SOURCE) {
+        app.localLibrary.index.value.matchOf(song.id)
+    } else {
+        song
+    }
+
+    fun supportsSimilarSongs(song: Song): Boolean =
+        similarTarget(song)?.let { app.repository.supportsSimilarSongs(it.source) } == true
+
+    suspend fun similarSongs(song: Song): List<Song> {
+        val target = similarTarget(song)
+            ?: throw UnsupportedOperationException("本地歌还没有匹配平台版本，先在歌曲信息里选择匹配")
+        return app.repository.similarSongs(target.source, cookieFor(target.source), target)
+    }
+
     suspend fun songComments(song: Song, page: Int, limit: Int = 20): com.mytv.mymusic.data.SongCommentPage {
         val target = commentTarget(song)
             ?: throw UnsupportedOperationException("本地歌还没有匹配平台版本，先在歌曲信息里选择匹配")

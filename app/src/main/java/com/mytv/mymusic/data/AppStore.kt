@@ -177,6 +177,8 @@ data class FloatingLyricsStyle(
     val textAlpha: Int = 100,
     /** 切句时主行淡入上移。 */
     val fadeAnimation: Boolean = true,
+    /** 当前句跟随封面取色；副行仍用 [secondaryColor]，取不到色或属于上一首封面时回退 [textColor]。 */
+    val followCoverColor: Boolean = false,
 )
 
 @Serializable

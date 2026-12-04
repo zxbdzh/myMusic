@@ -153,6 +153,7 @@ class FloatingLyricsService : Service() {
         scope.launch {
             WidgetHub.playback.collect {
                 snapshot = it
+                applyPrimaryTextColor()
                 refreshLyrics()
             }
         }
@@ -198,7 +199,7 @@ class FloatingLyricsService : Service() {
         }
         primaryText?.apply {
             textSize = floatingLyricsPrimaryTextSize(style.fontScale)
-            setTextColor(floatingLyricsTextColor(style.textColor, style.textAlpha))
+            setTextColor(floatingLyricsTextColor(primaryTextColor(), style.textAlpha))
             maxLines = clampFloatingLyricsPrimaryMaxLines(style.primaryMaxLines)
         }
         val secondaryColor = floatingLyricsTextColor(style.secondaryColor, style.textAlpha)
@@ -211,6 +212,24 @@ class FloatingLyricsService : Service() {
             setColor(0x99000000.toInt())
         } else null
         updateGeometry()
+    }
+
+    /**
+     * 当前句的文字色：跟随封面且种子确实属于当前封面时用调亮后的封面主色，
+     * 否则（没开、没封面、取色失败、上一首的结果晚到）回退设置里的固定色。
+     */
+    private fun primaryTextColor(): Int {
+        val track = snapshot ?: return style.textColor
+        return floatingLyricsCoverSeed(
+            followCoverColor = style.followCoverColor,
+            seed = track.seed,
+            seedCover = track.seedCover,
+            cover = track.song.cover,
+        )?.let(::floatingLyricsCoverTextColor) ?: style.textColor
+    }
+
+    private fun applyPrimaryTextColor() {
+        primaryText?.setTextColor(floatingLyricsTextColor(primaryTextColor(), style.textAlpha))
     }
 
     private fun applyWindowLock(params: WindowManager.LayoutParams) {

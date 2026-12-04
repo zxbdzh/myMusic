@@ -9,6 +9,8 @@ import com.mytv.mymusic.ui.lyricLineEnd
 import com.mytv.mymusic.widget.lyricWallDelay
 import kotlinx.coroutines.flow.MutableStateFlow
 import com.mytv.mymusic.widget.WidgetLyrics
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 internal fun floatingLyricsWindowFlags(locked: Boolean): Int =
     LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -221,3 +223,46 @@ val FLOATING_LYRICS_PRIMARY_MAX_LINES = 1..2
 
 fun clampFloatingLyricsPrimaryMaxLines(value: Int): Int =
     value.coerceIn(FLOATING_LYRICS_PRIMARY_MAX_LINES.first, FLOATING_LYRICS_PRIMARY_MAX_LINES.last)
+
+/**
+ * 跟随封面时用哪份种子色。只有开关打开、取过色、并且种子确实属于当前封面时才返回；
+ * 上一首的取色晚到、无封面或取色失败都返回 null，调用方回退固定色。
+ */
+internal fun floatingLyricsCoverSeed(
+    followCoverColor: Boolean,
+    seed: Int,
+    seedCover: String,
+    cover: String,
+): Int? = seed.takeIf { followCoverColor && it != 0 && cover.isNotBlank() && seedCover == cover }
+
+/** 当前句取色的最低相对亮度：黑底上约 8:1，叠上未唱时的 45% 透明度后仍看得清。 */
+internal const val FLOATING_LYRICS_COVER_MIN_LUMINANCE = 0.35
+
+/**
+ * 把封面种子色变成当前句文字色：色相不动，过暗的颜色在线性空间里整体混白，
+ * 直到相对亮度达到 [FLOATING_LYRICS_COVER_MIN_LUMINANCE]；输出恒为不透明 ARGB，
+ * 透明度继续由 [floatingLyricsTextColor] 单独控制。
+ */
+internal fun floatingLyricsCoverTextColor(seed: Int): Int {
+    fun linear(value: Int): Double {
+        val v = value / 255.0
+        return if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+    }
+    fun encode(value: Double): Int {
+        val v = value.coerceIn(0.0, 1.0)
+        val s = if (v <= 0.0031308) v * 12.92 else 1.055 * v.pow(1.0 / 2.4) - 0.055
+        return (s * 255).roundToInt().coerceIn(0, 255)
+    }
+    val r = linear((seed shr 16) and 0xFF)
+    val g = linear((seed shr 8) and 0xFF)
+    val b = linear(seed and 0xFF)
+    val luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if (luminance >= FLOATING_LYRICS_COVER_MIN_LUMINANCE) return seed or 0xFF000000.toInt()
+    // 同一个混白比例乘到三个通道，亮度线性上升，色相基本不变。
+    val mix = (FLOATING_LYRICS_COVER_MIN_LUMINANCE - luminance) / (1 - luminance)
+    fun lift(channel: Double) = channel + (1 - channel) * mix
+    return (0xFF shl 24) or
+        (encode(lift(r)) shl 16) or
+        (encode(lift(g)) shl 8) or
+        encode(lift(b))
+}

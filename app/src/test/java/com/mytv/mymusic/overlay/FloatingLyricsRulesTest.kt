@@ -12,8 +12,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.pow
 
 class FloatingLyricsRulesTest {
     @Test
@@ -80,6 +82,8 @@ class FloatingLyricsRulesTest {
         assertEquals(1, style.primaryMaxLines)
         assertEquals(100, style.textAlpha)
         assertTrue(style.fadeAnimation)
+        // 旧配置和新安装默认固定色，不会被悄悄切换成跟随封面
+        assertFalse(style.followCoverColor)
     }
 
     @Test
@@ -111,6 +115,7 @@ class FloatingLyricsRulesTest {
             primaryMaxLines = 2,
             textAlpha = 35,
             fadeAnimation = false,
+            followCoverColor = true,
         )
         assertEquals(style, Json.decodeFromString<FloatingLyricsStyle>(Json.encodeToString(style)))
     }
@@ -150,6 +155,36 @@ class FloatingLyricsRulesTest {
         assertEquals(100, clampFloatingLyricsTextAlpha(999))
         assertEquals(1, clampFloatingLyricsPrimaryMaxLines(0))
         assertEquals(2, clampFloatingLyricsPrimaryMaxLines(9))
+    }
+
+    @Test
+    fun coverSeedIsOnlyUsedWhenItBelongsToTheCurrentCover() {
+        assertEquals(0x112233, floatingLyricsCoverSeed(true, 0x112233, "cover-a", "cover-a"))
+        // 没开跟随、取色失败、无封面、或是上一首晚到的结果，都回退固定色
+        assertNull(floatingLyricsCoverSeed(false, 0x112233, "cover-a", "cover-a"))
+        assertNull(floatingLyricsCoverSeed(true, 0, "cover-a", "cover-a"))
+        assertNull(floatingLyricsCoverSeed(true, 0x112233, "", ""))
+        assertNull(floatingLyricsCoverSeed(true, 0x112233, "cover-a", "cover-b"))
+    }
+
+    @Test
+    fun coverTextColorKeepsBrightSeedsAndLiftsDarkOnes() {
+        assertEquals(0xFFFFFFFF.toInt(), floatingLyricsCoverTextColor(0xFFFFFFFF.toInt()))
+        assertEquals(0xFF00FF00.toInt(), floatingLyricsCoverTextColor(0xFF00FF00.toInt()))
+        // 透明封面种子也输出不透明色，透明度仍由 textAlpha 单独控制
+        assertEquals(0xFF, floatingLyricsCoverTextColor(0x3300FF00) ushr 24)
+
+        // 黑白或很暗的封面会被抬到最低可读亮度，而不是直接变成看不清的近黑色
+        assertTrue(relativeLuminance(floatingLyricsCoverTextColor(0x000000)) >= 0.34)
+        assertTrue(relativeLuminance(floatingLyricsCoverTextColor(0xFF000080.toInt())) >= 0.34)
+    }
+
+    private fun relativeLuminance(argb: Int): Double {
+        fun channel(shift: Int): Double {
+            val v = ((argb shr shift) and 0xFF) / 255.0
+            return if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        }
+        return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
     }
 
     @Test

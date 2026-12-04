@@ -385,6 +385,8 @@ data class MusicUiState(
     /** 酷狗概念版「听歌领会员」是否启动时自动领一天。 */
     val kugouWelfareAuto: Boolean = true,
     val coverSeed: Int = 0,
+    /** [coverSeed] 取自哪张封面；换歌后新色还没到时，悬浮窗靠它避免继续用上一首的颜色。 */
+    val coverSeedUrl: String = "",
     val sleepFade: Boolean = true,
     /** 切歌过渡总开关，见 [AppSettings.crossfadeEnabled]。 */
     val crossfadeEnabled: Boolean = false,
@@ -1058,7 +1060,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             base.map { it.current?.cover.orEmpty() }.distinctUntilChanged().collectLatest { url ->
                 if (url.isBlank()) return@collectLatest
                 val seed = coverSeeds.seedFor(url) ?: return@collectLatest
-                base.update { it.copy(coverSeed = seed) }
+                base.update { it.copy(coverSeed = seed, coverSeedUrl = url) }
                 app.settings.lastSeed(seed)
                 // 空闲时给队列里接下来几首预取色，切歌时直接命中缓存
                 delay(1500)
@@ -8503,6 +8505,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             lyrics = if (ui.lyricsKey == song.key) ui.lyrics else "",
             lyricsReady = ui.lyricsKey == song.key,
             seed = ui.coverSeed,
+            seedCover = ui.coverSeedUrl,
             sourceName = ui.currentSource?.actualProviderName ?: providerName(song.source),
             quality = ui.playbackQualityLabel,
             feedModeId = ui.listeningFeed?.takeUnless { it.aggregate }?.modeId.orEmpty(),

@@ -27,6 +27,8 @@ data class PlaybackSnapshot(
     /** 这首的歌词已经取回（可能是空串，即没有歌词）；false 时还在取。 */
     val lyricsReady: Boolean = false,
     val seed: Int = 0,
+    /** [seed] 取自哪张封面；和 [song].cover 不一致时说明新封面的颜色还没取到。 */
+    val seedCover: String = "",
     val sourceName: String = "",
     val quality: String = "",
     /** 正在漫游的听歌模式 id，没有就是空串。 */

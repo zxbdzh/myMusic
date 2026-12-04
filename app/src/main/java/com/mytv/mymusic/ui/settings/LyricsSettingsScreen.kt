@@ -105,6 +105,7 @@ import com.mytv.mymusic.ui.player.polygon
 import com.mytv.mymusic.ui.player.rhythmDebugAvailable
 import com.mytv.mymusic.ui.player.stage.AnimationSheet
 import com.mytv.mymusic.ui.player.stage.ColorPickerSheet
+import com.mytv.mymusic.ui.player.stage.NomandBackdropSettings
 import com.mytv.mymusic.ui.player.stage.backdropLabel
 import com.mytv.mymusic.ui.player.stage.label
 import com.mytv.mymusic.ui.player.stage.modeOf
@@ -328,6 +329,15 @@ internal fun LyricsSettingsScreen(
                 label = { it.backdropLabel },
                 modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
             )
+        }
+        if (stage.backdrop == StageBackdropStyle.Nomand) {
+            item(key = "nomandSettings", contentType = "toggleGroup") {
+                NomandBackdropSettings(
+                    prefs = stage.nomand,
+                    onChange = { prefs -> actions.setLyricStage { p -> p.copy(nomand = prefs) } },
+                    modifier = Modifier.widthIn(max = 560.dp),
+                )
+            }
         }
         item(key = "textHead", contentType = "sectionHeader") { SectionLabel("歌词文字") }
         item(key = "text", contentType = "lyricText") {
@@ -729,6 +739,17 @@ internal fun LyricsSettingsScreen(
                     index = 0,
                     count = 1,
                     summary = "空闲 4 秒进入环境模式后，右上角显示时间（跟随系统 12/24 小时制）",
+                )
+            }
+            item(key = "tvLongPressHead", contentType = "sectionHeader") { SectionLabel("遥控器快捷操作") }
+            item(key = "tvLongPress", contentType = "switch") {
+                SwitchRow(
+                    title = "长按方向键快捷操作",
+                    checked = state.tvPlayerLongPressShortcuts,
+                    onCheckedChange = actions::setTvPlayerLongPressShortcuts,
+                    index = 0,
+                    count = 1,
+                    summary = "上：播放列表 / 海报墙；下：音质；左：评论；右：音源。短按仍切歌或快进快退，焦点在按钮上时方向键优先导航",
                 )
             }
             item(key = "tvProgressHead", contentType = "sectionHeader") { SectionLabel("环境模式进度条") }

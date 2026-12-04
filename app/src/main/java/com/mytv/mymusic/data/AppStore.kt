@@ -117,6 +117,25 @@ enum class LyricAutoSwitch { Fixed, Random, Tempo }
  */
 enum class StageBackdropStyle { Latent, LatentStill, Cover, Nomand, Geometric, Solid }
 
+/** Nomand 的图片效果，顺序照上游的设置卡。 */
+@Serializable
+enum class NomandEffect { Dithering, FlutedGlass, PaperTexture, HalftoneDots, LensDistortion }
+
+/** Nomand 背景的可调项：效果、抖动点阵（2/4/8）、格大小（dp）、色阶数。 */
+@Serializable
+data class NomandBackdropPrefs(
+    val effect: NomandEffect = NomandEffect.Dithering,
+    val ditherType: Int = 8,
+    val cellSize: Float = 3f,
+    val colorSteps: Int = 4,
+)
+
+internal fun NomandBackdropPrefs.sanitized(): NomandBackdropPrefs = copy(
+    ditherType = if (ditherType == 2 || ditherType == 4 || ditherType == 8) ditherType else 8,
+    cellSize = cellSize.coerceIn(0.5f, 20f),
+    colorSteps = colorSteps.coerceIn(1, 7),
+)
+
 /** 按速度换动画的一档：每分钟拍数低于 [maxBpm]（左闭右开，上一档的上限是这一档的下限）时用 [mode]。 */
 @Serializable
 data class TempoRule(val maxBpm: Int, val mode: String)
@@ -211,6 +230,8 @@ data class LyricStagePrefs(
     val spectrum: Boolean = false,
     /** Folia 歌词模组的宿主背景，见 [StageBackdropStyle]。 */
     val backdrop: StageBackdropStyle = StageBackdropStyle.Latent,
+    /** 漫游背景的效果与调参，见 [NomandBackdropPrefs]。 */
+    val nomand: NomandBackdropPrefs = NomandBackdropPrefs(),
     val subline: LyricSubline = LyricSubline.Translation,
     val pluginSettings: Map<String, Map<String, String>> = emptyMap(),
     val pins: Map<String, String> = emptyMap(),
@@ -454,6 +475,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val hapticStrengthKey = stringPreferencesKey("haptic_strength")
     private val coverShapeKey = stringPreferencesKey("cover_shape")
     private val tvAmbientClockKey = booleanPreferencesKey("tv_ambient_clock")
+    private val tvPlayerLongPressShortcutsKey = booleanPreferencesKey("tv_player_long_press_shortcuts")
     private val tvProgressStyleKey = stringPreferencesKey("tv_progress_style")
     private val tvNowPlayingKey = stringPreferencesKey("tv_now_playing")
     private val tabletopTopKey = stringPreferencesKey("tabletop_top")
@@ -503,6 +525,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val lyricPluginSettingsKey = stringPreferencesKey("lyric_plugin_settings")
     private val lyricSpectrumKey = booleanPreferencesKey("lyric_spectrum")
     private val lyricStageBackdropKey = stringPreferencesKey("lyric_stage_backdrop")
+    private val lyricNomandKey = stringPreferencesKey("lyric_nomand")
     private val lyricSublineKey = stringPreferencesKey("lyric_subline")
     private val lyricHintSeenKey = booleanPreferencesKey("lyric_visualizer_hint_seen")
     private val lyricRandomPoolKey = stringPreferencesKey("lyric_random_pool")
@@ -568,6 +591,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             hapticStrength = values[hapticStrengthKey].toHapticStrength(),
             coverShape = values[coverShapeKey].toCoverShapeChoice(),
             tvAmbientClock = values[tvAmbientClockKey] ?: true,
+            tvPlayerLongPressShortcuts = values[tvPlayerLongPressShortcutsKey] ?: true,
             tvProgressStyle = values[tvProgressStyleKey].toTvProgressStyle(),
             tvNowPlaying = values[tvNowPlayingKey].toTvNowPlaying(),
             tabletopTop = values[tabletopTopKey].toTabletopTop(),
@@ -683,6 +707,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun hapticStrength(value: HapticStrength) = context.dataStore.edit { it[hapticStrengthKey] = value.name }
     suspend fun coverShape(value: CoverShapeChoice) = context.dataStore.edit { it[coverShapeKey] = value.name }
     suspend fun tvAmbientClock(value: Boolean) = context.dataStore.edit { it[tvAmbientClockKey] = value }
+    suspend fun tvPlayerLongPressShortcuts(value: Boolean) = context.dataStore.edit { it[tvPlayerLongPressShortcutsKey] = value }
     suspend fun tvProgressStyle(value: TvProgressStyle) = context.dataStore.edit { it[tvProgressStyleKey] = value.name }
     suspend fun tvNowPlaying(value: TvNowPlaying) = context.dataStore.edit { it[tvNowPlayingKey] = value.name }
     suspend fun tabletopTop(value: TabletopTop) = context.dataStore.edit { it[tabletopTopKey] = value.name }
@@ -999,6 +1024,8 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
             .getOrNull()?.takeIf { it.size == DefaultTempoRules.size } ?: DefaultTempoRules,
         spectrum = values[lyricSpectrumKey] ?: false,
         backdrop = StageBackdropStyle.entries.firstOrNull { it.name == values[lyricStageBackdropKey] } ?: StageBackdropStyle.Latent,
+        nomand = runCatching { json.decodeFromString<NomandBackdropPrefs>(values[lyricNomandKey].orEmpty()) }
+            .getOrNull()?.sanitized() ?: NomandBackdropPrefs(),
         subline = LyricSubline.entries.firstOrNull { it.name == values[lyricSublineKey] } ?: LyricSubline.Translation,
         pluginSettings = runCatching {
             json.decodeFromString<Map<String, Map<String, String>>>(values[lyricPluginSettingsKey] ?: "{}")
@@ -1019,6 +1046,7 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         it[lyricTempoRulesKey] = json.encodeToString(value.tempoRules)
         it[lyricSpectrumKey] = value.spectrum
         it[lyricStageBackdropKey] = value.backdrop.name
+        it[lyricNomandKey] = json.encodeToString(value.nomand.sanitized())
         it[lyricSublineKey] = value.subline.name
         it[lyricPluginSettingsKey] = json.encodeToString(value.pluginSettings)
         it[lyricVisualizerPinsKey] = json.encodeToString(value.pins)
@@ -1389,6 +1417,8 @@ data class AppSettings(
     val coverShape: CoverShapeChoice = CoverShapeChoice.Random,
     /** 电视环境模式右上角是否显示时钟。 */
     val tvAmbientClock: Boolean = true,
+    /** 电视播放页长按方向键打开队列、音质、评论、音源；默认开。 */
+    val tvPlayerLongPressShortcuts: Boolean = true,
     val tvProgressStyle: TvProgressStyle = TvProgressStyle.Flush,
     val tvNowPlaying: TvNowPlaying = TvNowPlaying.Always,
     /** 折叠屏桌面姿态播放页的上半屏：默认歌词。 */

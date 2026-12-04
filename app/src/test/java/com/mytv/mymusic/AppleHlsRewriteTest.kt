@@ -22,9 +22,10 @@ class AppleHlsRewriteTest {
         "https://aod.itunes.apple.com/itunes-assets/HLSMusic221/v4/7c/b3/62/7cb36273-983b-d8ac-9646-054b48108e5c/P1516389482_A6820428730_audio_en_gr256_mp4a-40-2.m3u8"
     private val baseDir = playlistUrl.substringBeforeLast('/') + "/"
 
+    // Windows 检出会把样本转成 CRLF；统一基础样本，CRLF 场景由下方专门用例构造。
     private val media: String = checkNotNull(javaClass.getResourceAsStream("/apple_neon_media.m3u8"))
         .bufferedReader()
-        .use { it.readText() }
+        .use { it.readText().replace("\r\n", "\n") }
 
     private val widevineKeyLine =
         Regex("""#EXT-X-KEY:[^\r\n]*edef8ba9-79d6-4ace-a3c8-27dcd51d21ed[^\r\n]*""")

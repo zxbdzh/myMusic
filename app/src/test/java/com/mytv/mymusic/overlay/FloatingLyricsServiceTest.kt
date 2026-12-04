@@ -151,7 +151,7 @@ class FloatingLyricsServiceTest {
             FloatingLyricsContent::class.java,
             Long::class.javaPrimitiveType,
         ).apply { isAccessible = true }
-        render.invoke(service.get(), FloatingLyricsContent("主句", "", false, false), 0L)
+        render.invoke(service.get(), FloatingLyricsContent("主句", emptyList(), false, false), 0L)
         assertEquals(View.GONE, secondary.visibility)
     }
 

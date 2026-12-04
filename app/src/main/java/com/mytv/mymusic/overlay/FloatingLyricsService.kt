@@ -555,7 +555,7 @@ class FloatingLyricsService : Service() {
     }
 
     private fun render(content: FloatingLyricsContent, now: Long) {
-        if (shown?.line !== content.line) words = floatingLyricWords(content.line)
+        if (shown?.line !== content.line) words = floatingLyricWords(content.line, content.lineEndMs)
         if (shown?.primary != content.primary) primaryText?.text = content.primary
         primaryText?.highlightAt(words, snapshot?.positionAt(now) ?: 0L)
         if (content == shown) return

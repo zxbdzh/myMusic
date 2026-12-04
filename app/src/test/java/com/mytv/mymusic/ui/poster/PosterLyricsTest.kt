@@ -2,6 +2,8 @@ package com.mytv.mymusic.ui.poster
 
 import com.mytv.mymusic.ui.LyricLine
 import com.mytv.mymusic.ui.LyricsParser
+import com.mytv.mymusic.ui.linearWords
+import com.mytv.mymusic.ui.lyricLineEnd
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -134,6 +136,14 @@ class PosterLyricsTest {
         val words = linearWords("送别", 0, 30_000)
         assertEquals(1_000L, words.last().endMs)
         assertTrue(linearWords("   ", 0, 1_000).isEmpty())
+    }
+
+    @Test
+    fun lineEndPrefersNextLineThenDurationThenFiveSeconds() {
+        assertEquals(4_000L, lyricLineEnd(1_000, 4_000, 60_000))
+        assertEquals(60_000L, lyricLineEnd(1_000, null, 60_000))
+        assertEquals(8_000L, lyricLineEnd(3_000, 2_000, 2_500))
+        assertEquals(6_000L, lyricLineEnd(1_000, null, 0))
     }
 
     @Test

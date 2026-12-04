@@ -31,13 +31,14 @@ class FloatingLyricsKaraokeTest {
         assertEquals(4_200L, content.nextStartMs)
         assertEquals(
             listOf(FloatingLyricWord(0, 4, 1_200, 2_200), FloatingLyricWord(4, 5, 2_200, 2_700)),
-            floatingLyricWords(content.line),
+            floatingLyricWords(content.line, content.lineEndMs),
         )
     }
 
     @Test
     fun pauseFreezesResumeUsesSpeedAndBackwardSeekRewindsTheHighlight() {
-        val word = floatingLyricWords(floatingLyricsContent(track, 100).line).first()
+        val content = floatingLyricsContent(track, 100)
+        val word = floatingLyricWords(content.line, content.lineEndMs).first()
         fun progress(snapshot: PlaybackSnapshot, now: Long) =
             lyricWordProgress(word.startMs, word.endMs, snapshot.positionAt(now))
 
@@ -50,21 +51,59 @@ class FloatingLyricsKaraokeTest {
     }
 
     @Test
-    fun plainLinesAndUnloadedNewSongDoNotInheritWordHighlights() {
+    fun plainLinesAndUnloadedNewSongUseLinearFallbackOnlyWhenThereIsALine() {
         val next = floatingLyricsContent(track.copy(positionMs = 4_300), 100)
         assertEquals("下一句", next.primary)
-        assertTrue(floatingLyricWords(next.line).isEmpty())
+        // 普通 LRC 没有真实逐字，也要按整行时长扫色，而不是静态整行。
+        val fallback = floatingLyricWords(next.line, next.lineEndMs)
+        assertTrue(fallback.isNotEmpty())
+        assertEquals(0, fallback.first().start)
+        assertEquals("下一句".length, fallback.last().end)
+        assertEquals(next.line!!.timeMs, fallback.first().startMs)
+        assertTrue(fallback.last().endMs <= next.lineEndMs)
+        assertTrue(fallback.zipWithNext().all { (a, b) -> a.startMs <= b.startMs })
+
         val newTrack = track.copy(song = track.song.copy(id = "2", name = "新歌"), lyricsReady = false, lyrics = "")
         val loading = floatingLyricsContent(newTrack, 100)
         assertEquals("新歌", loading.primary)
-        assertTrue(floatingLyricWords(loading.line).isEmpty())
-        assertTrue(floatingLyricWords(LyricLine(100, "A", listOf(LyricWord(100, 100, "A")))).isEmpty())
-        assertTrue(floatingLyricWords(LyricLine(100, "A", listOf(LyricWord(100, 200, "B")))).isEmpty())
+        assertTrue(floatingLyricWords(loading.line, loading.lineEndMs).isEmpty())
+        assertTrue(floatingLyricWords(null, 0).isEmpty())
+    }
+
+    @Test
+    fun badWordTimestampsRepairOnlyTheBadWord() {
+        val line = LyricLine(
+            100, "ABC",
+            listOf(
+                LyricWord(100, 200, "A"),
+                LyricWord(300, 300, "B"), // 0 时长
+                LyricWord(250, 400, "C"), // 起点倒序
+            ),
+        )
+        val words = floatingLyricWords(line, 1_000)
+        assertEquals(3, words.size)
+        assertEquals(300, words[1].startMs)
+        assertTrue(words[1].endMs > words[1].startMs)
+        assertTrue(words[2].startMs >= words[1].startMs)
+    }
+
+    @Test
+    fun mismatchedWordsAndTrackEndFallBackInsteadOfVanishing() {
+        // 逐字文本对不上原文时不能整行放弃，改用整行估算。
+        val mismatched = LyricLine(100, "A", listOf(LyricWord(100, 200, "B")))
+        assertEquals(1, floatingLyricWords(mismatched, 1_000).size)
+
+        // 最后一句的逐字结束时间被歌曲时长夹住，不会唱到歌结束后还半亮。
+        val last = LyricLine(9_500, "最后一句")
+        val words = floatingLyricWords(last, 10_000)
+        assertTrue(words.isNotEmpty())
+        assertTrue(words.last().endMs <= 10_000)
     }
 
     @Test
     fun renderOnlyWakesForActiveWordsAndScheduledBoundaries() {
-        val words = floatingLyricWords(floatingLyricsContent(track, 100).line)
+        val content = floatingLyricsContent(track, 100)
+        val words = floatingLyricWords(content.line, content.lineEndMs)
         assertEquals(32L, floatingLyricsRefreshDelay(track, 100, 4_200, words))
         assertEquals(300L, floatingLyricsRefreshDelay(track.copy(positionMs = 600, speed = 2f), 100, 4_200, words))
         assertEquals(1_400L, floatingLyricsRefreshDelay(track.copy(speed = 2f), 100, 4_200, emptyList()))

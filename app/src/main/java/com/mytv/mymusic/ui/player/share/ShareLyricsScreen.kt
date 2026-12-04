@@ -82,10 +82,12 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import com.mytv.mymusic.ui.components.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,11 +102,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -142,8 +146,21 @@ import com.mytv.mymusic.data.ShareCardShape
 import com.mytv.mymusic.data.ShareCardStyle
 import com.mytv.mymusic.data.SharePrefs
 import com.mytv.mymusic.data.ShareTextFormat
+import com.mytv.mymusic.data.Song
+import com.mytv.mymusic.data.share.SHARE_AUDIO_QUALITY
+import com.mytv.mymusic.data.share.ShareDefaultView
+import com.mytv.mymusic.data.share.ShareLinkCheck
+import com.mytv.mymusic.data.share.ShareLyricSource
+import com.mytv.mymusic.data.share.ShareLyricWord
+import com.mytv.mymusic.data.share.ShareMode
+import com.mytv.mymusic.data.share.SharePublishDraft
+import com.mytv.mymusic.data.share.SharePublishPhase
+import com.mytv.mymusic.data.share.SharePublishState
+import com.mytv.mymusic.data.share.shareClipRange
 import com.mytv.mymusic.ui.MusicActions
 import com.mytv.mymusic.ui.MusicUiState
+import com.mytv.mymusic.ui.formatBytes
+import com.mytv.mymusic.ui.local.LocalUploadNetwork
 import com.mytv.mymusic.ui.adaptive.FoldSplit
 import com.mytv.mymusic.ui.components.ConnectedToggleGroup
 import com.mytv.mymusic.ui.components.ListRow
@@ -166,7 +183,9 @@ import com.mytv.mymusic.ui.player.stage.rememberStageColors
 import com.mytv.mymusic.ui.theme.LocalAppearance
 import com.mytv.mymusic.ui.theme.PlayerTheme
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
 /**
@@ -187,8 +206,12 @@ internal fun ShareOverlay(
     val effects = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     // 列表状态放在外面：从分享页回到选句层时还停在原来的位置；长按的那句落在上面三分之一
     val pickList = remember(session) { LazyListState((session.initial - 2).coerceAtLeast(0)) }
-    BackHandler {
-        if (session.page == SharePage.Share) session.page = SharePage.Pick else onClose()
+    // 分享页自己的返回要按发布阶段给「继续等待 / 停止并退出」，所以只在选句层和片段页拦这里
+    BackHandler(enabled = session.page != SharePage.Share) {
+        when (session.page) {
+            SharePage.Clip -> session.page = SharePage.Share
+            else -> onClose()
+        }
     }
     // 选句层也按会话的种子色：选句时切了歌，列表还是这首歌的词，配色也不该跟着下一首变
     PlayerTheme(seed = session.seed) {
@@ -200,7 +223,19 @@ internal fun ShareOverlay(
         ) { page ->
             when (page) {
                 SharePage.Pick -> LyricPickLayer(session, pickList, active, currentKey, onClose) { session.page = SharePage.Share }
-                SharePage.Share -> ShareLyricsScreen(session, state.share, state.lyricStage, actions) { session.page = SharePage.Pick }
+                SharePage.Share -> ShareLyricsScreen(
+                    session = session,
+                    initialPrefs = state.share,
+                    lyricStage = state.lyricStage,
+                    actions = actions,
+                ) { session.page = SharePage.Pick }
+                SharePage.Clip -> ShareClipEditorScreen(
+                    session = session,
+                    durationMs = session.song.duration.coerceAtLeast(0) * 1000L,
+                    actions = actions,
+                    onBack = { session.page = SharePage.Share },
+                    onConfirm = { session.page = SharePage.Share },
+                )
             }
         }
     }
@@ -209,9 +244,13 @@ internal fun ShareOverlay(
 private enum class ShareAction { Copy, Save, Share }
 
 /**
- * 分享页：预览、选项、三个操作（复制文字、保存图片、分享）。手机上下排；宽 ≥ 600dp 左预览、右边 420dp 的选项栏，
+ * 分享页：预览、选项、操作（复制文字、保存图片、分享）。手机上下排；宽 ≥ 600dp 左预览、右边 420dp 的选项栏，
  * 操作挪到顶栏右边（书本姿态按折痕分左右页）；桌面姿态上半屏预览、下半屏选项和操作条。
+ *
+ * 只有一个主出口：主按钮按「二维码目标」决定先准备卡片还是直接分享，不再让用户在
+ * 「只分享图片 / 图片 + 听歌链接」之间自己拼语义。电视上不提供图片动作，只留复制链接与准备。
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShareLyricsScreen(
     session: ShareSession,
@@ -231,6 +270,7 @@ private fun ShareLyricsScreen(
     val clipboard = LocalClipboard.current
     val reduceMotion = LocalAppearance.current.reduceMotion || rememberSystemAnimationsOff()
     val song = session.song
+    val isTv = window.isTv
 
     // 点了先改本地值再落盘，不等 DataStore 回流
     var prefs by remember { mutableStateOf(initialPrefs) }
@@ -266,21 +306,111 @@ private fun ShareLyricsScreen(
         if (reduceMotion) corner.snapTo(target) else corner.animateTo(target, motion.fastEffectsSpec())
     }
 
-    // 卡片上放什么码、分享文字带什么链接，只由「这首歌有没有原平台链接」决定；本地分享，不发任何请求
-    val hasSongLink = session.link.isNotBlank()
-    val availableQrTargets = remember(hasSongLink) { qrTargetOptions(hasSongLink) }
+    val durationMs = song.duration.coerceAtLeast(0) * 1000L
+    // 直播/时长未知的歌做不了整曲或片段分享：没有时长就没有合法的服务端快照
+    val onlineAvailable = prefs.serverUrl.isNotBlank() && durationMs > 0
+    val sources = remember(session.lines) {
+        session.lines.map { line ->
+            ShareLyricSource(
+                text = line.text,
+                atMs = line.timeMs.coerceAtLeast(0),
+                translation = line.sub,
+                // 只带来源真实给出的逐字时间；未同步歌词这里为空
+                words = line.words.map { ShareLyricWord(it.text, it.startMs, it.endMs) },
+            )
+        }
+    }
 
-    // 二维码目标默认值：有原曲链接就放原曲码，没有就不放。用户手动选过就尊重；
-    // 只有当前选择不可用（例如换成本地歌）时才退到还能用的目标。
+    // 片段范围由选句推出（首句前、末句后各留 1 秒）；歌词没有时间戳时不可用
+    val onlineClip = remember(session.lines, session.selected, session.synced, song.duration) {
+        shareClipRange(
+            starts = session.lines.map { it.timeMs },
+            selected = session.selected,
+            durationMs = durationMs,
+            reliableTiming = session.synced,
+        )
+    }
+    // 选句变了就重算一次待发布的片段范围；用户确认过的范围（clipSelection 与当前选句一致）保留
+    LaunchedEffect(session.selected, session.synced) {
+        if (!session.clipMatchesSelection) {
+            val range = shareClipRange(
+                starts = session.lines.map { it.timeMs },
+                selected = session.selected,
+                durationMs = durationMs,
+                reliableTiming = session.synced,
+            )
+            if (range != null) {
+                session.clipStartMs = range.startMs
+                session.clipEndMs = range.endMs
+                session.clipSelection = session.selected
+            } else if (session.onlineMode == ShareMode.Clip) {
+                // 时间轴消失时不能把片段发出去，退回整曲并保留说明
+                session.onlineMode = ShareMode.Full
+            }
+        }
+    }
+
+    val clipForDraft = when {
+        session.onlineMode != ShareMode.Clip -> null
+        session.clipMatchesSelection -> com.mytv.mymusic.data.share.ShareClipRange(session.clipStartMs, session.clipEndMs)
+        else -> onlineClip
+    }
+    val draft = remember(
+        sources,
+        session.selected,
+        session.onlineMode,
+        session.clipStartMs,
+        session.clipEndMs,
+        session.clipSelection,
+        session.defaultView,
+        prefs.style,
+        prefs.serverUrl,
+        onlineClip,
+    ) {
+        SharePublishDraft(
+            song = song,
+            style = prefs.style,
+            // 分享音质是独立档（最低完整档），不跟随播放/下载的无损设置
+            quality = SHARE_AUDIO_QUALITY,
+            lines = sources,
+            selectedIndexes = session.selected,
+            durationMs = durationMs,
+            // 片段范围不成立时退回整曲，避免带着非法快照去请求服务端
+            mode = if (session.onlineMode == ShareMode.Clip && clipForDraft == null) ShareMode.Full else session.onlineMode,
+            clip = clipForDraft,
+            // 服务端的 cardSquare 指听歌页卡片 1:1；Android 的全屏是 9:16 画布，不是一回事
+            cardSquare = false,
+            defaultView = session.defaultView,
+            // origin 参与本地状态键：换服务后旧链接不能当成新服务的结果
+            serverUrl = prefs.serverUrl,
+        )
+    }
+    val publishKey = remember(draft) { draft.contentKey() }
+    val publishStates by remember { actions.sharePublishStates() }.collectAsState()
+    val publish = publishStates[publishKey] ?: SharePublishState(snapshotKey = publishKey)
+    val onlineReadyUrl = publish.url.takeIf { publish.phase == SharePublishPhase.Ready }
+    val availableQrTargets = remember(onlineAvailable, session.link) {
+        qrTargetOptions(onlineAvailable, session.link.isNotBlank())
+    }
+
+    // 二维码目标默认值：配置了服务默认在线链接，否则原曲，都没有就不放。
+    // 用户手动选过就尊重；只有当前选择不可用（例如换了服务地址）时才退到还能用的目标。
     LaunchedEffect(availableQrTargets) {
         if (session.qrTarget in availableQrTargets) return@LaunchedEffect
         session.qrTarget = if (!session.qrTargetPinned) {
-            defaultQrTarget(hasSongLink)
+            defaultQrTarget(onlineAvailable, session.link.isNotBlank())
         } else {
-            if (hasSongLink) ShareQrTarget.Song else ShareQrTarget.Off
+            if (session.link.isNotBlank()) ShareQrTarget.Song else ShareQrTarget.Off
         }
     }
-    val qrUrl = qrUrlFor(session.qrTarget, session.link)
+    val qrUrl = qrUrlFor(session.qrTarget, session.link, onlineReadyUrl.orEmpty())
+
+    // 进页面先问一次服务端：同一份内容已发布过就直接显示原链接
+    LaunchedEffect(publishKey, prefs.serverUrl) {
+        if (onlineAvailable && !publish.busy && publish.phase != SharePublishPhase.Ready) {
+            actions.restoreShare(draft)
+        }
+    }
 
     val playerColors = PlayerCardColors(
         surface = scheme.surface,
@@ -294,10 +424,19 @@ private fun ShareLyricsScreen(
     val canvasColor = bg.value.blend(scheme.surface, 0.5f)
     val cardLayer = rememberGraphicsLayer()
     val canvasLayer = rememberGraphicsLayer()
+    // 一次用户操作只产生一次外部动作（打开系统面板 / 写相册）：
+    // 连点第二下在重组之前就被这道闸挡掉，不会弹出两个面板或存出两张图。
+    val gate = remember { ShareActionGate() }
     var busy by remember { mutableStateOf<ShareAction?>(null) }
-    // 「复制文字」按文字格式给，与卡片二维码目标无关
-    val text = shareText(allRows, withSub, prefs.textFormat, song.title, song.artist, session.link)
-    // 系统分享的正文按二维码目标统一：卡片上放什么码，文字里就带什么链接
+    // 「复制文字」按文字格式给：纯文本操作，不涉及卡片二维码目标
+    val copyLink = when {
+        prefs.textFormat != ShareTextFormat.WithLink -> session.link
+        onlineReadyUrl != null -> onlineReadyUrl
+        onlineAvailable -> ""
+        else -> session.link
+    }
+    val copyText = shareText(allRows, withSub, prefs.textFormat, song.title, song.artist, copyLink)
+    // 分享文字按二维码目标统一：卡片上放什么码，文字里就带什么链接
     val targetText = shareTextForTarget(
         target = session.qrTarget,
         rows = allRows,
@@ -306,13 +445,55 @@ private fun ShareLyricsScreen(
         title = song.title,
         artist = song.artist,
         songLink = session.link,
+        onlineUrl = onlineReadyUrl.orEmpty(),
     )
+    // 上传的永远是整曲（服务端负责裁片段），所以字节按真实整曲文件给，不按片段比例估
+    val sizeLabel = if (song.size > 0L) formatBytes(song.size) else "大小未知"
+    val onlineDuration = when (session.onlineMode) {
+        ShareMode.Full -> {
+            val seconds = song.duration.coerceAtLeast(0)
+            "整曲 · 时长 ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
+        }
+
+        ShareMode.Clip -> clipForDraft?.let {
+            "片段 ${clock(it.startMs)} – ${clock(it.endMs)} · ${clock(it.durationMs)}"
+        } ?: "片段"
+    }
+    val qualityLabel = "分享音质：${SHARE_AUDIO_QUALITY.preferenceLabel}（独立于播放设置，默认省流）"
+
+    /**
+     * 在线二维码就绪前不导出：保存到相册或分享出去的图片不能是空码。
+     * 已经在发布就等它，还没开始就先启动（查复用 → 准备 → 上传 → 服务端处理）。
+     */
+    suspend fun awaitOnlineQr(): Boolean {
+        if (onlineReadyUrl != null) return true
+        if (!onlineAvailable) return false
+        val current = publishStates[publishKey]
+        if (current == null || current.canPublish) actions.publishShare(draft)
+        val settled = withTimeoutOrNull(SHARE_QR_WAIT_MS) {
+            actions.sharePublishStates()
+                .mapNotNull { it[publishKey] }
+                .first { it.phase == SharePublishPhase.Ready || it.phase == SharePublishPhase.Failed }
+        }
+        return settled?.phase == SharePublishPhase.Ready && settled.url.isNotBlank()
+    }
 
     fun export(kind: ShareAction, textOverride: String? = null) {
-        if (busy != null) return
+        if (!gate.tryEnter()) return
         busy = kind
         scope.launch {
             try {
+                // 卡片二维码目标是在线链接时，先等链接真的就绪，避免存出一张没有码的图
+                if (session.qrTarget == ShareQrTarget.Listen && onlineReadyUrl == null) {
+                    snack("正在准备听歌链接，好了就导出…")
+                }
+                if (session.qrTarget == ShareQrTarget.Listen && !awaitOnlineQr()) {
+                    snack("听歌链接还没准备好，卡片二维码先不出")
+                    return@launch
+                }
+                // 状态刚变就绪时，图层要等重组 + 重绘才画上新二维码；多等两帧再抓图
+                withFrameNanos { }
+                withFrameNanos { }
                 snapshotFlow { bg.isRunning || fg.isRunning || corner.isRunning }.first { !it }
                 snapshotFlow { imagesState.value.ready }.first { it }
                 val bitmap = captureLayer(if (prefs.fullScreen) canvasLayer else cardLayer)
@@ -330,6 +511,7 @@ private fun ShareLyricsScreen(
                 }
             } finally {
                 busy = null
+                gate.leave()
             }
         }
     }
@@ -343,23 +525,137 @@ private fun ShareLyricsScreen(
     }
     val onCopy: () -> Unit = {
         scope.launch {
-            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("歌词", text)))
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("歌词", copyText)))
             // Android 13 起系统自己会弹「已复制」
             if (Build.VERSION.SDK_INT < 33) snack("已复制 ${session.selected.size} 句歌词")
         }
     }
+
+    // 蜂窝网络上传大文件前二次确认；确认后才真正开始
+    var confirmMetered by remember { mutableStateOf(false) }
+    // 退出确认：准备/上传中要能明确选「继续等待」还是「停止并退出」
+    var exitPrompt by remember { mutableStateOf(false) }
+
+    fun requestPublish() {
+        if (!onlineAvailable) {
+            snack("这首没有可用时长，暂时不能准备在线分享卡片")
+            return
+        }
+        if (publish.busy || publish.phase == SharePublishPhase.Ready) return
+        if (LocalUploadNetwork.metered(context)) confirmMetered = true else actions.publishShare(draft)
+    }
+
+    /**
+     * 领取听歌链接前的统一确认：已撤销/过期的地址不能交出去，网络原因也不贸然当成失效。
+     * 分享按钮和「在线听歌」区的复制入口都走这里，避免某条路径把失效链接发出去。
+     */
+    fun withVerifiedLink(url: String, shareId: String, onValid: suspend (String) -> Unit) {
+        scope.launch {
+            when (actions.verifyShareLink(publishKey, shareId, url)) {
+                ShareLinkCheck.Valid -> onValid(url)
+                ShareLinkCheck.Invalid -> snack("听歌链接已失效，请重新生成一条")
+                ShareLinkCheck.Unknown -> snack("暂时无法确认听歌链接，稍后再试")
+            }
+        }
+    }
+
+    /**
+     * 把已就绪的听歌链接放进剪贴板；复制前先确认链接还有效。
+     * 普通「复制文字」不走这里：那只是歌词文本，不依赖发布状态。
+     */
+    fun copyOnlineLink() {
+        val state = publishStates[publishKey] ?: publish
+        if (state.url.isBlank()) return
+        withVerifiedLink(state.url, state.shareId) { url ->
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("听歌链接", url)))
+            // Android 13 起系统自己会弹「已复制」，不再叠一层
+            if (Build.VERSION.SDK_INT < 33) snack("已复制听歌链接")
+        }
+    }
+
+    /** 主按钮：没就绪先准备卡片，就绪后按二维码目标把图片和文字交给系统。 */
+    fun onPrimary() {
+        when (sharePrimaryAction(publish.busy, publish.phase == SharePublishPhase.Processing, session.qrTarget == ShareQrTarget.Listen, onlineReadyUrl != null)) {
+            SharePrimaryAction.Prepare -> requestPublish()
+
+            SharePrimaryAction.Share -> {
+                // 电视上没有图片出口，主按钮就是「复制听歌链接」
+                if (isTv) {
+                    if ((publishStates[publishKey] ?: publish).url.isBlank()) {
+                        snack("先在设置 › 在线分享里配置分享服务")
+                    } else {
+                        copyOnlineLink()
+                    }
+                    return
+                }
+                if (session.qrTarget != ShareQrTarget.Listen) {
+                    export(ShareAction.Share, targetText)
+                    return
+                }
+                // 在线目标：先确认链接还有效，失效的地址不能跟着图片发出去
+                val state = publishStates[publishKey] ?: publish
+                if (state.url.isBlank()) {
+                    requestPublish()
+                    return
+                }
+                withVerifiedLink(state.url, state.shareId) { url ->
+                    export(ShareAction.Share, shareTextForTarget(
+                        target = ShareQrTarget.Listen,
+                        rows = allRows,
+                        withSub = withSub,
+                        format = prefs.textFormat,
+                        title = song.title,
+                        artist = song.artist,
+                        songLink = session.link,
+                        onlineUrl = url,
+                    ))
+                }
+            }
+
+            // 停止会真正取消传输，且不转后台
+            SharePrimaryAction.Stop -> actions.cancelSharePublish(draft)
+
+            SharePrimaryAction.Waiting -> snack("服务端还在处理，稍等一会儿就出链接")
+        }
+    }
+
+    val primary = sharePrimaryAction(
+        busy = publish.busy,
+        processing = publish.phase == SharePublishPhase.Processing,
+        needsOnline = session.qrTarget == ShareQrTarget.Listen,
+        onlineReady = onlineReadyUrl != null,
+    )
     val buttons = ShareButtons(
         busy = busy,
         canExport = images.ready,
+        primary = primary,
+        isTv = isTv,
         onCopy = onCopy,
         onSave = onSave,
-        onShare = { export(ShareAction.Share, targetText) },
+        onPrimary = ::onPrimary,
     )
     val onRandom = {
-        update(randomLook(prefs, Random.Default))
-        session.messySeed++
-        session.paletteBeforeBrat = null
+        // 随机会换卡片样式（进服务端模板），传输中换样式会让正在上传的任务失联
+        if (publish.busy) {
+            snack("等这次准备完再换样式")
+        } else {
+            update(randomLook(prefs, Random.Default))
+            session.messySeed++
+            session.paletteBeforeBrat = null
+        }
     }
+
+    /**
+     * 退出语义按阶段分开：没准备就直接退；本机还在传输时给「继续等待 / 停止并退出」，
+     * 停止才是真的取消，不把导航退出当成偷偷转后台；服务器接管后只能选择不再等。
+     */
+    fun requestClose() {
+        when {
+            publish.transferable || publish.phase == SharePublishPhase.Processing -> exitPrompt = true
+            else -> onBack()
+        }
+    }
+    BackHandler { requestClose() }
 
     // 预览里的卡片要随时录进图层（导出读图层），三种布局都只放一份
     val preview: @Composable (Modifier) -> Unit = { modifier ->
@@ -382,13 +678,38 @@ private fun ShareLyricsScreen(
             onChange = ::update,
             onPickPicture = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             onEditColor = { editingColor = it },
+            publish = publish,
+            onlineConfigured = onlineAvailable,
+            onlineUnavailableNote = if (prefs.serverUrl.isNotBlank() && !onlineAvailable) {
+                "这首没有可用时长（例如直播），暂时不能生成在线听歌链接。"
+            } else {
+                null
+            },
+            onlineClipAvailable = onlineClip != null,
+            onlineDuration = onlineDuration,
+            onlineSize = sizeLabel,
+            onlineQuality = qualityLabel,
+            isTv = isTv,
+            onlineMode = session.onlineMode,
+            defaultView = session.defaultView,
+            onDefaultView = { session.defaultView = it },
+            onOnlineMode = { mode ->
+                if (!publish.busy) session.onlineMode = mode
+            },
+            onAdjustClip = { session.page = SharePage.Clip },
+            onPublish = { requestPublish() },
+            onStop = { actions.cancelSharePublish(draft) },
+            // 「在线听歌」区的复制入口：和主按钮用同一条验证，失效链接不会进剪贴板
+            onCopyLink = { copyOnlineLink() },
             qrOptions = availableQrTargets,
             qrTarget = session.qrTarget,
             onQrTarget = {
-                // 用户手动选过就锁定，之后有没有原曲链接的变化也不再改他的选择
+                // 用户手动选过就锁定，配置变化也不再改他的选择
                 session.qrTargetPinned = true
                 session.qrTarget = it
             },
+            qrUsesListen = session.qrTarget == ShareQrTarget.Listen,
+            qrListenReady = onlineReadyUrl != null,
         )
     }
 
@@ -417,16 +738,16 @@ private fun ShareLyricsScreen(
             val layout = shareLayoutOf(maxWidth.value.toInt(), tabletopSplit != null)
             when (layout) {
                 ShareLayout.Phone -> Column(Modifier.fillMaxSize()) {
-                    ShareTopBar(onBack, onRandom, null)
+                    ShareTopBar(::requestClose, onRandom, null, isTv)
                     preview(Modifier.fillMaxWidth().fillMaxHeight(0.42f).padding(12.dp))
                     options(66.dp, Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
-                    ActionBar(buttons, Modifier.fillMaxWidth().background(scheme.surfaceContainerLow).padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp))
+                    ActionBar(buttons, isTv, Modifier.fillMaxWidth().background(scheme.surfaceContainerLow).padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp))
                 }
                 ShareLayout.TwoPane -> Column(Modifier.fillMaxSize()) {
-                    ShareTopBar(onBack, onRandom, buttons)
+                    ShareTopBar(::requestClose, onRandom, buttons, isTv)
                     TwoPaneBody(bookSplit, preview) { modifier -> options(96.dp, modifier) }
                 }
-                ShareLayout.Tabletop -> TabletopBody(tabletopSplit!!, onBack, onRandom, buttons, preview, options)
+                ShareLayout.Tabletop -> TabletopBody(tabletopSplit!!, ::requestClose, onRandom, buttons, isTv, preview, options)
             }
             SnackbarHost(
                 snackbar,
@@ -437,6 +758,54 @@ private fun ShareLyricsScreen(
                 },
             )
         }
+    }
+
+    if (exitPrompt) {
+        val transferable = publish.transferable
+        AlertDialog(
+            onDismissRequest = { exitPrompt = false },
+            title = { Text(if (transferable) "还在准备分享卡片" else "服务端还在处理") },
+            text = {
+                Text(
+                    if (transferable) {
+                        "现在返回选句会停止这次上传，不会转到后台继续。也可以继续等它准备好。"
+                    } else {
+                        "可以返回选句。服务器可能继续处理，也不会自动撤销；" +
+                            "下次进来仍会先查有没有同一份内容，不用重新准备。"
+                    },
+                )
+            },
+            confirmButton = { TextButton(onClick = { exitPrompt = false }) { Text("继续等待") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    exitPrompt = false
+                    if (transferable) actions.cancelSharePublish(draft)
+                    onBack()
+                }) { Text(if (transferable) "停止并返回" else "返回选句") }
+            },
+        )
+    }
+
+    if (confirmMetered) {
+        AlertDialog(
+            onDismissRequest = { confirmMetered = false },
+            title = { Text("使用移动网络上传？") },
+            text = {
+                Text(
+                    "当前网络按流量计费，这次要上传整曲，约 $sizeLabel。上传期间请留在分享页；" +
+                        "想省流量可以连上 Wi-Fi 再准备分享卡片。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmMetered = false
+                    actions.publishShare(draft)
+                }) { Text("继续上传") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMetered = false }) { Text("取消") }
+            },
+        )
     }
 
     editingColor?.let { editingText ->
@@ -469,6 +838,12 @@ private fun ShareLyricsScreen(
             },
         )
     }
+}
+
+
+private fun clock(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(total / 60, total % 60)
 }
 
 private fun SharePrefs.withCustom(text: Boolean, color: Color): SharePrefs =
@@ -588,7 +963,7 @@ private fun SharePreview(
 // ---------- 三种布局 ----------
 
 @Composable
-private fun ShareTopBar(onBack: () -> Unit, onRandom: () -> Unit, buttons: ShareButtons?) {
+private fun ShareTopBar(onBack: () -> Unit, onRandom: () -> Unit, buttons: ShareButtons?, isTv: Boolean) {
     Row(
         Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -606,23 +981,54 @@ private fun ShareTopBar(onBack: () -> Unit, onRandom: () -> Unit, buttons: Share
             TextButton(onClick = buttons.onCopy, enabled = buttons.busy == null) {
                 ActionLabel(Icons.Filled.ContentCopy, "复制文字", buttons.busy == ShareAction.Copy)
             }
-            TextButton(onClick = buttons.onSave, enabled = buttons.busy == null && buttons.canExport) {
-                ActionLabel(Icons.Filled.Save, "保存图片", buttons.busy == ShareAction.Save)
+            // 电视没有合适的图片接收方：只保留听歌链接入口
+            if (!isTv) {
+                TextButton(onClick = buttons.onSave, enabled = buttons.busy == null && buttons.canExport) {
+                    ActionLabel(Icons.Filled.Save, "保存图片", buttons.busy == ShareAction.Save)
+                }
             }
-            Button(onClick = buttons.onShare, enabled = buttons.busy == null && buttons.canExport, modifier = Modifier.padding(start = 4.dp, end = 8.dp)) {
-                ActionLabel(Icons.Filled.Share, "分享", buttons.busy == ShareAction.Share)
+            Button(
+                onClick = buttons.onPrimary,
+                enabled = buttons.primaryEnabled,
+                modifier = Modifier.padding(start = 4.dp, end = 8.dp),
+            ) {
+                ActionLabel(buttons.primaryIcon, buttons.primaryLabel, buttons.busy == ShareAction.Share)
             }
         }
     }
 }
 
+/**
+ * 分享页的操作按钮。只有一个主出口：它同时承担「准备分享卡片」（未就绪）和「分享」（就绪），
+ * 传输中变成「停止」，服务端接管后是「等待服务端」。
+ */
 private class ShareButtons(
     val busy: ShareAction?,
     val canExport: Boolean,
+    val primary: SharePrimaryAction,
+    val isTv: Boolean,
     val onCopy: () -> Unit,
     val onSave: () -> Unit,
-    val onShare: () -> Unit,
-)
+    val onPrimary: () -> Unit,
+) {
+    /** 主按钮文字：电视上没有图片出口，「分享」实际是复制听歌链接。 */
+    val primaryLabel: String
+        get() = if (isTv && primary == SharePrimaryAction.Share) "复制听歌链接" else primary.label
+
+    val primaryIcon: androidx.compose.ui.graphics.vector.ImageVector
+        get() = when (primary) {
+            SharePrimaryAction.Stop -> Icons.Filled.Close
+            else -> Icons.Filled.Share
+        }
+
+    val primaryEnabled: Boolean
+        get() = when (primary) {
+            // 准备卡片不依赖预览画完；停止任何时候都能点
+            SharePrimaryAction.Prepare, SharePrimaryAction.Stop -> true
+            SharePrimaryAction.Waiting -> true
+            SharePrimaryAction.Share -> busy == null && (isTv || canExport)
+        }
+}
 
 @Composable
 private fun ActionLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, busy: Boolean) {
@@ -635,29 +1041,31 @@ private fun ActionLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, t
     Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** 手机、桌面姿态底部的操作条：复制文字、保存图片（tonal）、分享（实心），各占三分之一。 */
+/** 手机、桌面姿态底部的操作条：复制文字、保存图片（tonal）、分享（实心）。电视上只留文字与听歌链接。 */
 @Composable
-private fun ActionBar(buttons: ShareButtons, modifier: Modifier) {
+private fun ActionBar(buttons: ShareButtons, isTv: Boolean, modifier: Modifier) {
     val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton(onClick = buttons.onCopy, enabled = buttons.busy == null, modifier = Modifier.weight(1f), contentPadding = padding) {
             ActionLabel(Icons.Filled.ContentCopy, "复制文字", buttons.busy == ShareAction.Copy)
         }
-        FilledTonalButton(
-            onClick = buttons.onSave,
-            enabled = buttons.busy == null && buttons.canExport,
-            modifier = Modifier.weight(1f),
-            contentPadding = padding,
-        ) {
-            ActionLabel(Icons.Filled.Save, "保存图片", buttons.busy == ShareAction.Save)
+        if (!isTv) {
+            FilledTonalButton(
+                onClick = buttons.onSave,
+                enabled = buttons.busy == null && buttons.canExport,
+                modifier = Modifier.weight(1f),
+                contentPadding = padding,
+            ) {
+                ActionLabel(Icons.Filled.Save, "保存图片", buttons.busy == ShareAction.Save)
+            }
         }
         Button(
-            onClick = buttons.onShare,
-            enabled = buttons.busy == null && buttons.canExport,
+            onClick = buttons.onPrimary,
+            enabled = buttons.primaryEnabled,
             modifier = Modifier.weight(1f),
             contentPadding = padding,
         ) {
-            ActionLabel(Icons.Filled.Share, "分享", buttons.busy == ShareAction.Share)
+            ActionLabel(buttons.primaryIcon, buttons.primaryLabel, buttons.busy == ShareAction.Share)
         }
     }
 }
@@ -709,6 +1117,7 @@ private fun TabletopBody(
     onBack: () -> Unit,
     onRandom: () -> Unit,
     buttons: ShareButtons,
+    isTv: Boolean,
     preview: @Composable (Modifier) -> Unit,
     options: @Composable (Dp, Modifier) -> Unit,
 ) {
@@ -718,13 +1127,13 @@ private fun TabletopBody(
     val bottom = with(density) { split.secondSize.toDp() }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().height(top)) {
-            ShareTopBar(onBack, onRandom, null)
+            ShareTopBar(onBack, onRandom, null, isTv)
             preview(Modifier.weight(1f).fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
         }
         Spacer(Modifier.height(gap))
         Column(Modifier.fillMaxWidth().height(bottom).padding(top = 10.dp)) {
             options(80.dp, Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp))
-            ActionBar(buttons, Modifier.fillMaxWidth().height(72.dp).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 16.dp, vertical = 12.dp))
+            ActionBar(buttons, isTv, Modifier.fillMaxWidth().height(72.dp).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 16.dp, vertical = 12.dp))
         }
     }
 }
@@ -746,14 +1155,32 @@ private fun ShareOptions(
     onChange: (SharePrefs) -> Unit,
     onPickPicture: () -> Unit,
     onEditColor: (text: Boolean) -> Unit,
-    // 卡片二维码：只有「不放」和「原歌曲链接」两种目标
+    publish: com.mytv.mymusic.data.share.SharePublishState,
+    onlineConfigured: Boolean,
+    onlineUnavailableNote: String?,
+    onlineClipAvailable: Boolean,
+    onlineDuration: String,
+    onlineSize: String,
+    onlineQuality: String,
+    isTv: Boolean,
+    onlineMode: ShareMode,
+    defaultView: ShareDefaultView,
+    onDefaultView: (ShareDefaultView) -> Unit,
+    onOnlineMode: (ShareMode) -> Unit,
+    onAdjustClip: () -> Unit,
+    onPublish: () -> Unit,
+    onStop: () -> Unit,
+    // 复制听歌链接：调用方内部先确认链接有效，这里只传动作
+    onCopyLink: () -> Unit,
     qrOptions: List<ShareQrTarget>,
     qrTarget: ShareQrTarget,
     onQrTarget: (ShareQrTarget) -> Unit,
+    qrUsesListen: Boolean,
+    qrListenReady: Boolean,
 ) {
     val scheme = MaterialTheme.colorScheme
     Column(modifier) {
-        StyleStrip(prefs.style, thumbWidth, thumb) { style ->
+        StyleStrip(prefs.style, thumbWidth, thumb, enabled = !publish.busy) { style ->
             val (next, memo) = applyStyle(prefs, style, session.paletteBeforeBrat)
             session.paletteBeforeBrat = memo
             onChange(next)
@@ -837,12 +1264,13 @@ private fun ShareOptions(
                     SwitchRow(label, prefs.translation, { onChange(prefs.copy(translation = it)) }, i, n, summary = "每句下面带一行$label")
                 }
             }
-            add { i, n -> TextFormatRow(prefs.textFormat, session.link.isNotBlank(), i, n) { onChange(prefs.copy(textFormat = it)) } }
+            // 配置了在线分享时，「链接」行可以等发布后再取听歌链接，不因为还没发布就禁用
+            add { i, n -> TextFormatRow(prefs.textFormat, session.link.isNotBlank() || onlineConfigured, i, n) { onChange(prefs.copy(textFormat = it)) } }
         }
         SegmentedGroup {
             rows.forEachIndexed { i, row -> row(i, rows.size) }
         }
-        if (qrOptions.size > 1) {
+        if (!isTv && qrOptions.size > 1) {
             SectionLabel("卡片二维码")
             ConnectedToggleGroup(
                 options = qrOptions,
@@ -851,7 +1279,36 @@ private fun ShareOptions(
                 label = { it.label },
                 compact = true,
             )
+            if (qrTarget == ShareQrTarget.Listen && !qrListenReady) {
+                Text(
+                    "先点「准备分享卡片」；链接就绪后二维码才出现在卡片上，保存图片也会等它。",
+                    Modifier.padding(top = 6.dp, start = 4.dp),
+                    fontSize = 11.5.sp,
+                    color = scheme.onSurfaceVariant,
+                )
+            }
         }
+        onlineUnavailableNote?.let { note ->
+            Text(note, Modifier.padding(top = 12.dp, start = 4.dp), fontSize = 12.sp, color = scheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(16.dp))
+        ShareOnlineSection(
+            publish = publish,
+            configured = onlineConfigured,
+            clipAvailable = onlineClipAvailable,
+            durationLabel = onlineDuration,
+            sizeLabel = onlineSize,
+            qualityLabel = onlineQuality,
+            mode = onlineMode,
+            defaultView = defaultView,
+            qrUsesListen = qrUsesListen,
+            onMode = onOnlineMode,
+            onDefaultView = onDefaultView,
+            onAdjustClip = onAdjustClip,
+            onPublish = onPublish,
+            onStop = onStop,
+            onCopyLink = onCopyLink,
+        )
         Spacer(Modifier.height(10.dp))
     }
 }
@@ -864,7 +1321,14 @@ private fun sublineLabel(subline: LyricSubline): String = when (subline) {
 }
 
 @Composable
-private fun StyleStrip(selected: ShareCardStyle, width: Dp, thumb: @Composable (ShareCardStyle) -> Unit, onSelect: (ShareCardStyle) -> Unit) {
+private fun StyleStrip(
+    selected: ShareCardStyle,
+    width: Dp,
+    thumb: @Composable (ShareCardStyle) -> Unit,
+    // 传输中锁住样式：模板进了服务端快照，换样式就是另一份内容，正在上传的任务会失联
+    enabled: Boolean,
+    onSelect: (ShareCardStyle) -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     LazyRow(
@@ -879,7 +1343,7 @@ private fun StyleStrip(selected: ShareCardStyle, width: Dp, thumb: @Composable (
             Column(
                 Modifier
                     .width(width)
-                    .selectable(on, role = Role.RadioButton, onClick = { onSelect(style) })
+                    .selectable(on, enabled = enabled, role = Role.RadioButton, onClick = { onSelect(style) })
                     .semantics(mergeDescendants = true) { contentDescription = "${style.label}（${style.rushName}）" },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -991,3 +1455,6 @@ private fun TextFormatRow(format: ShareTextFormat, hasLink: Boolean, index: Int,
         },
     )
 }
+
+/** 等在线二维码就绪的上限：超过就明确说没准备好，不拿空码去导图。 */
+private const val SHARE_QR_WAIT_MS = 10 * 60_000L

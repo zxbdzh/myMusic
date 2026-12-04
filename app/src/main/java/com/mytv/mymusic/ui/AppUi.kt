@@ -198,10 +198,12 @@ class MusicActions(private val model: MusicViewModel) {
     fun restoreHistory(items: List<String>) = model.restoreSearchHistory(items)
     fun retryFailedSearch() = model.retryFailedSearch()
 
-    fun openSource(track: CanonicalTrack, queue: List<CanonicalTrack>) = model.openSource(track, queue)
+    fun openSource(track: CanonicalTrack, queue: List<CanonicalTrack>) =
+        model.openSource(track, queue)
     fun openSourceForSong(song: Song, queue: List<Song>) = model.openSourceForSong(song, queue)
     fun closeSource() = model.closeSource()
-    fun chooseSource(providerId: String, remember: Boolean) = model.chooseSource(providerId, remember)
+    fun chooseSource(providerId: String, remember: Boolean) =
+        model.chooseSource(providerId, remember)
     fun openQuality() = model.openQuality()
     fun closeQuality() = model.closeQuality()
     fun refreshQuality() = model.refreshQuality()
@@ -258,6 +260,11 @@ class MusicActions(private val model: MusicViewModel) {
         playlist: Playlist?,
         cookie: String,
     ) = model.saveFavoriteSync(providerId, mode, playlist, cookie)
+    internal suspend fun setFavoriteSyncEnabled(enabled: Boolean) = model.setFavoriteSyncEnabled(enabled)
+    internal suspend fun saveAiSettings(settings: com.mytv.mymusic.data.ai.AiSettings) =
+        model.saveAiSettings(settings)
+    internal suspend fun aiSuggestPlaylist(song: Song): com.mytv.mymusic.data.ai.AiSuggestion =
+        model.aiSuggestPlaylist(song)
     fun download(song: Song) = model.download(song)
     /** 收藏到平台账号（汽水的「我喜欢的音乐」）；平台没实现或没登录时由界面提示。 */
     fun collectOnPlatform(song: Song) = model.collectOnPlatform(song)
@@ -281,6 +288,8 @@ class MusicActions(private val model: MusicViewModel) {
     /** 「加到歌单」面板的加入 / 移出 / 新建并加入：提示交回面板显示（见 [PlaylistEditResult]）。 */
     fun addSongToPlaylistQuietly(id: String, song: Song) = model.addSongToPlaylistQuietly(id, song)
     fun removeSongFromPlaylist(id: String, song: Song) = model.removeSongFromPlaylistQuietly(id, song)
+    /** 收藏后 AI 分类的撤销：只移除本次写进云歌单的那一条。 */
+    fun undoAiClassified(playlistId: String, song: Song) = model.undoAiClassified(playlistId, song)
     fun createPlaylistWithSong(name: String, song: Song) = model.createPlaylistWithSongQuietly(name, song)
     fun removeEntry(id: String, position: Int) = model.removePlaylistEntry(id, position)
     fun removeEntries(id: String, positions: List<Int>) = model.removePlaylistEntries(id, positions)
@@ -325,6 +334,9 @@ class MusicActions(private val model: MusicViewModel) {
     fun setNotificationLyricsMode(value: com.mytv.mymusic.data.NotificationLyricsMode) =
         model.setNotificationLyricsMode(value)
     fun setFloatingLyricsEnabled(value: Boolean) = model.setFloatingLyricsEnabled(value)
+    fun setFloatingLyricsLocked(value: Boolean) = setFloatingLyricsStyle { it.copy(locked = value) }
+    fun setFloatingLyricsStyle(transform: (com.mytv.mymusic.data.FloatingLyricsStyle) -> com.mytv.mymusic.data.FloatingLyricsStyle) =
+        model.setFloatingLyricsStyle(transform)
     fun setPlaybackIslandMode(value: PlaybackIslandMode) = model.setPlaybackIslandMode(value)
     fun setFloatingLyricsColor(textColor: Int? = null, secondaryColor: Int? = null) =
         model.setFloatingLyricsColor(textColor, secondaryColor)
@@ -347,6 +359,40 @@ class MusicActions(private val model: MusicViewModel) {
         model.setSwipePrefs(transform)
     fun setSharePrefs(transform: (com.mytv.mymusic.data.SharePrefs) -> com.mytv.mymusic.data.SharePrefs) =
         model.setSharePrefs(transform)
+
+    /** 当前配置的分享服务上是否已经保存令牌（设置 › 在线分享 用它显示状态）。 */
+    suspend fun hasShareToken(): Boolean = model.hasShareToken()
+    fun saveShareToken(token: String) = model.saveShareToken(token)
+    fun removeShareToken() = model.removeShareToken()
+
+    /**
+     * 分享页「在线听歌」区块的状态：按内容快照分开。界面先算出当前分享的
+     * [com.mytv.mymusic.data.share.SharePublishDraft.contentKey]，再从这里取对应条目，
+     * 换歌/改选句后不会读到上一份内容的「可收听」。
+     */
+    fun sharePublishStates(): kotlinx.coroutines.flow.StateFlow<Map<String, com.mytv.mymusic.data.share.SharePublishState>> =
+        model.sharePublish
+
+    /** 进入分享页时先查服务端是否已有同一份内容；命中就显示原链接。 */
+    fun restoreShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.restoreShare(draft)
+
+    /** 开始准备分享卡片：查复用、准备音频、上传，进度直接写进 [sharePublishStates]。 */
+    fun publishShare(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.publishShare(draft)
+
+    /** 停止这次发布：取消协程并掐断 OkHttp 连接，不转到后台继续。 */
+    fun cancelSharePublish(draft: com.mytv.mymusic.data.share.SharePublishDraft) = model.cancelSharePublish(draft)
+
+    /** 领取听歌链接前再确认服务端仍然有效；网络原因返回 Unknown，不贸然重发。 */
+    suspend fun verifyShareLink(key: String, shareId: String, url: String): com.mytv.mymusic.data.share.ShareLinkCheck =
+        model.verifyShareLink(key, shareId, url)
+
+    /** 「我的分享」列表状态与动作。 */
+    fun shareListState(): kotlinx.coroutines.flow.StateFlow<com.mytv.mymusic.data.share.ShareListUi> = model.shareList
+    fun loadShares() = model.loadShares()
+    fun revokeShare(id: String) = model.revokeShare(id)
+
+    /** 分享用的取流地址，片段编辑页拿它试听。 */
+    suspend fun shareAudioUrl(song: com.mytv.mymusic.data.Song): String = model.shareAudioUrl(song)
     fun setLyricStage(transform: (com.mytv.mymusic.data.LyricStagePrefs) -> com.mytv.mymusic.data.LyricStagePrefs) =
         model.setLyricStage(transform)
     fun setLyricText(transform: (com.mytv.mymusic.data.LyricTextPrefs) -> com.mytv.mymusic.data.LyricTextPrefs) =
@@ -378,6 +424,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun setStartupTab(route: String) = model.setStartupTab(route)
     fun setPlaybackMode(mode: PlaybackMode) = model.setPlaybackMode(mode)
     fun setPinnedProvider(id: String?) = model.setPinnedProvider(id)
+    fun saveAppleCard(card: String) = model.saveAppleCard(card)
     fun setAllowPreview(value: Boolean) = model.setAllowPreview(value)
     fun setStrictMatch(value: Boolean) = model.setMatchStrictness(
         if (value) com.mytv.mymusic.aggregate.MatchStrictness.Strict
@@ -430,6 +477,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun resolveConflict(id: String, strategy: SyncStrategy) = model.resolveSyncConflict(id, strategy)
     fun setSyncAutoSync(value: Boolean) = model.setSyncAutoSync(value)
     fun setSyncWifiOnly(value: Boolean) = model.setSyncWifiOnly(value)
+    fun setSyncSizeLimitMb(value: Int) = model.setSyncSizeLimitMb(value)
     fun disconnectSync() = model.disconnectSync()
     fun exportLibrary(uri: Uri) = model.exportLibrary(uri)
     fun importLibrary(uri: Uri, strategy: SyncStrategy = SyncStrategy.Merge) = model.importLibrary(uri, strategy)
@@ -998,6 +1046,8 @@ fun PlaylistPickerSheet(
     snackbar: androidx.compose.material3.SnackbarHostState? = null,
     focusId: String? = null,
     grouping: PlaylistGrouping? = null,
+    // 面板顶部的额外内容（本地「AI 推荐」入口），官方面板本身没有这块
+    header: (@Composable () -> Unit)? = null,
 ) {
     var creating by remember { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
@@ -1166,6 +1216,8 @@ fun PlaylistPickerSheet(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
+                // 本地「AI 推荐」入口插在 tab 与「新建歌单」之间
+                header?.invoke()
                 // 新建歌单固定在分组 tab 下面：任何分组里都能建，建好归「本地」组
                 com.mytv.mymusic.ui.components.ListRow(
                     title = "新建歌单",

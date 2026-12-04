@@ -1,6 +1,8 @@
 package com.mytv.mymusic
 
 import com.mytv.mymusic.aggregate.AggregationSettings
+import com.mytv.mymusic.aggregate.PlaybackMethod
+import com.mytv.mymusic.aggregate.PlaybackMode
 import com.mytv.mymusic.aggregate.Resolution
 import com.mytv.mymusic.aggregate.SourcePolicy
 import com.mytv.mymusic.aggregate.SourceResolver
@@ -8,6 +10,7 @@ import com.mytv.mymusic.aggregate.TrackMatcher
 import com.mytv.mymusic.aggregate.TrackSource
 import com.mytv.mymusic.data.MusicRepository
 import com.mytv.mymusic.data.Song
+import com.mytv.mymusic.data.lx.LxPlatform
 import com.mytv.mymusic.data.lx.LxPlaybackResult
 import com.mytv.mymusic.data.native.AudioQuality
 import com.mytv.mymusic.data.native.PlayableStream
@@ -24,6 +27,7 @@ class LxSourceResolverTest {
         var fail = false
         var generation = 0L
         var supported = setOf("kugou")
+        var nativePreview = emptySet<String>()
         // 并发探测会同时自增，普通 Int 会丢更新
         val nativeCalls = AtomicInteger()
         val lxCalls = AtomicInteger()
@@ -34,7 +38,12 @@ class LxSourceResolverTest {
 
         override suspend fun playableStream(song: Song, cookie: String, workDir: File, quality: AudioQuality): PlayableStream {
             nativeCalls.incrementAndGet()
-            return PlayableStream(url = "https://native.example.com/${song.source}.mp3", ext = "mp3", bitrate = 320)
+            return PlayableStream(
+                url = "https://native.example.com/${song.source}.mp3",
+                ext = "mp3",
+                bitrate = 320,
+                preview = song.source in nativePreview,
+            )
         }
 
         override suspend fun playableLxStream(songs: List<Song>, quality: AudioQuality): LxPlaybackResult? {
@@ -103,6 +112,88 @@ class LxSourceResolverTest {
         // 洛雪也参与码率竞争，会被问到；防的是结果被标成来自脚本，不是问没问
         assertEquals(1, repository.lxCalls.get())
         assertFalse(ready.source.song.extra.containsKey("lx_source"))
+    }
+
+    @Test
+    fun pinnedLxPlaysTheScriptVersion() = runBlocking {
+        // 「首选平台」选洛雪：首选平台排最前，直接按脚本取流
+        val song = Song(id = "wy", name = "晴天", source = "netease")
+        val track = TrackMatcher.singleSource(song, "网易云音乐", "netease")
+        val resolver = SourceResolver(
+            repository = CustomRepository().apply { supported = setOf("netease") },
+            cookies = { mapOf("netease" to "test-account") },
+            settings = {
+                AggregationSettings(
+                    enabledProviders = listOf("netease"),
+                    playbackMode = PlaybackMode.Pinned,
+                    pinnedProvider = LxPlatform.PROVIDER_ID,
+                )
+            },
+            workDir = { File(".") },
+        )
+
+        val policy = resolver.buildPolicy(track, LxPlatform.PROVIDER_ID)
+        val ready = resolver.resolve(track, LxPlatform.PROVIDER_ID, policy = policy) as Resolution.Ready
+
+        assertEquals("https://cdn.example.com/full.mp3", ready.url)
+        assertEquals(song.key, ready.source.song.key)
+        assertEquals("洛雪 · 测试脚本", ready.source.actualProviderName)
+    }
+
+    @Test
+    fun pinnedLxFallsBackToDirectWhenTheScriptCannotPlay() = runBlocking {
+        // 首选平台是洛雪、脚本又取不到时，按「音乐源」顺序回退到同平台的直连，不再停在这首
+        val song = Song(id = "wy", name = "晴天", source = "netease")
+        val resolver = SourceResolver(
+            repository = CustomRepository().apply {
+                supported = setOf("netease")
+                fail = true
+            },
+            cookies = { mapOf("netease" to "test-account") },
+            settings = {
+                AggregationSettings(
+                    enabledProviders = listOf("netease"),
+                    playbackMode = PlaybackMode.Pinned,
+                    pinnedProvider = LxPlatform.PROVIDER_ID,
+                    allowPreview = true,
+                )
+            },
+            workDir = { File(".") },
+        )
+
+        val result = resolver.resolve(TrackMatcher.singleSource(song, "网易云音乐", "netease"))
+
+        val ready = result as Resolution.Ready
+        assertEquals("netease", ready.source.providerId)
+        assertEquals("https://native.example.com/netease.mp3", ready.url)
+    }
+
+    @Test
+    fun globalPinnedPlatformWinsOverTheOriginPlatform() = runBlocking {
+        // 全局「首选平台」是 QQ：从{{PERSON}}平台点进来的歌也先播 QQ，来源平台不插队（#58）
+        val source = nativeSource("netease", "wy")
+        val grouped = TrackMatcher.withSource(
+            TrackMatcher.singleSource(source.song, "网易云音乐"),
+            nativeSource("qq", "tx"),
+        )
+        val resolver = SourceResolver(
+            repository = CustomRepository().apply { supported = setOf("netease", "qq") },
+            cookies = { emptyMap() },
+            settings = {
+                AggregationSettings(
+                    enabledProviders = listOf("netease", "qq"),
+                    playbackMode = PlaybackMode.Pinned,
+                    pinnedProvider = "qq",
+                )
+            },
+            workDir = { File(".") },
+        )
+
+        val fromPlatform = resolver.resolve(grouped.copy(playbackPlatform = "netease")) as Resolution.Ready
+        val fromAggregate = resolver.resolve(grouped) as Resolution.Ready
+
+        assertEquals("qq", fromPlatform.source.providerId)
+        assertEquals("qq", fromAggregate.source.providerId)
     }
 
     @Test

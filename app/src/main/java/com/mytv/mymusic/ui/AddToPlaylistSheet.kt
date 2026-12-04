@@ -1,8 +1,27 @@
 package com.mytv.mymusic.ui
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -11,8 +30,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.mytv.mymusic.data.ProviderInfo
 import com.mytv.mymusic.data.Song
+import com.mytv.mymusic.data.ai.AiSuggestion
 import com.mytv.mymusic.ui.components.LocalAppWindow
 import com.mytv.mymusic.ui.library.libraryPlaylistGroups
 import kotlinx.coroutines.CancellationException
@@ -152,6 +175,103 @@ fun AddToPlaylistSheet(
         }
     }
 
+    var aiBusy by remember(song.key) { mutableStateOf(false) }
+    var aiResult by remember(song.key) { mutableStateOf<AiSuggestion?>(null) }
+    var aiError by remember(song.key) { mutableStateOf("") }
+
+    fun runAi() {
+        if (aiBusy) return
+        aiBusy = true
+        aiError = ""
+        aiResult = null
+        scope.launch {
+            try {
+                aiResult = actions.aiSuggestPlaylist(song)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                aiError = error.message?.takeIf { it.isNotBlank() } ?: "AI 推荐失败"
+            } finally {
+                aiBusy = false
+            }
+        }
+    }
+
+    val aiHeader: @Composable () -> Unit = {
+        val result = aiResult
+        val suggested = result?.playlistId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { id -> ordered.firstOrNull { it.id == id } }
+        val reason = result?.reason.orEmpty()
+        Column(
+            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            when {
+                aiBusy -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text("AI 正在看你的歌单…", style = MaterialTheme.typography.bodyMedium)
+                }
+                suggested != null -> Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("AI 推荐：${suggested.name}", style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (reason.isNotBlank()) {
+                            Text(
+                                reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (suggested.id in inPlaylists) {
+                                Text("已在歌单里", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                Button(onClick = { toggle(suggested); aiResult = null }) { Text("加入") }
+                            }
+                            TextButton(onClick = { aiResult = null; aiError = "" }) { Text("忽略") }
+                        }
+                    }
+                }
+                result != null -> Text(
+                    "AI 没有找到合适的歌单" + reason.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                else -> FilledTonalButton(
+                    onClick = ::runAi,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                ) {
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("AI 推荐", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "根据歌单风格帮你挑一个",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.75f),
+                        )
+                    }
+                }
+            }
+            if (aiError.isNotBlank()) {
+                Text(
+                    aiError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
+    }
+
     val added = ordered.count { it.id in inPlaylists }
     PlaylistPickerSheet(
         playlists = ordered,
@@ -176,6 +296,8 @@ fun AddToPlaylistSheet(
             )
         },
         snackbar = snackbar,
+        // AI 推荐入口留在面板顶部；分组 tab 与电视焦点按官方最新实现走
+        header = aiHeader,
         // 电视焦点落在当前分组里第一个还没加入、能改的歌单上（tab 上按确认才进列表）
         focusId = focusTarget,
         grouping = grouping,

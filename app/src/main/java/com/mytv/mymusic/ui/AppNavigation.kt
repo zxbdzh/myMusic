@@ -189,6 +189,7 @@ fun MyMusicApp(model: MusicViewModel) {
 
     val actions = remember(model) { MusicActions(model) }
     val snackbar = remember { SnackbarHostState() }
+    val aiClassifying by model.aiClassifying.collectAsState()
     val nav = rememberNavController()
     val window = rememberAppWindow(state.appearance.layout)
     // 播放页打开时它自己上报底部控件区的高度，更新胶囊读它让开
@@ -320,6 +321,9 @@ fun MyMusicApp(model: MusicViewModel) {
                 is UiEvent.OpenArtist -> nav.openDetail(com.mytv.mymusic.ui.artist.ARTIST_ROUTE, event.key)
                 // showSnackbar 会挂起到提示消失，放在 collect 里会把后面的跳转事件卡住几秒
                 is UiEvent.Message -> launch { snackbar.showSnackbar(event.text) }
+                is UiEvent.AiClassificationFailed -> launch {
+                    snackbar.showSnackbar("「${event.title}」已收藏，AI 分类失败，可稍后在「加到歌单」中重试")
+                }
                 // 只在本机的本地歌加进了同步的歌单：给“上传”，点了打开上传面板；只提示，不自动传
                 is UiEvent.UploadPrompt -> launch {
                     val result = snackbar.showSnackbar(
@@ -329,6 +333,17 @@ fun MyMusicApp(model: MusicViewModel) {
                         duration = SnackbarDuration.Long,
                     )
                     if (result == SnackbarResult.ActionPerformed) model.openUploadSheet(event.ids)
+                }
+                is UiEvent.AiClassified -> launch {
+                    val result = snackbar.showSnackbar(
+                        message = event.text,
+                        actionLabel = "撤销",
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        // 分类结果写的是云歌单，撤销也要走平台接口，不能当成本机歌单
+                        actions.undoAiClassified(event.playlistId, event.song)
+                    }
                 }
             }
         }
@@ -550,8 +565,7 @@ fun MyMusicApp(model: MusicViewModel) {
                 }
             }
             // 放在播放页之上：播放页打开时的错误、“在平台打开”等提示也要看得见；同时让开底部播放条
-            SnackbarHost(
-                snackbar,
+            Column(
                 Modifier.align(Alignment.BottomCenter).padding(
                     bottom = 8.dp + when {
                         playerVisible -> navInset
@@ -561,7 +575,10 @@ fun MyMusicApp(model: MusicViewModel) {
                         else -> overlayBottom
                     },
                 ),
-            )
+            ) {
+                AiClassificationProgress(aiClassifying.values)
+                SnackbarHost(snackbar)
+            }
         }
         }
         }

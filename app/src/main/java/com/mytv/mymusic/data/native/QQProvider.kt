@@ -601,6 +601,13 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
     override fun playlistWritableFromAccountList(playlist: Playlist): Boolean =
         playlist.id == QQ_FAVORITE_PLAYLIST_ID || (playlist.extra["dirid"]?.toIntOrNull() ?: 0) > 0
 
+    // 「我喜欢的音乐」是平台固定歌单，不能当成 AI 分类的目标歌单。
+    // 它既可能以合成 id 出现，也可能作为真实账号条目出现（id 可能是 dissid/tid/profile:dir:201）；
+    // 真实条目统一带目录号 201，用这个稳定标记识别，不能按歌单名猜。
+    override fun isFixedPlaylist(playlist: Playlist): Boolean =
+        playlist.id == QQ_FAVORITE_PLAYLIST_ID ||
+            playlist.extra["dirid"] == QQ_FAVORITE_DIR_ID.toString()
+
     override fun supportsCollect(): Boolean = true
 
     override suspend fun collectTrack(cookie: String, song: Song): String {
@@ -782,11 +789,11 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
         val load: suspend (Int, Int) -> List<Playlist> = { page, limit -> userPlaylists(cookie, page, limit) }
         val resolved = when {
             // “我喜欢”的目录号固定 201，但 tid 和歌单名要按账号读取，写死 tid=0 会被服务端拒绝。
-            id == QQ_FAVORITE_PLAYLIST_ID -> findAccountPlaylist(load) { it.extra["dirid"] == "201" }
+            id == QQ_FAVORITE_PLAYLIST_ID -> findAccountPlaylist(load) { it.extra["dirid"] == QQ_FAVORITE_DIR_ID.toString() }
                 ?.let {
-                    QQWriteTarget(201, it.extra["tid"].orEmpty().toLongOrNull() ?: 0, it.name.ifBlank { "我喜欢" })
+                    QQWriteTarget(QQ_FAVORITE_DIR_ID, it.extra["tid"].orEmpty().toLongOrNull() ?: 0, it.name.ifBlank { "我喜欢" })
                 }
-                ?: QQWriteTarget(201, 0L, "我喜欢")
+                ?: QQWriteTarget(QQ_FAVORITE_DIR_ID, 0L, "我喜欢")
 
             // 账号里的普通歌单 id 就是 profile:dir:<dirid>；tid 和歌单名同样要按账号读，
             // 解析不出来时不能让调用方拿着 tid=0 去写。
@@ -3218,6 +3225,8 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
         const val QQ_RADIO_ROUNDS = 3
 
         const val QQ_FAVORITE_PLAYLIST_ID = "profile:favorites"
+        /** 「我喜欢」在账号目录里的固定号：真实条目靠它识别，写歌单也用它。 */
+        const val QQ_FAVORITE_DIR_ID = 201
         const val QQ_PROFILE_DIR_PREFIX = "profile:dir:"
 
         const val QQ_QR_LOGIN_PAGE_API = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin"

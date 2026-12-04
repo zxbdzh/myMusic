@@ -123,6 +123,10 @@ private fun SectionContent(
             val state by app.model.state.collectAsState()
             FavoriteSyncSettingsScreen(state, actions, onBack, embedded)
         }
+        SettingsSection.Ai -> {
+            val state by app.model.state.collectAsState()
+            AiSettingsScreen(state.ai, actions, onBack, embedded)
+        }
         SettingsSection.Subsonic -> {
             val state by app.model.state.collectAsState()
             SubsonicSettingsScreen(state, onBack, embedded)
@@ -140,6 +144,10 @@ private fun SectionContent(
             onOpenAccounts = { onOpen(SettingsSection.Accounts) },
             onConnectWebDav = { app.nav.navigate(com.mytv.mymusic.ui.local.localWebDavRoute(app)) { launchSingleTop = true } },
         )
+        SettingsSection.Sharing -> {
+            val state by app.model.state.collectAsState()
+            OnlineSharingSettingsScreen(state, actions, onBack, embedded)
+        }
         SettingsSection.Storage -> StorageContent(app, onBack, embedded, onCacheCleared)
         SettingsSection.About -> {
             val state by app.model.state.collectAsState()

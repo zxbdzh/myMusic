@@ -36,7 +36,7 @@ object WidgetLyrics {
         val lines = lines(snapshot)
         if (lines.isEmpty()) return null
         val position = snapshot.positionAt(now)
-        val index = lines.indexOfLast { it.line.timeMs <= position }.coerceAtLeast(0)
+        val index = lyricLineIndex(lines, position)
         fun text(i: Int) = lines.getOrNull(i)?.line?.text?.trim().orEmpty()
         return LyricWindow(
             prev = text(index - 1),
@@ -54,7 +54,14 @@ object WidgetLyrics {
         if (lines.isEmpty()) return null
         val position = snapshot.positionAt(now)
         val next = lines.firstOrNull { it.line.timeMs > position } ?: return null
-        return now + (next.line.timeMs - position)
+        return now + lyricWallDelay(next.line.timeMs - position, snapshot.speed)
+    }
+
+    internal fun lyricLineIndex(lines: List<PosterLine>, position: Long): Int {
+        if (lines.isEmpty()) return -1
+        // posterLines 按时间排序，长歌词也不需要随逐字刷新从尾扫一遍。
+        val found = lines.binarySearch { it.line.timeMs.compareTo(position) }
+        return (if (found >= 0) found else -found - 2).coerceAtLeast(0)
     }
 
     /** 没有歌词时的那句话：纯音乐的歌词里通常写着“纯音乐，请欣赏”。 */
@@ -70,3 +77,6 @@ object WidgetLyrics {
         else -> "正在取歌词…"
     }
 }
+
+internal fun lyricWallDelay(mediaDeltaMs: Long, speed: Float): Long =
+    kotlin.math.ceil(mediaDeltaMs / speed.toDouble()).toLong().coerceAtLeast(1)

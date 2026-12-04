@@ -2,6 +2,7 @@ package com.mytv.mymusic
 
 import com.mytv.mymusic.aggregate.AggregationSettings
 import com.mytv.mymusic.aggregate.Availability
+import com.mytv.mymusic.aggregate.PlaybackMethod
 import com.mytv.mymusic.aggregate.PlaybackMode
 import com.mytv.mymusic.aggregate.Resolution
 import com.mytv.mymusic.aggregate.SourcePolicy
@@ -9,6 +10,7 @@ import com.mytv.mymusic.aggregate.SourceResolver
 import com.mytv.mymusic.aggregate.TrackMatcher
 import com.mytv.mymusic.aggregate.TrackSource
 import com.mytv.mymusic.aggregate.availabilityOf
+import com.mytv.mymusic.data.APPLE_CARD_KEY
 import com.mytv.mymusic.data.MusicRepository
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.native.AudioQuality
@@ -198,6 +200,41 @@ class SourceResolverTest {
     }
 
     @Test
+    fun aggregateQualityComparesTheCardStreamWithOtherPlatforms() = runBlocking {
+        // 配了卡密的 Apple 曲目按卡密取流（256k），和别的平台的直连码率一起比；这里{{PERSON}}的 320k 更优
+        val requested = Collections.synchronizedList(mutableListOf<String>())
+        val resolver = SourceResolver(
+            repository = object : MusicRepository() {
+                override suspend fun playableAppleCardStream(
+                    song: Song, card: String, workDir: File, quality: AudioQuality,
+                ): PlayableStream {
+                    requested += APPLE_CARD_KEY
+                    return PlayableStream(url = "https://example.com/card.m3u8", bitrate = 256)
+                }
+
+                override suspend fun playableStream(
+                    song: Song, cookie: String, workDir: File, quality: AudioQuality,
+                ): PlayableStream {
+                    requested += song.source
+                    val bitrate = if (song.source == "apple") 900 else 320
+                    return PlayableStream(url = "https://example.com/${song.source}.mp3", bitrate = bitrate)
+                }
+            },
+            cookies = { emptyMap() },
+            settings = { AggregationSettings(enabledProviders = listOf("apple", "netease")) },
+            workDir = { File(".") },
+            appleCard = { "test-card" },
+        )
+        val apple = TrackSource("apple", "Apple Music", song("a1", "apple", bitrate = 900))
+        val target = track(listOf(apple, neteaseSource()))
+
+        val result = resolver.resolve(target) as Resolution.Ready
+
+        assertEquals("netease", result.source.providerId)
+        assertEquals(setOf(APPLE_CARD_KEY, "netease"), requested.toSet())
+    }
+
+    @Test
     fun priorityModeStopsAtTheFirstPlayablePlatform() = runBlocking {
         // 「按顺序」顺序敏感：第一个能响的就用，不问后面的平台
         val repository = BitrateRepository(mapOf("netease" to 128, "kugou" to 320))
@@ -374,6 +411,38 @@ class SourceResolverTest {
         assertEquals(1, calls)
     }
 
+    // ---------- 首选平台：排最前，取不到按「音乐源」顺序回退 ----------
+
+    @Test
+    fun pinnedProviderFallsBackToSourceOrder() = runBlocking {
+        // 首选平台只是排在候选最前：它取不到地址时按「音乐源」顺序继续，和官方语义一致
+        val resolver = previewResolver(mapOf("netease:n1" to PlayableStream(url = "https://example.com/netease.mp3")))
+        val resolution = resolver.resolve(
+            track(listOf(TrackSource("kugou", "酷狗音乐", song("k1", "kugou")), neteaseSource())),
+            policy = SourcePolicy(
+                priority = listOf("kugou", "netease"),
+                pinnedProvider = "kugou",
+                allowedProviders = setOf("kugou", "netease"),
+            ),
+        )
+        assertEquals("netease", (resolution as Resolution.Ready).source.providerId)
+    }
+
+    @Test
+    fun pinnedProviderStillPlaysThePinnedSource() = runBlocking {
+        // 首选平台自己能用时仍排最前。
+        val resolver = previewResolver(mapOf("kugou:k1" to PlayableStream(url = "https://example.com/kugou.mp3")))
+        val resolution = resolver.resolve(
+            track(listOf(TrackSource("kugou", "酷狗音乐", song("k1", "kugou")), neteaseSource())),
+            policy = SourcePolicy(
+                priority = listOf("netease", "kugou"),
+                pinnedProvider = "kugou",
+                allowedProviders = setOf("kugou", "netease"),
+            ),
+        )
+        assertEquals("kugou", (resolution as Resolution.Ready).source.providerId)
+    }
+
     @Test
     fun storedSongWithoutUrlStillResolves() = runBlocking {
         // 歌单/收藏里存下来的歌不带取流地址（Song.forStorage 会剥掉），不能因此判成不可用
@@ -513,14 +582,112 @@ class SourceResolverTest {
             ),
         )
         val track = track(listOf(sodaVipSource(), neteaseSource()))
-        // 第一次允许试听：汽水片段进地址缓存
-        val first = resolver.resolve(track, policy = SourcePolicy(priority = listOf("soda", "netease"), allowPreview = true))
-        assertEquals("soda", (first as Resolution.Ready).source.providerId)
-        // 关掉「允许试听」后再解析：命中的缓存带试听标记，要跳过去换下一个平台
-        val second = resolver.resolve(track, policy = SourcePolicy(priority = listOf("soda", "netease"), allowPreview = false))
+        val ordered = SourcePolicy(mode = PlaybackMode.Priority, priority = listOf("soda", "netease"), allowPreview = true)
+        // 按顺序模式先返回汽水试听，给下一次解析留下试听缓存。
+        val first = resolver.resolve(track, policy = ordered) as Resolution.Ready
+        assertEquals("soda", first.source.providerId)
+        assertTrue(first.isPreview)
+        val byQuality = resolver.resolve(track, policy = ordered.copy(mode = PlaybackMode.Auto)) as Resolution.Ready
+        assertEquals("netease", byQuality.source.providerId)
+        assertFalse(byQuality.isPreview)
+        val second = resolver.resolve(track, policy = ordered.copy(allowPreview = false))
         val ready = second as Resolution.Ready
         assertEquals("netease", ready.source.providerId)
         assertFalse(ready.isPreview)
+    }
+
+    @Test
+    fun restoredAppleCardStreamDisplaysKilobitsPerSecond() {
+        val stored = song("a1", "apple", bitrate = 256_000, ext = "m3u8")
+        val source = TrackMatcher.singleSource(stored, "Apple Music").sources.single()
+
+        assertEquals("256 kbps · M3U8", source.qualityLabel)
+    }
+
+    @Test
+    fun appleCardFailureFallsBackToDirectStream() = runBlocking {
+        // 卡密取流失败（没有返回地址）时，同一首 Apple 曲目自动回退平台直连
+        val apple = song("a1", "apple")
+        val target = TrackMatcher.singleSource(apple, "Apple Music").copy(playbackPlatform = "apple")
+        val resolver = SourceResolver(
+            repository = object : MusicRepository() {
+                override suspend fun playableAppleCardStream(
+                    song: Song, card: String, workDir: File, quality: AudioQuality,
+                ): PlayableStream = PlayableStream(url = "")
+
+                override suspend fun playableStream(
+                    song: Song, cookie: String, workDir: File, quality: AudioQuality,
+                ): PlayableStream = PlayableStream(url = "https://example.com/apple-full.m3u8")
+            },
+            cookies = { mapOf("apple" to "test-apple-account") },
+            appleCard = { "test-card" },
+            settings = { AggregationSettings(enabledProviders = listOf("apple")) },
+            workDir = { File(".") },
+        )
+
+        val ready = resolver.resolve(target) as Resolution.Ready
+
+        assertEquals(PlaybackMethod.Direct, ready.source.playbackMethod)
+        assertEquals("https://example.com/apple-full.m3u8", ready.url)
+    }
+
+    @Test
+    fun oldAppleCardSongPlaysThroughTheConfiguredCard() = runBlocking {
+        // 旧「Apple Music（卡密）」曲目：卡密配着就直接用卡密取流，歌曲身份仍是 Apple 目录里的那首
+        val oldSong = song("a1", APPLE_CARD_KEY)
+        val target = TrackMatcher.withSource(TrackMatcher.singleSource(oldSong, "Apple Music"), neteaseSource())
+        val resolver = SourceResolver(
+            repository = object : MusicRepository() {
+                override suspend fun playableAppleCardStream(
+                    song: Song, card: String, workDir: File, quality: AudioQuality,
+                ) = PlayableStream(url = "https://example.com/card-full.m4a")
+
+                override suspend fun playableStream(
+                    song: Song, cookie: String, workDir: File, quality: AudioQuality,
+                ) = PlayableStream(url = "https://example.com/apple-full.m3u8")
+            },
+            cookies = { emptyMap() },
+            appleCard = { "test-card" },
+            settings = { AggregationSettings(enabledProviders = listOf("apple")) },
+            workDir = { File(".") },
+        )
+
+        val ready = resolver.resolve(target) as Resolution.Ready
+
+        assertEquals(PlaybackMethod.AppleCard, ready.source.playbackMethod)
+        assertEquals("apple:a1", ready.source.song.key)
+        assertEquals("https://example.com/card-full.m4a", ready.url)
+    }
+
+    @Test
+    fun oldAppleCardSongWithoutCardStaysOnDirect() = runBlocking {
+        // 没配卡密时旧卡密曲目不能靠卡密取流，退回平台直连；也说明卡密能力只看卡密有没有配
+        val oldSong = song("a1", APPLE_CARD_KEY)
+        val target = TrackMatcher.withSource(TrackMatcher.singleSource(oldSong, "Apple Music"), neteaseSource())
+        var cardCalls = 0
+        val resolver = SourceResolver(
+            repository = object : MusicRepository() {
+                override suspend fun playableAppleCardStream(
+                    song: Song, card: String, workDir: File, quality: AudioQuality,
+                ): PlayableStream {
+                    cardCalls++
+                    return PlayableStream(url = "https://example.com/card-full.m4a")
+                }
+
+                override suspend fun playableStream(
+                    song: Song, cookie: String, workDir: File, quality: AudioQuality,
+                ) = PlayableStream(url = "https://example.com/apple-full.m3u8")
+            },
+            cookies = { emptyMap() },
+            appleCard = { "" },
+            settings = { AggregationSettings(enabledProviders = listOf("apple")) },
+            workDir = { File(".") },
+        )
+
+        val ready = resolver.resolve(target) as Resolution.Ready
+
+        assertEquals(PlaybackMethod.Direct, ready.source.playbackMethod)
+        assertEquals(0, cardCalls)
     }
 
     @Test
@@ -575,14 +742,16 @@ class SourceResolverTest {
     }
 
     @Test
-    fun enabledOriginIsPlacedFirstByBuildPolicy() {
+    fun buildPolicyKeepsTheEnabledOrderEvenForTheOriginPlatform() {
+        // 这首歌从酷狗列表点进来（第一个源是酷狗），「按顺序」仍先试用户排在前面的{{PERSON}}：
+        // 来源平台不再插到用户顺序之前
         val netease = TrackSource("netease", "网易云音乐", song("n1", "netease", url = "https://example.com/a.mp3"))
         val kugou = TrackSource("kugou", "酷狗音乐", song("k1", "kugou", url = "https://example.com/c.mp3"))
         val target = track(listOf(kugou, netease))
         val resolver = policyResolver(AggregationSettings(enabledProviders = listOf("netease", "kugou")))
         val policy = resolver.buildPolicy(target)
-        assertEquals(listOf("kugou", "netease"), policy.priority)
-        assertEquals(listOf("kugou", "netease"), resolver.orderCandidates(target, null, emptySet(), policy).map { it.providerId })
+        assertEquals(listOf("netease", "kugou"), policy.priority)
+        assertEquals(listOf("netease", "kugou"), resolver.orderCandidates(target, null, emptySet(), policy).map { it.providerId })
     }
 
     // ---------- 手写策略：云听这类没有开关的音源由调用方显式放行 ----------

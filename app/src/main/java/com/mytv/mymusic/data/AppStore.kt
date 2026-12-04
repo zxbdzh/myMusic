@@ -25,6 +25,7 @@ import androidx.room.Transaction
 import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.mytv.mymusic.data.ai.AiSettings
 import com.mytv.mymusic.aggregate.AggregationSettings
 import com.mytv.mymusic.data.local.LocalMusicSettings
 import com.mytv.mymusic.data.local.LocalTrackDao
@@ -107,6 +108,15 @@ enum class LyricSubline { Translation, Romanization, Both }
 /** 全屏歌词每首歌换不换动画：固定、随机、按速度。 */
 enum class LyricAutoSwitch { Fixed, Random, Tempo }
 
+/**
+ * Folia 歌词模组铺在歌词下面的背景。上游的内置背景里挑了不晃的几样：
+ * [Latent] 隐现（MeshGradient 加抖动点阵，动态）；[LatentStill] 同一个隐现的第 0 帧，不动；
+ * [Cover] 通用背景的封面雾化层（模糊封面加对角渐变，静止）；[Nomand] 漫游（封面像素画，静止）；
+ * [Geometric] 通用背景的几何图形（缓慢漂移的图形和粒子）；[Solid] 纯色底。
+ * 经典、AMLL、Rush、动感波光这些自己画背景的动画不受影响。
+ */
+enum class StageBackdropStyle { Latent, LatentStill, Cover, Nomand, Geometric, Solid }
+
 /** 按速度换动画的一档：每分钟拍数低于 [maxBpm]（左闭右开，上一档的上限是这一档的下限）时用 [mode]。 */
 @Serializable
 data class TempoRule(val maxBpm: Int, val mode: String)
@@ -138,9 +148,9 @@ data class LyricFontPrefs(
 )
 
 /**
- * 桌面歌词（悬浮窗）的颜色和字号，设置 › 播放页 › 桌面歌词里改，改完悬浮窗立刻跟着变。
+ * 桌面歌词（悬浮窗）的样式及锁定状态，设置 › 播放页 › 桌面歌词里改，改完悬浮窗立刻跟着变。
  *
- * 颜色存 ARGB（[textColor] 是当前句，[secondaryColor] 是下面的翻译 / 下一句 / 歌手）；字号是倍率，
+ * 颜色存 ARGB（[textColor] 是当前句，[secondaryColor] 是下面的翻译 / 下一句）；字号是倍率，
  * 乘在悬浮窗原本的 20sp / 13sp 上，夹紧范围见 overlay 包的 FloatingLyricsRules。悬浮窗是原生 View，
  * 不跟着应用界面的字号设置走，只受这个倍率和系统字体缩放影响。
  */
@@ -149,7 +159,18 @@ data class FloatingLyricsStyle(
     val textColor: Int = 0xFFFFFFFF.toInt(),
     val secondaryColor: Int = 0xF2FFFFFF.toInt(),
     val fontScale: Float = 1f,
+    val locked: Boolean = false,
+    val display: FloatingLyricsDisplay = FloatingLyricsDisplay.Current,
+    val widthPercent: Int = 75,
+    val alignment: FloatingLyricsAlignment = FloatingLyricsAlignment.Center,
+    val background: Boolean = false,
 )
+
+@Serializable
+enum class FloatingLyricsDisplay(val label: String) { Current("当前句"), Translation("原文＋翻译"), Next("当前＋下一句") }
+
+@Serializable
+enum class FloatingLyricsAlignment(val label: String) { Start("靠前"), Center("居中"), End("靠后") }
 
 /**
  * 全屏歌词动画（设置 › 播放页 › 歌词动画，和全屏歌词页右上角 ✦ 打开的面板是同一份）。
@@ -162,6 +183,8 @@ data class LyricStagePrefs(
     val auto: LyricAutoSwitch = LyricAutoSwitch.Fixed,
     val tempoRules: List<TempoRule> = DefaultTempoRules,
     val spectrum: Boolean = false,
+    /** Folia 歌词模组的宿主背景，见 [StageBackdropStyle]。 */
+    val backdrop: StageBackdropStyle = StageBackdropStyle.Latent,
     val subline: LyricSubline = LyricSubline.Translation,
     val pluginSettings: Map<String, Map<String, String>> = emptyMap(),
     val pins: Map<String, String> = emptyMap(),
@@ -352,6 +375,8 @@ class SettingsStore(private val context: Context) {
     private val cookiesKey = stringPreferencesKey("cookies")
     private val cookieUpdatedAtKey = stringPreferencesKey("cookie_updated_at")
     private val favoriteSyncKey = stringPreferencesKey("favorite_sync")
+    private val favoriteSyncEnabledKey = booleanPreferencesKey("favorite_sync_enabled")
+    private val aiSettingsKey = stringPreferencesKey("ai_settings")
     private val sodaSignerUrlKey = stringPreferencesKey("soda_signer_url")
     private val sodaSignerTokenKey = stringPreferencesKey("soda_signer_token")
     private val sodaSignerEnabledKey = booleanPreferencesKey("soda_signer_enabled")
@@ -384,6 +409,8 @@ class SettingsStore(private val context: Context) {
     private val crossfadeAnimationKey = stringPreferencesKey("crossfade_animation")
     private val crossfadeModeKey = stringPreferencesKey("crossfade_mode")
     private val cacheLimitKey = intPreferencesKey("cache_limit_mb")
+/** WebDAV 同步文件上限（MB），默认 4；用户可在同步页调大。 */
+private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val lyricsBackgroundKey = stringPreferencesKey("lyrics_background")
     // 旧版只存“是否替换歌手名”；新键存三选一，读到旧键时按原行为迁移。
     private val notificationLyricsKey = booleanPreferencesKey("notification_lyrics")
@@ -449,6 +476,7 @@ class SettingsStore(private val context: Context) {
     private val lyricVisualizerMemoryKey = stringPreferencesKey("lyric_visualizer_memory")
     private val lyricPluginSettingsKey = stringPreferencesKey("lyric_plugin_settings")
     private val lyricSpectrumKey = booleanPreferencesKey("lyric_spectrum")
+    private val lyricStageBackdropKey = stringPreferencesKey("lyric_stage_backdrop")
     private val lyricSublineKey = stringPreferencesKey("lyric_subline")
     private val lyricHintSeenKey = booleanPreferencesKey("lyric_visualizer_hint_seen")
     private val lyricRandomPoolKey = stringPreferencesKey("lyric_random_pool")
@@ -465,8 +493,10 @@ class SettingsStore(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     val state: Flow<AppSettings> = context.dataStore.data.map { values ->
+        val savedCredentials = runCatching { json.decodeFromString<Map<String, String>>(values[cookiesKey] ?: "{}") }
+            .getOrDefault(emptyMap())
         AppSettings(
-            provider = values[providerKey] ?: "netease",
+            provider = values[providerKey]?.catalogProviderId() ?: "netease",
             chartsSource = values[chartsSourceKey] ?: "",
             playlistsSource = values[playlistsSourceKey] ?: "",
             startupTab = values[startupTabKey] ?: "",
@@ -476,9 +506,11 @@ class SettingsStore(private val context: Context) {
             aggregateListenWeights = values[aggregateListenWeightsKey],
             theme = values[themeKey] ?: "system",
             layoutMode = values[layoutModeKey] ?: "Auto",
-            cookies = runCatching { json.decodeFromString<Map<String, String>>(values[cookiesKey] ?: "{}") }
-                .getOrDefault(emptyMap()),
+            cookies = savedCredentials - APPLE_CARD_KEY,
+            appleCard = savedCredentials[APPLE_CARD_KEY].orEmpty(),
             favoriteSync = favoriteSyncPreferences(values[favoriteSyncKey]),
+            favoriteSyncEnabled = values[favoriteSyncEnabledKey] ?: true,
+            ai = aiSettingsPreferences(values[aiSettingsKey]),
             sodaSignerUrl = values[sodaSignerUrlKey] ?: "",
             sodaSignerToken = values[sodaSignerTokenKey] ?: "",
             sodaSignerEnabled = values[sodaSignerEnabledKey] ?: true,
@@ -486,7 +518,7 @@ class SettingsStore(private val context: Context) {
             metadataFallback = values[metadataFallbackKey] ?: true,
             aggregation = runCatching {
                 json.decodeFromString<AggregationSettings>(values[aggregationKey] ?: "")
-            }.getOrDefault(AggregationSettings()),
+            }.getOrDefault(AggregationSettings()).withCatalogProviders(),
             localMusic = runCatching {
                 json.decodeFromString<LocalMusicSettings>(values[localMusicKey] ?: "")
             }.getOrDefault(LocalMusicSettings()),
@@ -571,6 +603,8 @@ class SettingsStore(private val context: Context) {
             crossfadeAnimation = values[crossfadeAnimationKey] ?: CrossfadeAnimation.Ring.name,
             crossfadeMode = values[crossfadeModeKey] ?: CrossfadeMode.Automix.name,
             cacheLimitMb = values[cacheLimitKey] ?: 0,
+            // 同步文件上限夹在 4–32 MB：低于 4 连默认大小都放不下；高于 32 交给导出备份。
+            syncSizeLimitMb = (values[syncSizeLimitKey] ?: 4).coerceIn(4, 32),
             githubMirror = GithubMirror.fromName(values[githubMirrorKey]),
         )
     }
@@ -889,6 +923,9 @@ class SettingsStore(private val context: Context) {
     suspend fun crossfadeMode(value: CrossfadeMode) =
         context.dataStore.edit { it[crossfadeModeKey] = value.name }
     suspend fun cacheLimitMb(value: Int) = context.dataStore.edit { it[cacheLimitKey] = value }
+suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
+    it[syncSizeLimitKey] = value.coerceIn(4, 32)
+}
     suspend fun githubMirror(value: GithubMirror) = context.dataStore.edit { it[githubMirrorKey] = value.name }
 
     /** 墙内设置：在同一次 edit 里读出当前值再写回，连着点两个开关也不会互相覆盖。 */
@@ -935,6 +972,7 @@ class SettingsStore(private val context: Context) {
         tempoRules = runCatching { json.decodeFromString<List<TempoRule>>(values[lyricTempoRulesKey] ?: "") }
             .getOrNull()?.takeIf { it.size == DefaultTempoRules.size } ?: DefaultTempoRules,
         spectrum = values[lyricSpectrumKey] ?: false,
+        backdrop = StageBackdropStyle.entries.firstOrNull { it.name == values[lyricStageBackdropKey] } ?: StageBackdropStyle.Latent,
         subline = LyricSubline.entries.firstOrNull { it.name == values[lyricSublineKey] } ?: LyricSubline.Translation,
         pluginSettings = runCatching {
             json.decodeFromString<Map<String, Map<String, String>>>(values[lyricPluginSettingsKey] ?: "{}")
@@ -954,6 +992,7 @@ class SettingsStore(private val context: Context) {
         it[lyricVisualizerAutoKey] = value.auto.name
         it[lyricTempoRulesKey] = json.encodeToString(value.tempoRules)
         it[lyricSpectrumKey] = value.spectrum
+        it[lyricStageBackdropKey] = value.backdrop.name
         it[lyricSublineKey] = value.subline.name
         it[lyricPluginSettingsKey] = json.encodeToString(value.pluginSettings)
         it[lyricVisualizerPinsKey] = json.encodeToString(value.pins)
@@ -1058,6 +1097,13 @@ class SettingsStore(private val context: Context) {
     private fun favoriteSyncPreferences(raw: String?): Map<String, FavoriteSyncPreference> =
         runCatching { json.decodeFromString<Map<String, FavoriteSyncPreference>>(raw ?: "{}") }.getOrDefault(emptyMap())
 
+    private fun aiSettingsPreferences(raw: String?): AiSettings =
+        runCatching { json.decodeFromString<AiSettings>(raw ?: "") }.getOrDefault(AiSettings())
+
+    suspend fun saveAiSettings(value: AiSettings) = context.dataStore.edit {
+        it[aiSettingsKey] = json.encodeToString(value)
+    }
+
     suspend fun saveFavoriteSync(provider: String, preference: FavoriteSyncPreference): Boolean {
         var saved = false
         context.dataStore.edit { values ->
@@ -1072,6 +1118,11 @@ class SettingsStore(private val context: Context) {
             saved = true
         }
         return saved
+    }
+
+    /** 收藏联动总开关：关闭后收藏只写本机，不再增删平台歌单里的歌曲。 */
+    suspend fun favoriteSyncEnabled(enabled: Boolean) = context.dataStore.edit {
+        it[favoriteSyncEnabledKey] = enabled
     }
 
     suspend fun cookie(provider: String, cookie: String) = context.dataStore.edit {
@@ -1263,7 +1314,11 @@ data class AppSettings(
     /** 界面布局：Auto / Phone / Tablet / Tv。 */
     val layoutMode: String = "Auto",
     val cookies: Map<String, String> = emptyMap(),
+    val appleCard: String = "",
     val favoriteSync: Map<String, FavoriteSyncPreference> = emptyMap(),
+    /** 收藏时是否联动平台：关闭后只收藏到 App，各音源的收藏目标保留但不执行。 */
+    val favoriteSyncEnabled: Boolean = true,
+    val ai: AiSettings = AiSettings(),
     /**
      * 汽水签名器（sodam / libmssdk 的 /sign 协议）。地址和 Token 留空表示用内置的
      * SodaM 公共签名服务；[sodaSignerEnabled] 关掉后只用公开试听流。
@@ -1389,6 +1444,8 @@ data class AppSettings(
     val crossfadeMode: String = "Automix",
     /** 播放缓存上限（MB），0 表示按设备默认：电视 256，其他 512。 */
     val cacheLimitMb: Int = 0,
+    /** WebDAV 同步文件上限（MB）；默认 4，可在同步页调大，Gist/Gitee 仍固定 900 KB。 */
+    val syncSizeLimitMb: Int = 4,
     /** 更新检查与下载用哪条 GitHub 线路。 */
     val githubMirror: GithubMirror = GithubMirror.Auto,
 )

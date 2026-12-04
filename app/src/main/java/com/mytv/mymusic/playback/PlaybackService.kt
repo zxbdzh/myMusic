@@ -357,8 +357,11 @@ class PlaybackService : MediaSessionService() {
         player?.addListener(mediaButtonStateListener)
         buttonStateJob = app.appScope.launch {
             val model = app.musicViewModel
-            combine(model.favorites, model.mediaCardFavoriteQueueChanges, FloatingLyricsService.overlayAttached) { favorites, queue, attached ->
-                Triple(favorites.mapTo(HashSet()) { it.key }, queue, attached)
+            combine(
+                model.favorites, model.mediaCardFavoriteQueueChanges,
+                FloatingLyricsService.overlayAttached, FloatingLyricsService.overlayLocked,
+            ) { favorites, queue, attached, locked ->
+                Triple(favorites.mapTo(HashSet()) { it.key }, queue, attached to locked)
             }.distinctUntilChanged().collect { refreshMediaButtonPreferences() }
         }
     }
@@ -371,14 +374,21 @@ class PlaybackService : MediaSessionService() {
 
     private fun mediaCardCommands(favorite: SessionCommand?): SessionCommands =
         MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
-            if (!isTelevision()) add(mediaCardLyricsCommand)
+            if (!isTelevision()) {
+                add(mediaCardLyricsCommand)
+                add(mediaCardUnlockLyricsCommand)
+            }
             favorite?.let { add(it) }
         }.build()
 
     private fun buttonsFor(mediaId: String?, favoriteCommand: SessionCommand?): List<CommandButton> {
         val app = application as? MyMusicApp
         val favorite = app?.musicViewModel?.isMediaCardFavorite(mediaId) == true
-        return mediaCardButtons(favoriteCommand, favorite, lyricsShowing(), includeLyrics = !isTelevision())
+        return mediaCardButtons(
+            favoriteCommand, favorite, lyricsShowing(),
+            locked = FloatingLyricsService.overlayLocked.value,
+            includeLyrics = !isTelevision(),
+        )
     }
 
     private fun refreshMediaButtonPreferences() {
@@ -500,7 +510,8 @@ class PlaybackService : MediaSessionService() {
             }
             val app = application as? MyMusicApp
                 ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
-            val isLyrics = customCommand == mediaCardLyricsCommand
+            val unlockLyrics = customCommand == mediaCardUnlockLyricsCommand
+            val isLyrics = unlockLyrics || customCommand == mediaCardLyricsCommand
             if (!isLyrics && !isMediaCardFavoriteAction(customCommand.customAction)) {
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED))
             }
@@ -509,15 +520,25 @@ class PlaybackService : MediaSessionService() {
                 val success = try {
                     if (isLyrics) {
                         // 等实际窗口挂载或移除，再接受下一次点击，切歌不会影响全局歌词开关。
-                        app.musicViewModel.floatingLyricsCommandMutex.withLock {
+                        FloatingLyricsService.commandMutex.withLock {
                             applyMediaCardLyricsCommand(
                                 sessionActive = this@PlaybackService.session === session,
                                 television = app.isTelevision(),
                             ) {
-                                if (!FloatingLyricsService.hasPermission(app)) {
-                                    android.widget.Toast.makeText(app, "请先在应用内允许悬浮窗权限", android.widget.Toast.LENGTH_SHORT).show()
+                                when (mediaCardLyricsAction(lyricsShowing(), FloatingLyricsService.overlayLocked.value, unlockLyrics)) {
+                                    MediaCardLyricsAction.Unlock -> awaitMediaCardLyricsUnlock(
+                                        FloatingLyricsService.overlayAttached, FloatingLyricsService.overlayLocked,
+                                    ) { app.settings.floatingLyricsStyle { it.copy(locked = false) } }
+                                    MediaCardLyricsAction.Enable -> {
+                                        // 媒体卡片入口没有设置页的引导，先提示补权限，再由统一状态回写处理
+                                        if (!FloatingLyricsService.hasPermission(app)) {
+                                            android.widget.Toast.makeText(app, "请先在应用内允许悬浮窗权限", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                        app.musicViewModel.applyFloatingLyricsEnabled(true)
+                                    }
+                                    MediaCardLyricsAction.Disable -> app.musicViewModel.applyFloatingLyricsEnabled(false)
+                                    null -> false
                                 }
-                                app.musicViewModel.setFloatingLyricsFromMediaSession(!lyricsShowing())
                             }
                         }
                     } else {

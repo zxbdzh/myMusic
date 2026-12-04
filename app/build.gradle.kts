@@ -22,8 +22,16 @@ val userKeystore = project.file(
 )
 val hasReleaseKeystore = userKeystore.exists() || localKeystore.exists()
 
-// 安装包命名：软件名+版本号（与 myDV 一致）
-val appVersionName = "1.1"
+// 安装包命名：软件名+版本号（与 myDV 一致）。
+// fork 用自己的语义化版本号（1.1.x），每次发版手动递增最后一位；Android 只按 versionCode
+// 判断能否升级，versionName 仅用于展示和文件名，所以不必跟官方 1.1 保持一致。
+val appVersionName = "1.1.1"
+
+// 更新源仓库（owner/name），构建期写进 BuildConfig.UPDATE_REPOSITORY。
+// 官方包跟随上游发布；共存包的包名与签名都是自建的，只能从 fork 自己的 Releases 更新，
+// 否则会去装签名对不上的官方包。两个 URL 由同一个仓库名推导，不各自硬编码。
+val UPSTREAM_REPOSITORY = "mytv-android/myMusic"
+val FORK_REPOSITORY = "zxbdzh/myMusic"
 
 android {
     namespace = "com.mytv.mymusic"
@@ -45,6 +53,9 @@ android {
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = appVersionName
+        // 更新源仓库（owner/name）。官方包默认跟随官方 Releases；
+        // 共存包由 fork 自己发版，在 buildTypes.release 里与 applicationIdSuffix 一起换成 fork。
+        buildConfigField("String", "UPDATE_REPOSITORY", "\"$UPSTREAM_REPOSITORY\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         ndk.abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
@@ -70,6 +81,14 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            // 官方包用的是维护者私钥，任何人拿到官方 APK 也签不出同一个证书。
+            // 想保留官方更新又装自编译包，只能换 applicationId 让两个应用共存。
+            System.getenv("APP_ID_SUFFIX")?.takeIf { it.isNotBlank() }?.let {
+                applicationIdSuffix = it
+                // 共存包的更新检查与下载页必须指向 fork：官方 Releases 里的包签名与本包不同，
+                // 装上去只会被系统拒绝。构建期固定，运行时不做包名推断。
+                buildConfigField("String", "UPDATE_REPOSITORY", "\"$FORK_REPOSITORY\"")
+            }
         }
     }
 
@@ -88,7 +107,11 @@ android {
             )
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        // 更新源仓库名在构建期确定，见 UPDATE_REPOSITORY
+        buildConfig = true
+    }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
@@ -99,6 +122,25 @@ androidComponents {
         variant.outputs.forEach { output ->
             output.outputFileName.set("myMusic-$appVersionName.apk")
         }
+    }
+}
+
+// 共存包固定落在 app/build/outputs/release，避免和普通包的 apk/release 混在一起。
+// 包名由 APP_ID_SUFFIX 决定；任务执行前校验，避免把普通包改名当共存包发出去。
+tasks.register<Copy>("assembleCoexistRelease") {
+    group = "build"
+    description = "Build the coexist APK into app/build/outputs/release"
+    dependsOn("assembleRelease")
+    from(layout.buildDirectory.file("outputs/apk/release/myMusic-$appVersionName.apk"))
+    into(layout.buildDirectory.dir("outputs/release"))
+    rename { "myMusic-$appVersionName-coexist.apk" }
+}
+
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.name == "assembleCoexistRelease" } &&
+        System.getenv("APP_ID_SUFFIX").isNullOrBlank()
+    ) {
+        throw GradleException("共存包需要 APP_ID_SUFFIX=.coexist，当前未设置")
     }
 }
 

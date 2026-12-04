@@ -100,7 +100,10 @@ import kotlin.math.sin
 
 // ---------- 数据 ----------
 
-/** 卡片上的文字：歌名、歌手、已按样式截好的行（[rowsForStyle]），乱排的种子，以及右下角二维码的内容（这首歌在原平台的页面链接；为空就不画）。 */
+/**
+ * 卡片上的文字：歌名、歌手、已按样式截好的行（[rowsForStyle]），乱排的种子，
+ * 以及右下角二维码的内容（原曲页面或在线听歌链接；为空就不画）。
+ */
 @Immutable
 internal class ShareCardData(
     val title: String,
@@ -206,7 +209,7 @@ internal fun ShareCanvas(full: Boolean, color: Color, layer: GraphicsLayer?, car
  */
 @Composable
 internal fun ShareCard(data: ShareCardData, look: ShareCardLook, images: ShareImages, modifier: Modifier = Modifier) {
-    // 二维码是卡片内容的一部分：叠在卡片外层，预览、缩略图和导出拿到的是同一张图
+    // 二维码是卡片内容的一部分：放在卡片外层叠一层，预览、缩略图和导出拿到的是同一张图
     Box(modifier.requiredWidth(SHARE_CARD_WIDTH.dp)) {
         CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides look.content) {
             val card = Modifier.fillMaxWidth()
@@ -243,7 +246,7 @@ internal fun ShareCard(data: ShareCardData, look: ShareCardLook, images: ShareIm
 @Composable
 private fun CardQr(text: String, modifier: Modifier) {
     val matrix = remember(text) { QrEncoder.encode(text) }
-    Box(
+    Spacer(
         modifier.drawBehind {
             drawRect(Color.White)
             if (matrix == null || matrix.isEmpty()) return@drawBehind

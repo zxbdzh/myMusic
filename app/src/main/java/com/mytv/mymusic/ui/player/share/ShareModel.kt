@@ -33,6 +33,7 @@ import com.mytv.mymusic.data.ShareTextFormat
 import com.mytv.mymusic.data.Song
 import com.mytv.mymusic.data.local.LOCAL_SOURCE
 import com.mytv.mymusic.ui.LyricLine
+import com.mytv.mymusic.ui.LyricWord
 import com.mytv.mymusic.ui.player.stage.StageRandom
 import com.mytv.mymusic.ui.player.stage.modes.CineramaSegmenter
 import com.mytv.mymusic.ui.player.stage.modes.CineramaWordSegmenter
@@ -52,7 +53,15 @@ import kotlin.random.Random
  * 未同步的纯文本歌词 [timeMs] 是 −1。
  */
 @Immutable
-internal data class PickLine(val order: Int, val source: Int, val timeMs: Long, val text: String, val sub: String)
+internal data class PickLine(
+    val order: Int,
+    val source: Int,
+    val timeMs: Long,
+    val text: String,
+    val sub: String,
+    /** 来源给的逐字时间；只用于在线分享快照，卡片本身不显示逐字。 */
+    val words: List<LyricWord> = emptyList(),
+)
 
 /** 一次最多选几句（稿子：最多 8 句）。 */
 internal const val SHARE_MAX_LINES = 8
@@ -61,7 +70,9 @@ internal const val SHARE_MAX_LINES = 8
 internal fun pickLines(lines: List<LyricLine>): List<PickLine> {
     val out = ArrayList<PickLine>(lines.size)
     lines.forEachIndexed { index, line ->
-        if (line.text.isNotBlank()) out += PickLine(out.size, index, line.timeMs, line.text.trim(), line.translation.trim())
+        if (line.text.isNotBlank()) {
+            out += PickLine(out.size, index, line.timeMs, line.text.trim(), line.translation.trim(), line.words)
+        }
     }
     return out
 }
@@ -120,32 +131,98 @@ internal fun unusedLinesNote(style: ShareCardStyle, selected: Int): String? = wh
     else -> null
 }
 
-// ---------- 卡片二维码 ----------
+// ---------- 二维码目标与分享出口 ----------
 
 /**
- * 卡片右下角二维码指向哪里。分享只输出歌曲在原平台的页面链接：不复制音频、不上传歌词 / 封面 / 卡片，
- * 也不生成第三方托管链接。卡片上的二维码、分享给系统的文字、保存的图片必须按同一个目标输出。
+ * 卡片二维码指向哪里。这是分享卡片的主设置：卡片上的二维码、分享给系统的文字、
+ * 保存的图片必须按同一个目标输出，不能一个地方放原曲、另一个地方发听歌链接。
  */
 internal enum class ShareQrTarget(val label: String) {
     /** 卡片不放二维码，分享文字也只给歌词。 */
     Off("不放二维码"),
 
-    /** 原歌曲页面：本地分享，不需要任何服务器，文字同时带原曲链接。 */
+    /** 原歌曲页面：不需要上传任何音频，文字带原曲链接。 */
     Song("原歌曲链接"),
+
+    /** 在线听歌链接：需要先准备/上传，文字带服务端听歌链接。 */
+    Listen("在线听歌链接"),
 }
 
-/** 首次进分享页的二维码目标：有原曲链接就用原曲，没有就不放。用户手动改过以后不再套用这个默认值。 */
-internal fun defaultQrTarget(hasSongLink: Boolean): ShareQrTarget =
-    if (hasSongLink) ShareQrTarget.Song else ShareQrTarget.Off
+/**
+ * 首次进分享页的二维码目标：配置了分享服务就用在线听歌链接（这是这个功能的默认落点），
+ * 否则有原曲链接时用原曲，都没有就不放。用户手动改过以后不再套用这个默认值。
+ */
+internal fun defaultQrTarget(onlineConfigured: Boolean, hasSongLink: Boolean): ShareQrTarget = when {
+    onlineConfigured -> ShareQrTarget.Listen
+    hasSongLink -> ShareQrTarget.Song
+    else -> ShareQrTarget.Off
+}
 
-/** 界面上可选的目标：本地歌、没有平台链接时只有「不放」。 */
-internal fun qrTargetOptions(hasSongLink: Boolean): List<ShareQrTarget> =
-    if (hasSongLink) listOf(ShareQrTarget.Off, ShareQrTarget.Song) else listOf(ShareQrTarget.Off)
+/** 界面上可选的目标：没有原曲链接就没法放原曲码，没配置服务就没法放听歌码。 */
+internal fun qrTargetOptions(onlineConfigured: Boolean, hasSongLink: Boolean): List<ShareQrTarget> = buildList {
+    add(ShareQrTarget.Off)
+    if (hasSongLink) add(ShareQrTarget.Song)
+    if (onlineConfigured) add(ShareQrTarget.Listen)
+}
 
-/** 卡片上真正要画的二维码地址。目标不可用时返回 null——宁可不画，也不能画一个空码，更不能换成别的地址。 */
-internal fun qrUrlFor(target: ShareQrTarget, songLink: String): String? = when (target) {
+/**
+ * 卡片上真正要画的二维码地址。目标不可用时返回 null——宁可不画，也不能画一个空码，
+ * 更不能悄悄换成另一个目标。
+ */
+internal fun qrUrlFor(target: ShareQrTarget, songLink: String, onlineUrl: String): String? = when (target) {
     ShareQrTarget.Off -> null
     ShareQrTarget.Song -> songLink.takeIf { it.isNotBlank() }
+    ShareQrTarget.Listen -> onlineUrl.takeIf { it.isNotBlank() }
+}
+
+/** 分享页主按钮现在该做什么。 */
+internal enum class SharePrimaryAction(val label: String) {
+    /** 需要在线链接但还没就绪：先在页内准备（查复用、下载、上传、等服务端）。 */
+    Prepare("准备分享卡片"),
+
+    /** 一切就绪：把图片和按目标统一的文字交给系统面板。 */
+    Share("分享"),
+
+    /** 正在本机传输：可以停下来。 */
+    Stop("停止"),
+
+    /** 服务器已经接管：客户端只能继续等，不能假装还能取消服务器处理。 */
+    Waiting("等待服务端"),
+}
+
+internal fun sharePrimaryAction(
+    busy: Boolean,
+    processing: Boolean,
+    needsOnline: Boolean,
+    onlineReady: Boolean,
+): SharePrimaryAction = when {
+    processing -> SharePrimaryAction.Waiting
+    busy -> SharePrimaryAction.Stop
+    needsOnline && !onlineReady -> SharePrimaryAction.Prepare
+    else -> SharePrimaryAction.Share
+}
+
+/**
+ * 分享给系统面板的文字：按二维码目标统一输出。
+ *
+ * - 在线卡片：歌词 + 歌名 + 听歌链接；
+ * - 原曲卡片：歌词 + 歌名 + 原曲链接；
+ * - 不放二维码：只有歌词（文字格式选了「链接」也不带，避免和卡片对不上）。
+ */
+internal fun shareTextForTarget(
+    target: ShareQrTarget,
+    rows: List<ShareRow>,
+    withSub: Boolean,
+    format: ShareTextFormat,
+    title: String,
+    artist: String,
+    songLink: String,
+    onlineUrl: String,
+): String = when (target) {
+    ShareQrTarget.Listen -> shareTextWithOnlineLink(rows, withSub, title, artist, onlineUrl)
+    ShareQrTarget.Song -> shareText(rows, withSub, ShareTextFormat.WithLink, title, artist, songLink)
+    ShareQrTarget.Off ->
+        shareText(rows, withSub, if (format == ShareTextFormat.WithLink) ShareTextFormat.WithSong else format, title, artist, "")
 }
 
 // ---------- 文字、文件名、链接 ----------
@@ -176,27 +253,23 @@ internal fun shareText(
     return (lyric + tail).joinToString("\n").trimEnd()
 }
 
-private fun songLine(title: String, artist: String): String = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" · ")
-
 /**
- * 分享给系统面板的文字：按二维码目标统一输出。
+ * 在线卡片的分享文字：歌词、歌名歌手，再空一行附在线链接。
  *
- * - 原曲卡片：歌词 + 歌名 + 原曲链接；
- * - 不放二维码：只有歌词（文字格式选了「链接」也不带，避免和卡片对不上）。
+ * 不把原平台链接混进来：接收者点开应该直接听歌，而不是跳到另一个平台的歌曲页。
  */
-internal fun shareTextForTarget(
-    target: ShareQrTarget,
+internal fun shareTextWithOnlineLink(
     rows: List<ShareRow>,
     withSub: Boolean,
-    format: ShareTextFormat,
     title: String,
     artist: String,
-    songLink: String,
-): String = when (target) {
-    ShareQrTarget.Song -> shareText(rows, withSub, ShareTextFormat.WithLink, title, artist, songLink)
-    ShareQrTarget.Off ->
-        shareText(rows, withSub, if (format == ShareTextFormat.WithLink) ShareTextFormat.WithSong else format, title, artist, "")
+    url: String,
+): String {
+    val base = shareText(rows, withSub, ShareTextFormat.WithSong, title, artist, "").trimEnd()
+    return if (base.isBlank()) url else "$base\n\n$url"
 }
+
+private fun songLine(title: String, artist: String): String = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" · ")
 
 /** 导出的 PNG 文件名：「歌名 - 歌手 yyyyMMdd-HHmmss.png」，去掉文件名里不能用的字符，歌名歌手部分最长 80 个字符。 */
 internal fun shareFileName(title: String, artist: String, now: Long, zone: TimeZone = TimeZone.getDefault()): String {

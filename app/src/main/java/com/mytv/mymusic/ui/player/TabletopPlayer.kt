@@ -117,6 +117,7 @@ internal fun TabletopPlayer(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     top: TabletopTop,
     lyricsMode: Boolean,
     onLyricsMode: (Boolean) -> Unit,
@@ -160,7 +161,7 @@ internal fun TabletopPlayer(
         val policy = remember(frame, bottomChrome) { TabletopPolicy(frame, bottomChrome) }
         Layout(
             contents = listOf<@Composable () -> Unit>(
-                { TabletopTopBar(song, sourceProvider, sourceDetail, playbackMode, deepLink, actions, floatingLyrics, onClose, onOpenSource, onLyricsMode, onAddToPlaylist) },
+                { TabletopTopBar(song, sourceProvider, sourceDetail, playbackMode, deepLink, actions, floatingLyrics, floatingLyricsLocked, onClose, onOpenSource, onLyricsMode, onAddToPlaylist) },
                 {
                     TabletopStage(
                         shown = shown,
@@ -200,7 +201,7 @@ internal fun TabletopPlayer(
                         ToolbarQueueButton(onOpenQueue)
                         ToolbarSleepButton(sleep, onOpenTimer)
                         ToolbarSourceButton(onOpenSource)
-                        MoreMenu(song, deepLink, actions, floatingLyrics, onOpenSource, onLyricsMode, onAddToPlaylist)
+                        MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
                     }
                 },
             ),
@@ -220,6 +221,7 @@ private fun TabletopTopBar(
     deepLink: String,
     actions: MusicActions,
     floatingLyrics: Boolean,
+    floatingLyricsLocked: Boolean,
     onClose: () -> Unit,
     onOpenSource: () -> Unit,
     onLyricsMode: (Boolean) -> Unit,
@@ -233,7 +235,7 @@ private fun TabletopTopBar(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             SourcePill(song, sourceProvider, sourceDetail, playbackMode, onOpenSource)
         }
-        MoreMenu(song, deepLink, actions, floatingLyrics, onOpenSource, onLyricsMode, onAddToPlaylist)
+        MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
     }
 }
 
@@ -298,7 +300,8 @@ private fun TabletopStage(
                             loading = lyricsLoading,
                             position = position,
                             playing = playing,
-                            sizing = LyricsSizing.TabletFocus,
+                            // 有封面一栏只在宽屏出现，这里宽屏必为 true；保留原判断以对齐下方 else 分支
+                            sizing = if (wide) LyricsSizing.TabletFocus else LyricsSizing.Tablet,
                             songKey = song.key,
                         )
                     } else {

@@ -159,6 +159,12 @@ Attribution: the license-exchange envelope, the `data:text/plain;base64,<PSSH>` 
 
 - Not verified on device: whether Apple's Widevine licence server accepts a generic Android device's CDM, and whether the resulting stream decrypts, could not be tested here. What *was* verified with a real signed-in account (2026-11-05): `/v1/me/account?meta=subscription` returns `active: true`; `/v1/play/assets?id=<adamId>&kind=song&includeLicenseUrls=true&hlsEncryption=CBC&hlsProfile=enhancedHls` returns `keyServerUrl` (matching the constant above), a `widevineKeyCertificateUrl` and a `url` pointing at a `…_lossy.m3u8` manifest that is structurally identical to the `enhancedHls` one; and the licence endpoint accepts the session — without a token it answers `failureType: 2002` ("Your session has ended"), with a valid token and a deliberately malformed challenge it answers `errorCode: -42585` / `status: -1021` instead, i.e. it gets past authentication and fails only on the challenge. The final step cannot be exercised here because the x86 emulator cannot instantiate a Widevine CDM at all (`MediaDrm` throws `UnsupportedSchemeException: NO_INIT`), so a physical device is required. The failure mode remains a playback error that falls back to the preview, i.e. no worse than before this was added.
 
+## Temari (Apple FairPlay sample decryption)
+
+- Upstream: https://github.com/SyngUp/Temari
+- License: MIT License
+- Usage: `app/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libtemari.so` are built from Temari 0.3.1 plus a small JNI wrapper (`src/jni.rs` in that build). The Kotlin side (`data/native/TemariNative.kt`) only wraps template creation and per-sample decryption; no other Temari source is bundled. The wrapper adds no decryption logic of its own.
+
 ## YesPlayMusic (lyrics background rhythm)
 
 - Upstream: https://github.com/ijoji42/YesPlayMusic
@@ -267,11 +273,25 @@ These features were written from the mods' public descriptions only; none of the
 - Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/LatentBackground.kt`
 - Usage: under the seven Folia-derived lyric animations above, the player paints Folia's default host background "Latent" instead of myMusic's own flow backdrop, ported from `src/components/visualizer/backgrounds/latent/` (`LatentBackground.tsx`, `tuning.ts`, `entry.tsx`), `backgrounds/useBlendedColors.ts`, `src/utils/colorPalette.ts` (`extractRepresentativeColorsFromPixels`), `src/utils/colorExtractor.ts`, `src/utils/colorMix.ts`, the Midnight theme in `src/services/baseThemes.ts`, the defaults in `src/types.ts` and the colour blend timing in `styleTransition/softFocus.ts`. Both shader layers are evaluated on the CPU (the mesh on a coarse grid, the dither pattern per cell); the audio response maps myMusic's three bands onto Folia's five. This file is a derivative work distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
 
+### Folia "Common" host background (AGPL-3.0)
+
+- Upstream: https://github.com/chthollyphile/folia-major, revision a82d000d077e4731427bff895db5dc6b3c3c8c7b (2026-11-28)
+- License: GNU Affero General Public License v3.0
+- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/StageBackdrops.kt`
+- Usage: the Folia lyric animations' host background option "封面渐变" and "几何" are ported from `src/components/visualizer/backgrounds/common/` (`entry.tsx`, `FluidBackground.tsx`, `GeometricBackground.tsx`, `GeometricBackground.css`): the cover-colour layer (blurred cover, diagonal primary/secondary gradient at 40% overlay, theme colour at 0.75) and the geometric layer (15 drifting/rotating shapes, 20 rising particles, vignette, per-band scale from myMusic's three bands). The blurred cover reuses myMusic's cached software-blurred cover sheet. This file is a derivative work distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
+
+### Folia "Nomand" host background (AGPL-3.0)
+
+- Upstream: https://github.com/chthollyphile/folia-major, revision a82d000d077e4731427bff895db5dc6b3c3c8c7b (2026-11-28)
+- License: GNU Affero General Public License v3.0
+- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/NomandBackground.kt`
+- Usage: the Folia lyric animations' host background option "漫游" is ported from `src/components/visualizer/backgrounds/nomand/` (`NomandBackgroundLayer.tsx`, `nomandShaderAdjustments.ts`, `tuning.ts`, `entry.tsx`) with its default effect (image dithering, 8×8 Bayer, 3dp cells, 4 colour steps, 35% overlay). The other four effects (fluted glass, paper texture, halftone dots, lens distortion) are not ported. The dithering shader itself is Paper Shaders' `imageDitheringFragmentShader` and `shader-sizing.js` cover-fit mapping, evaluated on the CPU. This file is a derivative work distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
+
 ### Paper Shaders (Apache-2.0)
 
 - Upstream: https://github.com/paper-design/shaders (`@paper-design/shaders` 0.0.80, with the `@paper-design/shaders-react` 0.0.80 defaults Folia relies on)
 - License: Apache License 2.0
-- Usage: `LatentBackground.kt` reimplements in Kotlin the `meshGradient` and `dithering` fragment shaders (with the shared vertex shader's sizing and fit logic) that Latent draws with. No Paper Shaders code is bundled. The upstream NOTICE reads:
+- Usage: `LatentBackground.kt` reimplements in Kotlin the `meshGradient` and `dithering` fragment shaders (with the shared vertex shader's sizing and fit logic) that Latent draws with; `NomandBackground.kt` reimplements `imageDitheringFragmentShader` and the cover-fit part of `shader-sizing.js`. No Paper Shaders code is bundled. The upstream NOTICE reads:
 
   > Paper Shaders
   > Copyright 2026 Paper

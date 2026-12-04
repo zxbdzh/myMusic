@@ -15,6 +15,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.mytv.mymusic.BuildConfig
 import com.mytv.mymusic.data.GithubMirror
 import com.mytv.mymusic.data.GithubMirrors
 import com.mytv.mymusic.data.MirrorRoute
@@ -33,7 +34,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -102,7 +102,6 @@ class UpdateRepository(
         .readTimeout(GithubMirrors.SPEED_GATE_MS, TimeUnit.MILLISECONDS)
         .build(),
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
     private val _state = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
@@ -111,14 +110,17 @@ class UpdateRepository(
 
     private var installResultReceiver: BroadcastReceiver? = null
 
-    /** 检查更新与下载各自缓存一份线路测速结果，避免每次请求都重新探测。 */
-    private var manifestProbeExpiry = 0L
-    private var manifestProbeOrder: List<MirrorRoute>? = null
-    /** 测速结果对应的镜像设置；用户换了线路，旧顺序立刻作废。 */
-    private var manifestProbeMirror: GithubMirror? = null
+    /** 下载缓存一份线路测速结果，避免每次请求都重新探测。 */
     private var downloadProbeExpiry = 0L
     private var downloadProbeOrder: List<MirrorRoute>? = null
+    /** 测速结果对应的镜像设置；用户换了线路，旧顺序立刻作废。 */
     private var downloadProbeMirror: GithubMirror? = null
+
+    /** 清单抓取与裁决：直连权威、镜像兜底，规则见 [UpdateManifestChecker]。 */
+    private val manifestChecker = UpdateManifestChecker(
+        manifestUrl = MANIFEST_URL,
+        fetch = { url -> fetchText(url) },
+    )
 
     @Volatile
     private var downloadCancelled = false
@@ -144,10 +146,42 @@ class UpdateRepository(
         try {
             // 远程清单可能已经过期，顺手补一次；拉不到也不影响内置清单。
             GithubMirrors.refreshListIfStale(context)
-            val manifest = fetchManifest(manifestMirrorOrder())
-                ?: throw IOException("检查更新失败：所有线路均不可用")
-            settings.lastUpdateCheck(System.currentTimeMillis())
             val current = currentPackageInfo() ?: throw IOException("无法读取当前版本")
+            val outcome = manifestChecker.check(manifestRoutes(), current.code)
+            settings.lastUpdateCheck(System.currentTimeMillis())
+            val manifest = when (outcome) {
+                is UpdateCheckResult.Unavailable -> throw IOException("检查更新失败：所有线路均不可用")
+                is UpdateCheckResult.Latest -> {
+                    _state.update {
+                        it.copy(
+                            currentVersionName = current.name,
+                            currentVersionCode = current.code,
+                            phase = UpdatePhase.Idle,
+                            info = null,
+                            message = "已是最新版本",
+                            error = "",
+                            phaseLabel = "",
+                        )
+                    }
+                    return@withContext true
+                }
+                // 直连无法确认、镜像只有旧清单：如实说「无法确认」，不能沿用「已是最新版本」。
+                is UpdateCheckResult.Unconfirmed -> {
+                    _state.update {
+                        it.copy(
+                            currentVersionName = current.name,
+                            currentVersionCode = current.code,
+                            // 之前已经发现的更新不被这次「无法确认」冲掉
+                            phase = if (it.info != null) it.phase else UpdatePhase.Idle,
+                            message = unconfirmedMessage(outcome),
+                            error = "",
+                            phaseLabel = "",
+                        )
+                    }
+                    return@withContext false
+                }
+                is UpdateCheckResult.Update -> outcome.manifest
+            }
             if (manifest.minSdk > 0 && Build.VERSION.SDK_INT < manifest.minSdk) {
                 throw IOException("这个更新需要 Android ${manifest.minSdk} 或更高版本")
             }
@@ -336,8 +370,8 @@ class UpdateRepository(
     }
 
     /**
-     * GitHub 直连在国内经常超时，内置多个加速镜像 + 源站直连兜底。
-     * 并发测速后按耗时升序使用，测速结果缓存 5 分钟；不可达的线路留在末尾作为兜底。
+     * 下载用的线路测速：并发探测后按耗时升序使用，结果缓存 5 分钟；不可达的线路留在末尾兜底。
+     * 检查更新不再走这里——清单的权威性由 [UpdateManifestChecker] 决定，不按快慢排序。
      *
      * 线路顺序见 [GithubMirrors]：内置一份，运行时再与 gitee `my-mirror` 的最新清单合并，
      * 铁律是「镜像 / 国内直连优先，raw 最后兜底」。
@@ -367,18 +401,21 @@ class UpdateRepository(
         results.sortedWith(compareBy({ it.second }, { it.first.label })).map { it.first }
     }
 
-    private suspend fun manifestMirrorOrder(): List<MirrorRoute> {
-        val now = System.currentTimeMillis()
+    /**
+     * 检查更新的候选线路。这里刻意不测速重排：直连优先、镜像并发抓取都由
+     * [UpdateManifestChecker] 负责，顺序只保留用户显式选择的偏好，
+     * 免得几毫秒的测速差把「GitHub 直连」挤到旧镜像后面。
+     */
+    private suspend fun manifestRoutes(): List<MirrorRoute> {
         val selected = settings.state.first().githubMirror
-        manifestProbeOrder
-            ?.takeIf { now < manifestProbeExpiry && manifestProbeMirror == selected }
-            ?.let { return it }
-        return probeMirrors(MANIFEST_URL, GithubMirrors.candidates(context, MANIFEST_URL, selected)).let { order ->
-            manifestProbeOrder = order
-            manifestProbeMirror = selected
-            manifestProbeExpiry = now + PROBE_TTL_MS
-            order
-        }
+        return GithubMirrors.candidates(context, MANIFEST_URL, selected)
+    }
+
+    /** 只拿到镜像旧清单时的提示：明确说暂时无法确认，不冒充「已是最新版本」。 */
+    private fun unconfirmedMessage(result: UpdateCheckResult.Unconfirmed): String {
+        val sources = result.sources.take(2).joinToString("、")
+        val where = if (sources.isBlank()) "" else "（$sources）"
+        return "暂时无法确认是否有新版本：GitHub 直连不可用，镜像返回的仍是构建 ${result.highestVersionCode}$where"
     }
 
     private suspend fun downloadMirrorOrder(target: String): List<MirrorRoute> {
@@ -393,17 +430,6 @@ class UpdateRepository(
             downloadProbeExpiry = now + PROBE_TTL_MS
             order
         }
-    }
-
-    /** 依次尝试各线路，返回第一个能解析且 schema 正确的更新清单。 */
-    private fun fetchManifest(order: List<MirrorRoute>): UpdateManifest? {
-        for (route in order) {
-            val url = route.urlFor(MANIFEST_URL) ?: continue
-            val body = fetchText(url) ?: continue
-            val manifest = runCatching { json.decodeFromString<UpdateManifest>(body) }.getOrNull() ?: continue
-            if (manifest.schema == "mymusic.update") return manifest
-        }
-        return null
     }
 
     private fun fetchText(url: String): String? = try {
@@ -663,14 +689,37 @@ class UpdateRepository(
     companion object {
         private const val TAG = "UpdateRepository"
         private const val INSTALL_RESULT_ACTION = "com.mytv.mymusic.action.INSTALL_RESULT"
-        const val MANIFEST_URL = "https://github.com/mytv-android/myMusic/releases/latest/download/update.json"
-        const val RELEASES_URL = "https://github.com/mytv-android/myMusic/releases"
+
+        /**
+         * 更新源仓库（owner/name），由构建期 BuildConfig 决定：
+         * 官方包是 mytv-android/myMusic，共存包（APP_ID_SUFFIX=.coexist）是 zxbdzh/myMusic。
+         * 共存包签名与官方包不同，去官方 Releases 下载只会被系统拒绝安装。
+         */
+        val UPDATE_REPOSITORY: String = BuildConfig.UPDATE_REPOSITORY
+
+        /** 更新清单地址：取该仓库最新 Release 里的 update.json。 */
+        val MANIFEST_URL: String get() = manifestUrlFor(UPDATE_REPOSITORY)
+
+        /** 「浏览器打开」下载页地址，与更新清单同仓库，避免检查和手动下载指向两个地方。 */
+        val RELEASES_URL: String get() = releasesUrlFor(UPDATE_REPOSITORY)
+
         private const val USER_AGENT = "myMusic-Android"
         private const val PROBE_TTL_MS = 5 * 60 * 1000L
         private const val PROBE_TIMEOUT_MS = 3_000L
 
     }
 }
+
+/**
+ * 更新清单地址：仓库最新 Release 的 `update.json` 资产。
+ * 资产名与 `.github/workflows/build.yml` 产出的文件名一致。
+ */
+internal fun manifestUrlFor(repository: String): String =
+    "https://github.com/${repository.trim().trimEnd('/')}/releases/latest/download/update.json"
+
+/** 该仓库的 Releases 页面（应用内更新失败时「浏览器打开」的去处）。 */
+internal fun releasesUrlFor(repository: String): String =
+    "https://github.com/${repository.trim().trimEnd('/')}/releases"
 
 fun formatSize(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.ROOT, "%.1f GB", bytes / 1024.0 / 1024 / 1024)

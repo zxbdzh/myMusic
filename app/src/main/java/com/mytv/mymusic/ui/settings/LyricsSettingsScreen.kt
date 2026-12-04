@@ -63,18 +63,22 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.mytv.mymusic.data.CoverShapeChoice
+import com.mytv.mymusic.data.FloatingLyricsAlignment
+import com.mytv.mymusic.data.FloatingLyricsDisplay
 import com.mytv.mymusic.data.LyricSubline
 import com.mytv.mymusic.data.LyricsBackgroundMode
 import com.mytv.mymusic.data.MiniPlayerTarget
 import com.mytv.mymusic.data.NotificationLyricsMode
 import com.mytv.mymusic.data.RHYTHM_OFFSET_MAX_MS
 import com.mytv.mymusic.data.RhythmIntensity
+import com.mytv.mymusic.data.StageBackdropStyle
 import com.mytv.mymusic.data.TabletopTop
 import com.mytv.mymusic.data.TvNowPlaying
 import com.mytv.mymusic.data.TvProgressStyle
 import com.mytv.mymusic.lyricon.LyriconSubscriptionState
 import com.mytv.mymusic.overlay.FloatingLyricsService
 import com.mytv.mymusic.overlay.clampFloatingLyricsFontScale
+import com.mytv.mymusic.overlay.FLOATING_LYRICS_WIDTH_RANGE
 import com.mytv.mymusic.ui.MusicActions
 import com.mytv.mymusic.ui.MusicUiState
 import com.mytv.mymusic.ui.components.ConnectedToggleGroup
@@ -93,6 +97,7 @@ import com.mytv.mymusic.ui.player.polygon
 import com.mytv.mymusic.ui.player.rhythmDebugAvailable
 import com.mytv.mymusic.ui.player.stage.AnimationSheet
 import com.mytv.mymusic.ui.player.stage.ColorPickerSheet
+import com.mytv.mymusic.ui.player.stage.backdropLabel
 import com.mytv.mymusic.ui.player.stage.label
 import com.mytv.mymusic.ui.player.stage.modeOf
 import com.mytv.mymusic.ui.player.stage.rememberAnimationDraft
@@ -295,6 +300,16 @@ internal fun LyricsSettingsScreen(
         item(key = "stageNote", contentType = "note") {
             SettingsNote("全屏歌词页右上角的 ✦ 打开的是同一个面板。")
         }
+        item(key = "stageBackdropHead", contentType = "sectionHeader") { SectionLabel("动画背景") }
+        item(key = "stageBackdrop", contentType = "toggleGroup") {
+            ConnectedToggleGroup(
+                options = StageBackdropStyle.entries,
+                selected = stage.backdrop,
+                onSelect = { style -> actions.setLyricStage { p -> p.copy(backdrop = style) } },
+                label = { it.backdropLabel },
+                modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+            )
+        }
         item(key = "textHead", contentType = "sectionHeader") { SectionLabel("歌词文字") }
         item(key = "text", contentType = "lyricText") {
             SegmentedGroup {
@@ -399,16 +414,62 @@ internal fun LyricsSettingsScreen(
                     index = 0,
                     count = 1,
                     summary = if (overlayGranted) {
-                        "歌词在屏宽 90% 的透明区域内居中，按钮自动隐藏；点一下显示播放 / 暂停、下一首和关闭。"
+                        "点歌词显示操作条，拖动可调整位置。"
                     } else {
                         "需要“显示在其他应用上层”权限；打开时会先跳转到系统授权页面。"
                     },
                 )
             }
+            item(key = "floatingLock", contentType = "switch") {
+                SwitchRow(
+                    title = "锁定桌面歌词",
+                    checked = state.floatingLyricsStyle.locked,
+                    onCheckedChange = actions::setFloatingLyricsLocked,
+                    index = 0,
+                    count = 1,
+                    summary = "锁定后不能拖动，触摸由下方应用接收。可在这里、播放页菜单或支持的系统媒体卡片解锁。",
+                )
+            }
             item(key = "floatingNote", contentType = "note") {
                 SettingsNote("点一下歌词显示按钮，再点歌词返回 myMusic；按钮几秒后自动隐藏。拖动调整位置并自动记住，撤掉系统权限后歌词会隐藏。")
             }
-            // 颜色和字号只对手机、平板的悬浮窗有意义；电视上这一组整段不显示（上面 !television 里）
+            item(key = "floatingDisplay", contentType = "toggleGroup") {
+                ConnectedToggleGroup(
+                    options = FloatingLyricsDisplay.entries,
+                    selected = state.floatingLyricsStyle.display,
+                    onSelect = { value -> actions.setFloatingLyricsStyle { it.copy(display = value) } },
+                    label = { it.label },
+                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                )
+            }
+            item(key = "floatingAlignment", contentType = "toggleGroup") {
+                ConnectedToggleGroup(
+                    options = FloatingLyricsAlignment.entries,
+                    selected = state.floatingLyricsStyle.alignment,
+                    onSelect = { value -> actions.setFloatingLyricsStyle { it.copy(alignment = value) } },
+                    label = { it.label },
+                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                )
+            }
+            item(key = "floatingWidth", contentType = "rhythmOffset") {
+                val width = state.floatingLyricsStyle.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE)
+                FloatingLyricsSizeRow("宽度 $width%", "宽度", 75 == width) { step ->
+                    actions.setFloatingLyricsStyle {
+                        it.copy(widthPercent = if (step == 0) 75 else
+                            (it.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE) + step * 5).coerceIn(FLOATING_LYRICS_WIDTH_RANGE))
+                    }
+                }
+            }
+            item(key = "floatingBackground", contentType = "switch") {
+                SwitchRow(
+                    title = "半透明底板",
+                    checked = state.floatingLyricsStyle.background,
+                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(background = value) } },
+                    index = 0,
+                    count = 1,
+                    summary = "让歌词在较亮或复杂的背景上更清楚。",
+                )
+            }
             item(key = "floatingStyle", contentType = "settingRow") {
                 SegmentedGroup {
                     ListRow(
@@ -426,16 +487,19 @@ internal fun LyricsSettingsScreen(
                         count = 2,
                         onClick = { floatingColorTarget = FloatingLyricsColorTarget.Secondary },
                         icon = Icons.Filled.Palette,
-                        summary = "翻译、下一句或歌手名的文字颜色",
+                        summary = "翻译或下一句的文字颜色",
                         trailing = { FloatingColorSwatch(state.floatingLyricsStyle.secondaryColor) },
                     )
                 }
             }
             item(key = "floatingFont", contentType = "rhythmOffset") {
-                FloatingLyricsFontRow(state.floatingLyricsStyle.fontScale, actions::setFloatingLyricsFontScale)
+                val scale = state.floatingLyricsStyle.fontScale
+                FloatingLyricsSizeRow("字号 ${floatingLyricsFontScaleLabel(scale)}", "字号", scale == 1f) { step ->
+                    actions.setFloatingLyricsFontScale(if (step == 0) 1f else scale + step * 0.1f)
+                }
             }
             item(key = "floatingStyleNote", contentType = "note") {
-                SettingsNote("颜色和字号改完悬浮窗立刻跟着变，不用重新打开；字号同时放大两行，比例不变。")
+                SettingsNote("更改立即生效。拖动后会分别记住横屏和竖屏的位置。")
             }
         }
         item(key = "lyriconHead", contentType = "sectionHeader") { SectionLabel("词幕（Lyricon）") }
@@ -692,7 +756,7 @@ private fun FloatingColorSwatch(argb: Int) {
  * 手机上也能点到整档；「默认」回到 1 倍。具体 sp 由悬浮窗自己算，这里只显示百分比。
  */
 @Composable
-private fun FloatingLyricsFontRow(value: Float, onChange: (Float) -> Unit) {
+private fun FloatingLyricsSizeRow(label: String, field: String, isDefault: Boolean, onStep: (Int) -> Unit) {
     Row(
         Modifier
             .widthIn(max = 480.dp)
@@ -704,24 +768,22 @@ private fun FloatingLyricsFontRow(value: Float, onChange: (Float) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilledTonalIconButton(
-            onClick = { onChange(value - FLOATING_LYRICS_FONT_STEP) },
+            onClick = { onStep(-1) },
             modifier = Modifier.tvFocusRing(CircleShape),
-        ) { Icon(Icons.Filled.Remove, contentDescription = "字号小一点") }
+        ) { Icon(Icons.Filled.Remove, contentDescription = "$field 小一点") }
         Text(
-            floatingLyricsFontScaleLabel(value),
+            label,
             Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
         )
         FilledTonalIconButton(
-            onClick = { onChange(value + FLOATING_LYRICS_FONT_STEP) },
+            onClick = { onStep(1) },
             modifier = Modifier.tvFocusRing(CircleShape),
-        ) { Icon(Icons.Filled.Add, contentDescription = "字号大一点") }
-        TextButton(onClick = { onChange(1f) }, modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp))) { Text("默认") }
+        ) { Icon(Icons.Filled.Add, contentDescription = "$field 大一点") }
+        TextButton(onClick = { onStep(0) }, enabled = !isDefault, modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp))) { Text("默认") }
     }
 }
-
-private const val FLOATING_LYRICS_FONT_STEP = 0.1f
 
 /** 0.7–1.8 倍显示成 70%–180%；正好 1 倍写「默认大小」。夹紧范围和悬浮窗读数用同一个。 */
 internal fun floatingLyricsFontScaleLabel(value: Float): String {

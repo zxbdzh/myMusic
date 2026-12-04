@@ -82,6 +82,8 @@ import com.mytv.mymusic.overlay.FloatingLyricsService
 import com.mytv.mymusic.overlay.clampFloatingLyricsFontScale
 import com.mytv.mymusic.overlay.clampFloatingLyricsPrimaryMaxLines
 import com.mytv.mymusic.overlay.clampFloatingLyricsTextAlpha
+import com.mytv.mymusic.overlay.floatingLyricsCoverSeed
+import com.mytv.mymusic.overlay.floatingLyricsCoverTextColor
 import com.mytv.mymusic.overlay.floatingLyricsPrimaryTextSize
 import com.mytv.mymusic.overlay.floatingLyricsSecondaryTextSize
 import com.mytv.mymusic.overlay.FLOATING_LYRICS_WIDTH_RANGE
@@ -218,13 +220,24 @@ internal fun LyricsSettingsScreen(
     }
     val stage = state.lyricStage
     val text = state.lyricText
-    // 桌面歌词取色：复用全屏歌词动画面板那个取色器（HCT 三条轨道 + 十六进制），这里没有舞台、也没有封面可取色
+    // 跟随封面时的当前句颜色：取色没到、取色失败或属于上一首封面时为空，预览和悬浮窗都回退固定色。
+    val floatingCoverColor = floatingLyricsCoverSeed(
+        followCoverColor = state.floatingLyricsStyle.followCoverColor,
+        seed = state.coverSeed,
+        seedCover = state.coverSeedUrl,
+        cover = state.current?.cover.orEmpty(),
+    )?.let(::floatingLyricsCoverTextColor)
+    // 桌面歌词取色：复用全屏歌词动画面板那个取色器（HCT 三条轨道 + 十六进制）；这里只改固定色
     floatingColorTarget?.let { target ->
         val primary = target == FloatingLyricsColorTarget.Text
         val current = if (primary) state.floatingLyricsStyle.textColor else state.floatingLyricsStyle.secondaryColor
         ColorPickerSheet(
             title = if (primary) "当前句颜色" else "副行颜色",
-            subtitle = "桌面歌词 · 改完悬浮窗立刻跟着变",
+            subtitle = if (primary && state.floatingLyricsStyle.followCoverColor) {
+                "跟随封面时这里只作为取色失败的兜底色"
+            } else {
+                "桌面歌词 · 改完悬浮窗立刻跟着变"
+            },
             initial = Color(current),
             background = Color.Transparent,
             text = Color(current),
@@ -529,6 +542,16 @@ internal fun LyricsSettingsScreen(
                     summary = "让歌词在较亮或复杂的背景上更清楚。",
                 )
             }
+            item(key = "floatingCoverColor", contentType = "switch") {
+                SwitchRow(
+                    title = "当前句跟随封面取色",
+                    checked = state.floatingLyricsStyle.followCoverColor,
+                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(followCoverColor = value) } },
+                    index = 0,
+                    count = 1,
+                    summary = "自动取封面主色并调亮到看得清；没有封面或取色失败时用下面的固定色。只影响当前句。",
+                )
+            }
             item(key = "floatingStyle", contentType = "settingRow") {
                 SegmentedGroup {
                     ListRow(
@@ -537,8 +560,8 @@ internal fun LyricsSettingsScreen(
                         count = 2,
                         onClick = { floatingColorTarget = FloatingLyricsColorTarget.Text },
                         icon = Icons.Filled.Palette,
-                        summary = "大字那一行的文字颜色",
-                        trailing = { FloatingColorSwatch(state.floatingLyricsStyle.textColor) },
+                        summary = "大字那一行的文字颜色；跟随封面时作为兜底色",
+                        trailing = { FloatingColorSwatch(floatingCoverColor ?: state.floatingLyricsStyle.textColor) },
                     )
                     ListRow(
                         title = "副行颜色",
@@ -558,7 +581,7 @@ internal fun LyricsSettingsScreen(
                 }
             }
             item(key = "floatingPreview") {
-                FloatingLyricsPreview(state.floatingLyricsStyle)
+                FloatingLyricsPreview(state.floatingLyricsStyle, floatingCoverColor)
             }
             item(key = "floatingStyleNote", contentType = "note") {
                 SettingsNote("更改立即生效。拖动后会分别记住横屏和竖屏的位置。")
@@ -815,10 +838,10 @@ private fun FloatingColorSwatch(argb: Int) {
 
 /** 设置页里的紧凑预览：颜色、字号、透明度、宽度、对齐和副行开关都跟着设置实时变。 */
 @Composable
-private fun FloatingLyricsPreview(style: FloatingLyricsStyle) {
+private fun FloatingLyricsPreview(style: FloatingLyricsStyle, coverColor: Int? = null) {
     val primarySize = floatingLyricsPrimaryTextSize(style.fontScale).sp
     val secondarySize = floatingLyricsSecondaryTextSize(style.fontScale).sp
-    val textColor = previewLyricColor(style.textColor, style.textAlpha)
+    val textColor = previewLyricColor(coverColor ?: style.textColor, style.textAlpha)
     val secondaryColor = previewLyricColor(style.secondaryColor, style.textAlpha)
     val sampleSecondary = buildList {
         if (style.showTranslation) add("译文会显示在这一行")

@@ -26,6 +26,7 @@ import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -51,21 +53,32 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -73,9 +86,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontSynthesis
@@ -85,10 +103,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.mytv.mymusic.data.ShareCardAspect
 import com.mytv.mymusic.data.ShareCardStyle
+import com.materialkolor.ktx.blend
 import com.mytv.mymusic.ui.UnicodeScriptCompat
 import com.mytv.mymusic.ui.player.stage.modes.RushHypnoticShader
 import com.mytv.mymusic.ui.settings.QrEncoder
@@ -131,6 +153,8 @@ internal class ShareCardLook(
     val translation: Boolean,
     val player: PlayerCardColors,
     val hypnotic: List<Color>,
+    /** 新五款卡片的画幅；原 Rush 样式忽略（内容自适应高度）。 */
+    val aspect: ShareCardAspect = ShareCardAspect.Portrait,
 )
 
 /** 卡片排版宽度（px），和 Rush 一样；全屏画布 1080×1920。 */
@@ -206,12 +230,35 @@ internal fun ShareCanvas(full: Boolean, color: Color, layer: GraphicsLayer?, car
 /**
  * 一张卡片。[modifier] 放在最外层（录制、宽度由调用方给，通常是 `Modifier.recordInto(layer)`），卡片自己定 720px 宽。
  * 必须放在 [CardPixels] 里。
+ *
+ * [qrOffset] 是二维码左上角在卡片里的位置（卡片像素，空 = 右下角默认位）；[onQrOffset] 非空时二维码可以用手指拖动，
+ * 松手会自动躲开歌词、歌名和歌手（[resolveQrPosition]），并把最终位置回调给页面保存。预览和导出共用同一个位置。
  */
 @Composable
-internal fun ShareCard(data: ShareCardData, look: ShareCardLook, images: ShareImages, modifier: Modifier = Modifier) {
+internal fun ShareCard(
+    data: ShareCardData,
+    look: ShareCardLook,
+    images: ShareImages,
+    modifier: Modifier = Modifier,
+    qrOffset: Offset? = null,
+    onQrOffset: ((Offset) -> Unit)? = null,
+) {
+    // 文字范围收集器：卡片内的 CardText 在布局后上报自己的位置，二维码松手时拿来避让
+    val textBounds = remember { ShareTextBounds() }
+    var cardSize by remember { mutableStateOf(IntSize.Zero) }
     // 二维码是卡片内容的一部分：放在卡片外层叠一层，预览、缩略图和导出拿到的是同一张图
-    Box(modifier.requiredWidth(SHARE_CARD_WIDTH.dp)) {
-        CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides look.content) {
+    Box(
+        modifier
+            .requiredWidth(SHARE_CARD_WIDTH.dp)
+            .onGloballyPositioned {
+                textBounds.cardRoot = it
+                cardSize = it.size
+            },
+    ) {
+        CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides look.content,
+            LocalShareTextBounds provides textBounds,
+        ) {
             val card = Modifier.fillMaxWidth()
             when (look.style) {
                 ShareCardStyle.Spotify -> SpotifyCard(data, look, images, card)
@@ -224,20 +271,188 @@ internal fun ShareCard(data: ShareCardData, look: ShareCardLook, images: ShareIm
                 ShareCardStyle.Messy -> MessyCard(data, look, images, card)
                 ShareCardStyle.Brat -> BratCard(data, look, card)
                 ShareCardStyle.Player -> PlayerCard(data, look, images, card)
+                ShareCardStyle.Minimal -> MygoMinimalCard(data, look, images, card)
+                ShareCardStyle.Cinema -> MygoCinemaCard(data, look, images, card)
+                ShareCardStyle.Vinyl -> MygoVinylCard(data, look, images, card)
+                ShareCardStyle.Polaroid -> MygoPolaroidCard(data, look, images, card)
+                ShareCardStyle.Ticket -> MygoTicketCard(data, look, images, card)
             }
         }
         data.qrUrl?.takeIf { it.isNotBlank() }?.let { url ->
-            CardQr(
-                text = url,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(24.dp)
-                    .size(112.dp)
-                    .clip(RoundedCornerShape(10.dp)),
-            )
+            // 卡片尺寸要等首帧布局后才知道；尺寸为 0 时先不画，避免二维码闪到左上角
+            if (cardSize.width > 0 && cardSize.height > 0) {
+                DraggableCardQr(
+                    url = url,
+                    cardSize = cardSize,
+                    position = qrOffset,
+                    textBounds = textBounds,
+                    onPosition = onQrOffset,
+                )
+            }
         }
     }
 }
+
+/** 二维码白底方块的边长（卡片像素）。 */
+internal const val SHARE_QR_SIZE = 112f
+
+/** 二维码外边距：默认位和拖动时都至少留这么多，避免贴边或被卡片圆角裁掉。 */
+internal const val SHARE_QR_EDGE = 16f
+
+/** 二维码默认位离右下角的内距（视觉上和原来的右下角一致）。 */
+private const val SHARE_QR_DEFAULT_EDGE = 24f
+
+/** 二维码和文字之间至少留的空白。 */
+private const val SHARE_QR_TEXT_GAP = 8f
+
+/** 避让搜索的网格步长：16px 在 720px 卡片上肉眼看不出来，计算量又足够小。 */
+private const val SHARE_QR_SEARCH_STEP = 16f
+
+/**
+ * 卡片里所有文字的布局范围（卡片像素坐标），二维码避让用。
+ * 坐标从 [cardRoot] 的屏幕位置反算：预览可能被 ScaledToFit 缩放过，按卡片实际布局宽度算出比例。
+ */
+@Stable
+private class ShareTextBounds {
+    var cardRoot: LayoutCoordinates? = null
+    private val rects = mutableStateMapOf<Any, Rect>()
+
+    /** 某个文字节点布局完成后记录自己的范围；同一个节点重复布局会覆盖旧值。 */
+    fun record(token: Any, coords: LayoutCoordinates) {
+        val root = cardRoot ?: return
+        if (!root.isAttached || !coords.isAttached || root.size.width <= 0) return
+        // 预览被 ScaledToFit 缩放过：用根节点在屏幕上的实际宽度反算缩放比例（size 只是布局尺寸，不含缩放）
+        val scale = root.boundsInRoot().width / SHARE_CARD_WIDTH
+        if (scale <= 0f) return
+        val rootTopLeft = root.positionInRoot()
+        val topLeft = coords.positionInRoot()
+        rects[token] = Rect(
+            left = (topLeft.x - rootTopLeft.x) / scale,
+            top = (topLeft.y - rootTopLeft.y) / scale,
+            right = (topLeft.x - rootTopLeft.x + coords.size.width) / scale,
+            bottom = (topLeft.y - rootTopLeft.y + coords.size.height) / scale,
+        )
+    }
+
+    fun forget(token: Any) {
+        rects.remove(token)
+    }
+
+    fun snapshot(): List<Rect> = rects.values.toList()
+}
+
+private val LocalShareTextBounds = compositionLocalOf<ShareTextBounds?> { null }
+
+/** 把位置限制在卡片内，四周至少留 [edge]；卡片比二维码还小时退化为 [edge]。 */
+internal fun clampQrPosition(position: Offset, card: IntSize, qr: Float = SHARE_QR_SIZE, edge: Float = SHARE_QR_EDGE): Offset {
+    if (card.width <= 0 || card.height <= 0) return position
+    val maxX = (card.width - qr - edge).coerceAtLeast(edge)
+    val maxY = (card.height - qr - edge).coerceAtLeast(edge)
+    return Offset(position.x.coerceIn(edge, maxX), position.y.coerceIn(edge, maxY))
+}
+
+/** 默认位：右下角，离边 [SHARE_QR_DEFAULT_EDGE]。 */
+internal fun defaultQrPosition(card: IntSize, qr: Float = SHARE_QR_SIZE): Offset {
+    if (card.width <= 0 || card.height <= 0) return Offset.Zero
+    return Offset(
+        (card.width - qr - SHARE_QR_DEFAULT_EDGE).coerceAtLeast(SHARE_QR_EDGE),
+        (card.height - qr - SHARE_QR_DEFAULT_EDGE).coerceAtLeast(SHARE_QR_EDGE),
+    )
+}
+
+/**
+ * 二维码松手后的落点（左上角，卡片像素）：先夹进卡片；压到文字时挪到离落点最近、和所有文字都留 [gap] 的格子。
+ * 整张卡都找不到空位时，退回 [fallback]（上一次合法位置），仍然不行就用默认右下角——宁可压字，也不把码移出卡片。
+ */
+internal fun resolveQrPosition(
+    desired: Offset,
+    card: IntSize,
+    textBounds: List<Rect>,
+    fallback: Offset? = null,
+    qr: Float = SHARE_QR_SIZE,
+    edge: Float = SHARE_QR_EDGE,
+    gap: Float = SHARE_QR_TEXT_GAP,
+    step: Float = SHARE_QR_SEARCH_STEP,
+): Offset {
+    val clamped = clampQrPosition(desired, card, qr, edge)
+    fun free(position: Offset): Boolean {
+        val rect = Rect(position.x, position.y, position.x + qr, position.y + qr)
+        return textBounds.none { rect.overlaps(it.inflate(gap)) }
+    }
+    if (free(clamped)) return clamped
+    val maxX = (card.width - qr - edge).coerceAtLeast(edge)
+    val maxY = (card.height - qr - edge).coerceAtLeast(edge)
+    var best: Offset? = null
+    var bestDistance = Float.MAX_VALUE
+    var y = edge
+    while (y <= maxY) {
+        var x = edge
+        while (x <= maxX) {
+            val candidate = Offset(x, y)
+            val distance = (x - clamped.x) * (x - clamped.x) + (y - clamped.y) * (y - clamped.y)
+            if (distance < bestDistance && free(candidate)) {
+                best = candidate
+                bestDistance = distance
+            }
+            x += step
+        }
+        y += step
+    }
+    best?.let { return it }
+    fallback?.let { remembered ->
+        val safe = clampQrPosition(remembered, card, qr, edge)
+        if (free(safe)) return safe
+    }
+    return defaultQrPosition(card, qr)
+}
+
+/**
+ * 卡片上的可拖二维码。拖动期间只改本地位置（跟手），松手才避让文字并回调页面；
+ * 双指缩放等其它手势由外层预览处理，手指按在二维码上时这里先消费移动。
+ */
+@Composable
+private fun DraggableCardQr(
+    url: String,
+    cardSize: IntSize,
+    position: Offset?,
+    textBounds: ShareTextBounds,
+    onPosition: ((Offset) -> Unit)?,
+) {
+    val base = (position?.let { clampQrPosition(it, cardSize) } ?: defaultQrPosition(cardSize))
+    var dragging by remember { mutableStateOf<Offset?>(null) }
+    // 拖动中位置一直在变，用 rememberUpdatedState 让手势回调读到最新值，避免 pointerInput 因重组重启
+    val shown by rememberUpdatedState(dragging ?: base)
+    val bounds by rememberUpdatedState(textBounds)
+    CardQr(
+        text = url,
+        modifier = Modifier
+            .offset { IntOffset(shown.x.roundToInt(), shown.y.roundToInt()) }
+            .size(SHARE_QR_SIZE.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .then(
+                if (onPosition == null) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(cardSize, url) {
+                        detectDragGestures(
+                            onDragStart = { dragging = shown },
+                            onDrag = { change, delta ->
+                                change.consume()
+                                dragging = clampQrPosition((dragging ?: shown) + delta, cardSize)
+                            },
+                            onDragEnd = {
+                                val desired = dragging ?: shown
+                                dragging = null
+                                onPosition(resolveQrPosition(desired, cardSize, bounds.snapshot(), fallback = base))
+                            },
+                            onDragCancel = { dragging = null },
+                        )
+                    }
+                },
+            ),
+    )
+}
+
 
 /**
  * 卡片上的二维码。矩阵同步算好再画：分享页会在动画停下、图片取完后立刻抓图层，
@@ -271,12 +486,17 @@ private fun CardQr(text: String, modifier: Modifier) {
     )
 }
 
-/** 一段文字；只有一行的（歌名、歌手）放不下时省略。 */
+/** 一段文字；只有一行的（歌名、歌手）放不下时省略。布局后顺便把自己的范围报给 [LocalShareTextBounds]，供二维码避让。 */
 @Composable
 private fun CardText(text: String, style: TextStyle, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    val bounds = LocalShareTextBounds.current
+    val token = remember { Any() }
+    DisposableEffect(bounds, token) {
+        onDispose { bounds?.forget(token) }
+    }
     Text(
         text,
-        modifier = modifier,
+        modifier = if (bounds == null) modifier else modifier.onGloballyPositioned { bounds.record(token, it) },
         style = style,
         maxLines = maxLines,
         overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
@@ -713,3 +933,295 @@ private fun karaokeBrush(text: Color): Brush = Brush.horizontalGradient(
     0.62f to text.copy(alpha = 0.4f),
     1f to text.copy(alpha = 0.4f),
 )
+
+// ---------- 11–15. 参考 oh-my-go-music 的五款 ----------
+//
+// 排版参考 F:/github/mygo-music/internal/sharecard/render.go：720 宽卡片（原 1200），竖版 3:4 / 方形 1:1。
+// 取色照 material.go：从封面主色推出纸面、暗底、强调色，文字用固定的深/浅灰；二维码仍由 ShareCard 叠在最外层。
+
+/** 新五款的卡片高度：720 宽，竖版 3:4 = 960，方形 1:1 = 720。 */
+internal fun mygoCardHeight(aspect: ShareCardAspect): Int =
+    if (aspect == ShareCardAspect.Square) SHARE_CARD_WIDTH else SHARE_CARD_WIDTH * 4 / 3
+
+/** 一套 mygo 卡片色：纸面、暗底、强调色由封面主色混出来，正文色固定（照 sharecard/material.go 的比例）。 */
+@Immutable
+private class MygoTheme(val paper: Color, val dark: Color, val accent: Color, val ink: Color, val muted: Color)
+
+private fun mygoTheme(base: Color) = MygoTheme(
+    paper = base.blend(Color(0xFFFAFBF8), 0.91f),
+    dark = base.blend(Color(0xFF0A1016), 0.86f),
+    accent = base.blend(Color(0xFFCDDDCB), 0.42f),
+    ink = Color(0xFF1F282A),
+    muted = Color(0xFF677473),
+)
+
+/** 模糊封面铺底、再盖一层九成不透明的底色（mygo 的 ambient：保留环境色，不露出可辨识的细节）。 */
+@Composable
+private fun MygoAmbient(images: ShareImages, base: Color, modifier: Modifier) {
+    Box(modifier) {
+        images.artSoft?.let {
+            Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.High)
+        }
+        Spacer(Modifier.matchParentSize().background(base.copy(alpha = 0.92f)))
+    }
+}
+
+/**
+ * 五款共用的歌词块：每句一行，副行跟着「译文」开关走；[center] 居中、[bold] 粗体，颜色由各款给。
+ * 行数上限在 [ShareCardStyle.lines]（3 句），选多了会在选项区提示，不会悄悄漏字。
+ */
+@Composable
+private fun MygoLyrics(
+    data: ShareCardData,
+    look: ShareCardLook,
+    color: Color,
+    center: Boolean,
+    bold: Boolean,
+    shadow: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    // 字幕款在亮色画面上加一点投影，保证白字读得清
+    val textShadow = if (shadow) Shadow(Color.Black.copy(alpha = 0.55f), Offset(1f, 2f), blurRadius = 6f) else null
+    Column(
+        modifier,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start,
+    ) {
+        data.rows.forEach { row ->
+            when (row) {
+                ShareRow.Gap -> GapLine(34, color)
+                is ShareRow.Line -> Column(horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
+                    CardText(
+                        row.text,
+                        ShareFonts.style(if (bold) 800 else 400, 38, 50, color)
+                            .copy(
+                                textAlign = if (center) TextAlign.Center else TextAlign.Start,
+                                shadow = textShadow,
+                            ),
+                        Modifier.fillMaxWidth(),
+                    )
+                    SubLine(row, look, 20, color)
+                }
+            }
+        }
+    }
+}
+
+/** 底部歌名、歌手；右侧给默认二维码留出位置，标题不会被码压住。 */
+@Composable
+private fun MygoFooter(
+    data: ShareCardData,
+    titleColor: Color,
+    artistColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+        Column(Modifier.weight(1f)) {
+            CardText(data.title, ShareFonts.style(700, 22, 26, titleColor), maxLines = 1)
+            CardText(data.artist, ShareFonts.style(400, 15, 18, artistColor), maxLines = 1)
+        }
+        // 默认位在右下角：这一段留白让标题、歌手不会伸到二维码下面
+        Spacer(Modifier.width((SHARE_QR_SIZE + 20f).dp))
+    }
+}
+
+/** 11. 极简：环境色纸面、居中大封面、居中粗体歌词，底部歌名歌手。 */
+@Composable
+private fun MygoMinimalCard(data: ShareCardData, look: ShareCardLook, images: ShareImages, modifier: Modifier) {
+    val theme = mygoTheme(look.container)
+    val square = look.aspect == ShareCardAspect.Square
+    val side = if (square) 214.dp else 330.dp
+    val shape = RoundedCornerShape(18.dp)
+    Box(modifier.requiredSize(SHARE_CARD_WIDTH.dp, mygoCardHeight(look.aspect).dp)) {
+        MygoAmbient(images, theme.paper, Modifier.matchParentSize())
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = if (square) 26.dp else 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.weight(1f))
+            CardArt(images.art, shape, data.title, theme.muted, Modifier.size(side).shadow(22.dp, shape))
+            Spacer(Modifier.height(if (square) 20.dp else 30.dp))
+            MygoLyrics(data, look, theme.ink, center = true, bold = true)
+            Spacer(Modifier.weight(1f))
+            MygoFooter(data, theme.ink, theme.muted)
+        }
+    }
+}
+
+/** 12. 电影感：封面铺满、上下暗角，字幕式歌词和奶白文字压在底部。 */
+@Composable
+private fun MygoCinemaCard(data: ShareCardData, look: ShareCardLook, images: ShareImages, modifier: Modifier) {
+    val theme = mygoTheme(look.container)
+    val ink = Color(0xFFFFF4D8)
+    val muted = Color(0xFFDEE3E0)
+    Box(modifier.requiredSize(SHARE_CARD_WIDTH.dp, mygoCardHeight(look.aspect).dp)) {
+        Spacer(Modifier.matchParentSize().background(theme.dark))
+        images.art?.let {
+            Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, filterQuality = FilterQuality.High)
+        }
+        Spacer(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    0f to theme.dark.copy(alpha = 0.55f),
+                    0.28f to Color.Transparent,
+                    0.52f to Color.Transparent,
+                    1f to theme.dark.copy(alpha = 0.95f),
+                ),
+            ),
+        )
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(48.dp)) {
+            MygoLyrics(
+                data,
+                look,
+                ink,
+                center = true,
+                bold = true,
+                shadow = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(28.dp))
+            MygoFooter(data, ink, muted)
+        }
+    }
+}
+
+/** 13. 黑胶：暗底环境色，封套左侧、唱片从右边露出一截，浅色歌词和歌名。 */
+@Composable
+private fun MygoVinylCard(data: ShareCardData, look: ShareCardLook, images: ShareImages, modifier: Modifier) {
+    val theme = mygoTheme(look.container)
+    val ink = Color(0xFFF4F5ED)
+    val muted = Color(0xFFB2C1BE)
+    val square = look.aspect == ShareCardAspect.Square
+    val side = if (square) 170.dp else 260.dp
+    val sleeve = RoundedCornerShape(4.dp)
+    Box(modifier.requiredSize(SHARE_CARD_WIDTH.dp, mygoCardHeight(look.aspect).dp)) {
+        MygoAmbient(images, theme.dark, Modifier.matchParentSize())
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = if (square) 26.dp else 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.fillMaxWidth().height(side * 1.12f), contentAlignment = Alignment.CenterStart) {
+                // 唱片：黑胶盘 + 细环 + 中心标签，位置偏右，被封套压住左半边
+                Canvas(Modifier.size(side * 1.12f).align(Alignment.CenterEnd).offset(x = side * 0.16f)) {
+                    val radius = size.minDimension / 2f
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    drawCircle(Color(0xFF0B0D0E), radius, center)
+                    for (step in 1..9) {
+                        drawCircle(
+                            Color.White.copy(alpha = 0.045f),
+                            radius * step / 10f,
+                            center,
+                            style = Stroke(width = 1f),
+                        )
+                    }
+                    drawCircle(theme.accent, radius * 0.17f, center)
+                    drawCircle(Color(0xFF111416), radius * 0.035f, center)
+                }
+                CardArt(
+                    images.art,
+                    sleeve,
+                    data.title,
+                    muted,
+                    Modifier.size(side).align(Alignment.CenterStart).shadow(18.dp, sleeve),
+                )
+            }
+            Spacer(Modifier.height(if (square) 18.dp else 26.dp))
+            MygoLyrics(data, look, ink, center = true, bold = true)
+            Spacer(Modifier.weight(1f))
+            MygoFooter(data, ink, muted)
+        }
+    }
+}
+
+/** 14. 拍立得：白纸相框、照片在上，下面常规字重的歌词和歌名。 */
+@Composable
+private fun MygoPolaroidCard(data: ShareCardData, look: ShareCardLook, images: ShareImages, modifier: Modifier) {
+    val theme = mygoTheme(look.container)
+    val square = look.aspect == ShareCardAspect.Square
+    val paper = RoundedCornerShape(4.dp)
+    val photoShape = RoundedCornerShape(2.dp)
+    val photoHeight = if (square) 300.dp else 460.dp
+    Box(modifier.requiredSize(SHARE_CARD_WIDTH.dp, mygoCardHeight(look.aspect).dp)) {
+        MygoAmbient(images, theme.paper, Modifier.matchParentSize())
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(if (square) 18.dp else 26.dp)
+                .shadow(20.dp, paper)
+                .background(Color(0xFFFDFDF9))
+                .clip(paper),
+        ) {
+            Column(Modifier.fillMaxSize().padding(18.dp)) {
+                CardArt(images.art, photoShape, data.title, theme.muted, Modifier.fillMaxWidth().height(photoHeight))
+                Spacer(Modifier.height(if (square) 18.dp else 26.dp))
+                MygoLyrics(data, look, theme.ink, center = true, bold = false)
+                Spacer(Modifier.weight(1f))
+                MygoFooter(data, theme.ink, theme.muted)
+            }
+        }
+    }
+}
+
+/** 15. 票根：浅色纸面 + 顶部横幅图，底部一条虚线齿孔，左右两枚半圆缺口。 */
+@Composable
+private fun MygoTicketCard(data: ShareCardData, look: ShareCardLook, images: ShareImages, modifier: Modifier) {
+    val theme = mygoTheme(look.container)
+    val square = look.aspect == ShareCardAspect.Square
+    val card = RoundedCornerShape(14.dp)
+    val bannerShape = RoundedCornerShape(10.dp)
+    val height = mygoCardHeight(look.aspect)
+    val bannerHeight = if (square) 210.dp else 300.dp
+    Box(modifier.requiredSize(SHARE_CARD_WIDTH.dp, height.dp)) {
+        Spacer(Modifier.matchParentSize().background(theme.paper))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(24.dp)
+                .shadow(18.dp, card)
+                .background(Color(0xFFFDFBF5))
+                .clip(card),
+        ) {
+            Column(Modifier.fillMaxSize().padding(20.dp)) {
+                Box {
+                    CardArt(images.art, bannerShape, data.title, theme.muted, Modifier.fillMaxWidth().height(bannerHeight))
+                    // 横幅底部压一点暗色，让下面的白纸有层次
+                    Spacer(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(bannerHeight)
+                            .background(
+                                Brush.verticalGradient(
+                                    0.55f to Color.Transparent,
+                                    1f to theme.dark.copy(alpha = 0.35f),
+                                ),
+                            ),
+                    )
+                }
+                Spacer(Modifier.height(22.dp))
+                MygoLyrics(data, look, theme.ink, center = false, bold = true)
+                Spacer(Modifier.weight(1f))
+                // 票根齿孔：一排小圆点，左右两端各一个半圆缺口
+                Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+                    val y = size.height / 2f
+                    var x = 8f
+                    while (x < size.width - 8f) {
+                        drawCircle(theme.muted.copy(alpha = 0.35f), radius = 2f, center = Offset(x, y))
+                        x += 16f
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                MygoFooter(data, theme.ink, theme.muted)
+            }
+        }
+        // 半圆缺口用纸色盖出来：位置对着纸面左右边缘（padding 24）
+        Canvas(Modifier.matchParentSize()) {
+            val radius = 14f
+            val centerY = size.height * 0.76f
+            drawCircle(theme.paper, radius, Offset(24f, centerY))
+            drawCircle(theme.paper, radius, Offset(size.width - 24f, centerY))
+        }
+    }
+}
+
+

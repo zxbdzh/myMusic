@@ -119,7 +119,7 @@ internal fun shareRows(lines: List<PickLine>, selected: Set<Int>): List<ShareRow
     return out
 }
 
-/** [style] 实际上卡的行：对句取前两句、引言 / 乱排 / 粗糙取第一句（都不带省略行），封面不放歌词，其余原样。 */
+/** [style] 实际上卡的行：对句取前两句、引言 / 乱排 / 粗糙 / 新五款取前三句（都不带省略行），封面不放歌词，其余原样。 */
 internal fun rowsForStyle(style: ShareCardStyle, rows: List<ShareRow>): List<ShareRow> =
     style.lines?.let { n -> rows.filterIsInstance<ShareRow.Line>().take(n) } ?: rows
 
@@ -128,6 +128,7 @@ internal fun unusedLinesNote(style: ShareCardStyle, selected: Int): String? = wh
     style == ShareCardStyle.AlbumArt -> "「封面」样式不放歌词"
     style.lines == 1 && selected >= 2 -> "「${style.label}」只用第一句，其余选中的句子不上卡。"
     style.lines == 2 && selected >= 3 -> "「${style.label}」用前两句，其余选中的句子不上卡。"
+    style.lines == 3 && selected >= 4 -> "「${style.label}」用前三句，其余选中的句子不上卡。"
     else -> null
 }
 

@@ -124,6 +124,12 @@ internal val ShareCardStyle.serviceTemplate: String
         ShareCardStyle.Messy -> "messy"
         ShareCardStyle.Brat -> "brat"
         ShareCardStyle.Player -> "player"
+        // 参考 oh-my-go-music 的五款用的就是服务端白名单里的旧桌面模板名
+        ShareCardStyle.Minimal -> "minimal"
+        ShareCardStyle.Cinema -> "cinema"
+        ShareCardStyle.Vinyl -> "vinyl"
+        ShareCardStyle.Polaroid -> "polaroid"
+        ShareCardStyle.Ticket -> "ticket"
     }
 
 /** 服务端返回的分享状态与界面用词。顺序照桌面版的「我的分享」，未知状态按原样显示。 */

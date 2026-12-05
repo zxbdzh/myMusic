@@ -759,6 +759,8 @@ internal fun MoreMenu(
         if (FloatingLyricsService.hasPermission(context)) actions.setFloatingLyricsEnabled(true)
     }
     var open by remember { mutableStateOf(false) }
+    var commentsOpen by remember(song.key) { mutableStateOf(false) }
+    if (commentsOpen) CommentsSheet(song, actions, onDismiss = { commentsOpen = false })
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
         AppDropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {

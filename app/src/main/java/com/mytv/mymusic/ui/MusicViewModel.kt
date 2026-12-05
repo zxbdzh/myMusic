@@ -70,6 +70,7 @@ import com.mytv.mymusic.data.AudioQualityNetwork
 import com.mytv.mymusic.data.EffectiveQualityTracker
 import com.mytv.mymusic.data.audioQualityNetwork
 import com.mytv.mymusic.data.resolveAudioQualityPreference
+import com.mytv.mymusic.data.INTERFACE_SCALE_RANGE
 import com.mytv.mymusic.data.CachedAccountProfile
 import com.mytv.mymusic.data.CanonicalSourceEntity
 import com.mytv.mymusic.data.CanonicalTrackEntity
@@ -187,7 +188,6 @@ import com.mytv.mymusic.data.native.NetEaseProvider
 import com.mytv.mymusic.data.native.PlaylistWriteException
 import com.mytv.mymusic.data.native.PlaylistWriteFailure
 import com.mytv.mymusic.data.sync.SyncStrategy
-import com.mytv.mymusic.data.update.InstallResult
 import com.mytv.mymusic.data.update.UpdatePhase
 import com.mytv.mymusic.data.update.UpdatePrompt
 import com.mytv.mymusic.data.update.UpdateUiState
@@ -737,7 +737,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingUpdateInstall = false
     private var installLaunching = false
     private var installPermissionAttempts = 0
-    private var lastInstallOutcome: InstallResult? = null
     private var lastUpdateAttemptAt = 0L
     private var splitOverrideKeys: Set<String> = emptySet()
     private var mergeTargets: Map<String, String> = emptyMap()
@@ -991,6 +990,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         registerQualityNetworkCallback()
+        // 绑定歌单的镜像曲目不再进同步文件：同步落地后发现新绑定/过期，就从平台补拉一次
+        app.sync.onBoundPlaylistsStale = { refreshStaleBoundPlaylists() }
         val downloadsAtStart = System.currentTimeMillis()
         viewModelScope.launch(Dispatchers.IO) {
             // 「下载中」只活在当前进程：上次进程被杀留下的记录永远等不到「已完成」，
@@ -8799,6 +8800,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setBrowseStyle(value: SchemeStyle) = viewModelScope.launch { app.settings.browseStyle(value.name) }
     fun setPlayerStyle(value: SchemeStyle) = viewModelScope.launch { app.settings.playerStyle(value.name) }
     fun setContrast(value: Float) = viewModelScope.launch { app.settings.contrast(value) }
+    fun setInterfaceScale(value: Int) = viewModelScope.launch { app.settings.interfaceScale(value) }
     fun setFontScale(value: FontScale) = viewModelScope.launch { app.settings.fontScale(value.scale) }
     fun setHapticStrength(value: com.mytv.mymusic.data.HapticStrength) =
         viewModelScope.launch { app.settings.hapticStrength(value) }
@@ -10224,10 +10226,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val context = getApplication<Application>()
             val name = withContext(Dispatchers.IO) { displayNameOf(uri) }
             val bytes = try {
+                // readBounded 超限时返回 null，要让它传出去显示「文件太大」；不能在这里就当成读不出来
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        com.mytv.mymusic.data.transfer.TransferReader.readBounded(it, com.mytv.mymusic.data.transfer.TransferReader.MAX_FILE_BYTES)
-                    } ?: throw java.io.IOException("无法读取所选文件")
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: throw java.io.IOException("无法读取所选文件")
+                    input.use {
+                        com.mytv.mymusic.data.transfer.TransferReader.readBounded(
+                            it,
+                            com.mytv.mymusic.data.transfer.TransferReader.MAX_FILE_BYTES,
+                        )
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -10251,6 +10259,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun handleImport(bytes: ByteArray, name: String, fromPhone: Boolean) {
+        try {
+            importContent(bytes, name, fromPhone)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            // 整库备份可能有几十 MB，电视盒子解析时很容易 OOM；不能让它把整个进程带走
+            _transfer.value = TransferUi.Idle
+            AppLog.w("Import", "导入文件失败：${error.javaClass.simpleName} ${error.message.orEmpty()}")
+            message(
+                if (error is OutOfMemoryError) {
+                    "这个文件太大，设备内存放不下，请分成几个歌单文件再导入"
+                } else {
+                    error.message?.takeIf { it.isNotBlank() } ?: "导入失败（${error.javaClass.simpleName}）"
+                },
+                error = true,
+            )
+        }
+    }
+
+    private suspend fun importContent(bytes: ByteArray, name: String, fromPhone: Boolean) {
         val content = withContext(Dispatchers.Default) { com.mytv.mymusic.data.transfer.TransferReader.read(bytes) }
         when (content) {
             // 整库备份照旧直接合并，提示一字不改
@@ -10258,7 +10286,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 _transfer.update { if (it is TransferUi.Reading) it.copy(step = "正在合并整库备份…") else it }
                 mergingLibrary = true
                 try {
-                    withContext(NonCancellable) {
+                    // 整库备份可能有几十 MB：解码和写库都不能留在主线程，否则电视上直接 ANR
+                    withContext(NonCancellable + Dispatchers.IO) {
                         if (app.sync.importText(content.text, SyncStrategy.Merge)) _importDone.update { it + 1 }
                     }
                 } finally {
@@ -10461,10 +10490,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadUpdate() {
         when (updateState.value.phase) {
             UpdatePhase.Downloading, UpdatePhase.Verifying -> return
-            // 已经下好就只负责打开安装器，不重复下载
+            // 已经下好就只负责安装；下载成功但安装失败的文件也留着，重试不重复下载。
             UpdatePhase.Ready -> {
                 installUpdate()
                 return
+            }
+            UpdatePhase.Error -> {
+                if (updateState.value.file != null) {
+                    installUpdate()
+                    return
+                }
             }
             else -> Unit
         }
@@ -10498,18 +10533,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 打开系统安装器。安装器和“安装未知来源”授权页都起不来时，
-     * [UpdateRepository.install] 已经把更新包导出并给出手动安装路径，不再反复重试。
-     * 需要授权时不再自动甩进系统设置页，而是留给浮层里的卡片说明并让用户点过去；
-     * 授权返回后由 [onAppForeground] 继续安装。
+     * 通过 PackageInstaller 提交更新。需要授权时留给浮层卡片说明并让用户点过去；
+     * 从授权设置返回后由 [onAppForeground] 重新检查并继续安装。
      */
     private suspend fun launchUpdateInstaller() {
         if (installLaunching) return
         val file = updateState.value.file ?: return
         installLaunching = true
         try {
-            val result = app.update.install(file)
-            lastInstallOutcome = result
+            app.update.install(file)
             pendingUpdateInstall = false
         } finally {
             installLaunching = false
@@ -10550,16 +10582,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (_settingsReady.value) PlaybackIslandService.sync(app, settingsState.value.playbackIslandMode)
         val update = updateState.value
         if (pendingUpdateInstall) {
-            // 从“安装未知来源”设置页返回：直接再试一次安装。不查 canRequestPackageInstalls，
-            // 部分盒子它恒为 false，拿它当条件会把用户卡在设置页和弹窗之间来回打转
+            // 从“安装未知来源”设置页返回：授权了就继续，未授权仍留在权限卡片。
             pendingUpdateInstall = false
-            viewModelScope.launch { launchUpdateInstaller() }
-        } else if (update.phase == UpdatePhase.Ready && update.file != null &&
-            (lastInstallOutcome == InstallResult.Launched || lastInstallOutcome == null)
-        ) {
-            // 之前把用户送到了系统安装器，但用户退出了：回到应用立即再次拉起，更新不能跳过。
-            // 没拉起过（下载完时界面不在前台，比如组件在后台起播）也在这里拉起
-            viewModelScope.launch { launchUpdateInstaller() }
+            if (app.update.canInstallPackages() && update.file != null) {
+                viewModelScope.launch { launchUpdateInstaller() }
+            }
         }
         // 没有待安装的更新时定期复查，发现新版本同样弹窗；上次失败也重试一次
         val phase = updateState.value.phase
@@ -10709,6 +10736,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        app.sync.onBoundPlaylistsStale = null
         mediaOutputRoute.close()
         runCatching { connectivityManager?.unregisterNetworkCallback(qualityNetworkCallback) }
         lyricon.destroy()
@@ -10920,6 +10948,7 @@ internal fun AppSettings.toAppearance() = Appearance(
     browseStyle = SchemeStyle.entries.find { it.name == browseStyle } ?: SchemeStyle.TonalSpot,
     playerStyle = SchemeStyle.entries.find { it.name == playerStyle } ?: SchemeStyle.Vibrant,
     contrast = contrast,
+    interfaceScale = interfaceScale.coerceIn(INTERFACE_SCALE_RANGE),
     fontScale = FontScale.of(fontScale),
     amoled = amoled,
     blur = BlurMode.entries.find { it.name == blurMode } ?: BlurMode.Auto,

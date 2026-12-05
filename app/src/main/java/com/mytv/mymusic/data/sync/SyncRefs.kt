@@ -151,15 +151,18 @@ object SyncRefMerge {
 
 /**
  * 同步文件的体积（设计稿第 08 节）：只同步加进歌单和收藏的本地歌，每首多 150–250 字节；
+ * 绑定平台的歌单只带绑定、不带镜像曲目（由各设备自己去平台刷新），也不计入这份体积。
  * 超过 1 MB 时在同步页提示一句，不悄悄截断，也不因此停止同步。
  *
  * [hardLimitFor] 是另一回事：Gist / Gitee 的接口对 1 MB 左右的文件只回截断的内容，
- * 写上去就再也读不全，所以那两家仍在 900 KB 处停下；WebDAV 读写都不截断，放到读取上限 4 MB。
+ * 写上去就再也读不全，所以那两家仍在 900 KB 处停下；WebDAV 读写都不截断，实际拦截值见
+ * [uploadLimitFor]（同步页可选 4–32 MB，超过 1 MB 会先 gzip，自建服务器常见的 1 MB 请求上限也能过），
+ * 这里的 16 MB 是 WebDAV 的硬上限。
  */
 object SyncSizeBudget {
     const val WARN_BYTES = 1024 * 1024
     const val SNIPPET_LIMIT_BYTES = 900 * 1024
-    const val WEBDAV_LIMIT_BYTES = 4 * 1024 * 1024
+    const val WEBDAV_LIMIT_BYTES = 16 * 1024 * 1024
 
     fun hardLimitFor(providerId: String): Int =
         if (providerId == WebDavSyncProvider.ID) WEBDAV_LIMIT_BYTES else SNIPPET_LIMIT_BYTES

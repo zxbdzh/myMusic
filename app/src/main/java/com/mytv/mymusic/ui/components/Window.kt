@@ -175,6 +175,7 @@ fun ShareChromeScheme(scheme: ColorScheme) {
     DisposableEffect(holder) { onDispose { holder.clear(owner) } }
 }
 
+/** 页面缩放只改 LocalDensity；窗口分档保持系统值，避免双栏设置在拖动缩放时切成单栏并销毁当前页。 */
 @Composable
 fun rememberAppWindow(layout: LayoutMode = LayoutMode.Auto): AppWindow {
     val configuration = LocalConfiguration.current

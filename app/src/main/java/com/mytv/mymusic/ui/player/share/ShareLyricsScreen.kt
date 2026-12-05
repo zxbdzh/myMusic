@@ -1495,18 +1495,8 @@ private fun StyleStrip(
     enabled: Boolean,
     onSelect: (ShareCardStyle) -> Unit,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth()) {
-        StyleRow(ShareCardStyle.entries.filterNot { it.mygo }, selected, width, thumb, enabled, onSelect)
-        // 参考 oh my go 的五款单独成组，避免和原来的 Rush 样式混在同一排
-        Text(
-            "参考 oh my go",
-            Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
-            fontSize = 12.sp,
-            color = scheme.onSurfaceVariant,
-        )
-        StyleRow(ShareCardStyle.entries.filter { it.mygo }, selected, width, thumb, enabled, onSelect)
-    }
+    // 所有模板放同一个横向列表，不再按来源分组
+    StyleRow(ShareCardStyle.entries, selected, width, thumb, enabled, onSelect)
 }
 
 @Composable
@@ -1520,7 +1510,6 @@ private fun StyleRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    // 所有模板放同一个横向列表，不再按来源分组
     LazyRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

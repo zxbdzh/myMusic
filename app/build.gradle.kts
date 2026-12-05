@@ -25,7 +25,7 @@ val hasReleaseKeystore = userKeystore.exists() || localKeystore.exists()
 // 安装包命名：软件名+版本号（与 myDV 一致）。
 // fork 用自己的语义化版本号（1.1.x），每次发版手动递增最后一位；Android 只按 versionCode
 // 判断能否升级，versionName 仅用于展示和文件名，所以不必跟官方 1.1 保持一致。
-val appVersionName = "1.1.6"
+val appVersionName = "1.1.7"
 
 // 更新源仓库（owner/name），构建期写进 BuildConfig.UPDATE_REPOSITORY。
 // 官方包跟随上游发布；共存包的包名与签名都是自建的，只能从 fork 自己的 Releases 更新，

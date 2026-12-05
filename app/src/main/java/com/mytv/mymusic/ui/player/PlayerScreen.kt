@@ -759,8 +759,6 @@ internal fun MoreMenu(
         if (FloatingLyricsService.hasPermission(context)) actions.setFloatingLyricsEnabled(true)
     }
     var open by remember { mutableStateOf(false) }
-    var similarOpen by remember(song.key) { mutableStateOf(false) }
-    if (similarOpen) SimilarSongsSheet(song, actions, onDismiss = { similarOpen = false })
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
         AppDropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {
@@ -813,12 +811,12 @@ internal fun MoreMenu(
                     onClick = { open = false; comments.open() },
                 )
             }
-            // 只有平台真的实现了相似接口才显示：点开才请求，打开面板不改动当前队列
+            // 只有平台真的实现了相似接口才显示：点开后作为只读临时歌单详情页，不直接改动当前队列
             if (actions.supportsSimilarSongs(song)) {
                 DropdownMenuItem(
                     text = { Text("相似歌曲") },
                     leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) },
-                    onClick = { open = false; similarOpen = true },
+                    onClick = { open = false; actions.openSimilarSongs(song) },
                 )
             }
             // 和歌名行的「加到歌单」按钮是同一个面板；控件淡出、矮窗口里也总能在这里找到

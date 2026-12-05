@@ -2460,7 +2460,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val (kind, source, id) = parsed
-        val state = CollectionUiState(key = key, kind = kind, id = id, source = source, sourceName = providerName(source), loading = true)
+        val state = CollectionUiState(
+            key = key,
+            kind = kind,
+            id = id,
+            // 进程被回收后只剩 key：相似歌曲的种子歌名已经丢了，先给通用标题，曲目照常按 id 重新请求
+            title = if (kind == CollectionKind.Similar) "相似歌曲" else "",
+            source = source,
+            sourceName = providerName(source),
+            loading = true,
+        )
         _collectionPages.update { it + (key to state) }
         _collection.value = state
         loadCollection(key)
@@ -2534,6 +2543,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             openAlbumByName(song.album, song.artist, song.source, song.cover)
         }
+    }
+
+    /**
+     * 相似歌曲做成一张只读的临时歌单：和歌单详情共用同一个页面与队列逻辑，浏览本身不写任何歌单。
+     * key 里只存种子歌的平台 id；进程回收后按它重建种子再请求，所以标题里的种子歌名只在本次会话可见。
+     */
+    fun openSimilarSongs(song: Song) {
+        val target = similarTarget(song) ?: return
+        if (!app.repository.supportsSimilarSongs(target.source) || target.id.isBlank()) return
+        base.value = base.value.copy(playerOpen = false, posterOpen = false)
+        val key = collectionKey(CollectionKind.Similar, target.source, target.id)
+        showCollection(
+            CollectionUiState(
+                key = key,
+                kind = CollectionKind.Similar,
+                id = target.id,
+                title = "相似歌曲 · ${target.title}",
+                subtitle = target.artist,
+                cover = target.cover,
+                source = target.source,
+                sourceName = providerName(target.source),
+                loading = true,
+            ),
+        )
+        loadCollection(key)
     }
 
     /** 按专辑名 + 歌手搜专辑：页面先开出来（名字、封面），找到后再读曲目。 */
@@ -2654,6 +2688,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 if (detail != null) loadMoreAlbums(key)
+                return@launch
+            }
+            if (current.kind == CollectionKind.Similar) {
+                // 网易的种子就用平台歌曲 id（extra.song_id 与 id 相同），重新进页时不必带着整首 Song
+                // shortcut: 目前只有网易支持相似歌曲；接入其他平台时改为按平台保存完整种子歌
+                val seed = Song(id = current.id, source = source)
+                val result = runCatching { app.repository.similarSongs(source, cookie, seed) }
+                result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                updateCollection(key) {
+                    it.copy(
+                        songs = result.getOrDefault(emptyList()),
+                        loading = false,
+                        error = result.exceptionOrNull()?.message.orEmpty(),
+                    )
+                }
                 return@launch
             }
             val result = runCatching {
@@ -6707,12 +6756,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun supportsSimilarSongs(song: Song): Boolean =
         similarTarget(song)?.let { app.repository.supportsSimilarSongs(it.source) } == true
-
-    suspend fun similarSongs(song: Song): List<Song> {
-        val target = similarTarget(song)
-            ?: throw UnsupportedOperationException("本地歌还没有匹配平台版本，先在歌曲信息里选择匹配")
-        return app.repository.similarSongs(target.source, cookieFor(target.source), target)
-    }
 
     suspend fun songComments(song: Song, page: Int, limit: Int = 20): com.mytv.mymusic.data.SongCommentPage {
         val target = commentTarget(song)

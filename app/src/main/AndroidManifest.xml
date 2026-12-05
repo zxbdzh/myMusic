@@ -71,6 +71,8 @@
             <action android:name="android.intent.action.CREATE_DOCUMENT" />
             <data android:mimeType="application/json" />
         </intent>
+        <!-- 微信分享要判断微信客户端是否安装；Android 11+ 不声明就查不到 -->
+        <package android:name="com.tencent.mm" />
     </queries>
 
     <!-- 明文流量：酷狗/酷我/QQ/网易/咪咕/5sing 的接口和 CDN 大量只有 http://，且 SodaM
@@ -97,6 +99,19 @@
         <meta-data
             android:name="lyricon_module_description"
             android:value="myMusic 歌曲、歌词与播放状态" />
+
+        <!-- 微信分享回调：微信按「应用包名 + .wxapi.WXEntryActivity」固定启动。
+             普通包和共存包各需要一个同名类，所以两个都注册；没安装对应包时不会被拉起。 -->
+        <activity
+            android:name="com.mytv.mymusic.wxapi.WXEntryActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name="com.mytv.mymusic.coexist.wxapi.WXEntryActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <meta-data android:name="lyricon_module_tags" android:resource="@array/lyricon_module_tags" />
 
         <!-- 解锁前被拉起的进程（开机、桌面组件、媒体键、adb 等）拿到的是设备加密（DE）存储上下文，

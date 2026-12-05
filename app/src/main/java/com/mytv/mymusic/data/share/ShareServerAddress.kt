@@ -39,7 +39,7 @@ internal fun normalizeShareServerUrl(raw: String): String? {
  * 是否本机回环。只认 `localhost` 与 IP 字面量，**不做 DNS 解析**：
  * 校验地址时为了判断回环去查一次域名，遇到坏域名会把界面卡住几秒。
  */
-private fun shareHostIsLoopback(host: String): Boolean {
+internal fun shareHostIsLoopback(host: String): Boolean {
     val bare = host.removePrefix("[").removeSuffix("]")
     if (bare.equals("localhost", ignoreCase = true)) return true
     if (bare == "::1") return true

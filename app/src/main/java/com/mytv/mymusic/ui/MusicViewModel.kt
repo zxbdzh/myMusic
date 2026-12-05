@@ -2708,8 +2708,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (current.kind == CollectionKind.Similar) {
-                // 网易的种子就用平台歌曲 id（extra.song_id 与 id 相同），重新进页时不必带着整首 Song
-                // shortcut: 目前只有网易支持相似歌曲；接入其他平台时改为按平台保存完整种子歌
+                // 只带平台 id 重建种子：网易的 id 就是数字 song_id，QQ 的 id 是 MID，
+                // 由各平台在 similarSongs 里自己补数字 id（QQ 会按 MID 查详情）。
                 val seed = Song(id = current.id, source = source)
                 val result = runCatching { app.repository.similarSongs(source, cookie, seed) }
                 result.exceptionOrNull()?.let { if (it is CancellationException) throw it }

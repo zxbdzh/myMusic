@@ -141,7 +141,8 @@ internal fun mediaCardButtonSpecs(
         slot = CommandButton.SLOT_OVERFLOW,
     ),
     MediaCardButtonSpec(
-        iconRes = R.drawable.ic_w_note,
+        // 锁定状态用锁图标，和普通歌词开关区分；系统按配色着色。
+        iconRes = if (floatingLyrics && locked) R.drawable.ic_w_lock else R.drawable.ic_w_note,
         label = when {
             floatingLyrics && locked -> "解锁桌面歌词"
             floatingLyrics -> "关闭桌面歌词"
@@ -166,13 +167,11 @@ internal fun mediaCardButtons(
             else -> mediaCardLyricsCommand
         }
         // 用自定义图标资源，只显示图标的系统界面也能区分收藏与歌词状态。
+        // 解锁沿用歌词按钮的位置，不因锁定改变卡片右侧布局。
         CommandButton.Builder(CommandButton.ICON_UNDEFINED)
             .setCustomIconResId(spec.iconRes)
             .setSessionCommand(command)
             .setDisplayName(spec.label)
             .setSlots(spec.slot)
             .build()
-    }.let { buttons ->
-        // 系统只给一个附加槽时优先解锁，收藏仍保留在其余可用槽。
-        if (floatingLyrics && locked) buttons.reversed() else buttons
     }

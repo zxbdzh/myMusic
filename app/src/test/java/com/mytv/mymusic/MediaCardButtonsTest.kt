@@ -68,6 +68,10 @@ class MediaCardButtonsTest {
         assertEquals(R.drawable.ic_w_fav, on[0].iconRes)
         assertEquals(R.drawable.ic_w_note, off[1].iconRes)
         assertEquals(R.drawable.ic_w_note, on[1].iconRes)
+        // 锁定态换锁图标，但按钮仍占歌词原来的位置。
+        val locked = mediaCardButtonSpecs(favorite = false, floatingLyrics = true, locked = true)
+        assertEquals(R.drawable.ic_w_lock, locked[1].iconRes)
+        assertEquals("解锁桌面歌词", locked[1].label)
     }
 
     @Test

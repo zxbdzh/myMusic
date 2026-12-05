@@ -7,6 +7,7 @@ import com.mytv.mymusic.playback.PlaybackService
 import com.mytv.mymusic.playback.mediaCardButtons
 import com.mytv.mymusic.playback.mediaCardFavoriteCommand
 import com.mytv.mymusic.playback.mediaCardLyricsCommand
+import com.mytv.mymusic.playback.mediaCardUnlockLyricsCommand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -50,6 +51,16 @@ class MediaCardNotificationActionsTest {
         assertTrue(oldIntent.categories.contains(a.customAction))
         assertTrue(actions.accepts(oldIntent))
         assertTrue(shadowOf(old).isImmutable)
+    }
+
+    @Test
+    fun unlockKeepsTheLyricsButtonInItsUsualPosition() {
+        val favorite = requireNotNull(mediaCardFavoriteCommand("a"))
+        val on = mediaCardButtons(favorite, favorite = false, floatingLyrics = true)
+        val locked = mediaCardButtons(favorite, favorite = false, floatingLyrics = true, locked = true)
+        // 锁定只换命令和图标，不重排按钮，解锁仍在歌词开启时的右侧位置。
+        assertEquals(listOf(favorite, mediaCardLyricsCommand), on.map { it.sessionCommand })
+        assertEquals(listOf(favorite, mediaCardUnlockLyricsCommand), locked.map { it.sessionCommand })
     }
 
     @Test

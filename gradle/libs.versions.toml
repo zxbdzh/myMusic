@@ -23,8 +23,6 @@ media3 = "1.11.1"
 lyricon = "0.1.70"
 coil = "3.6.3"
 okhttp = "5.5.0"
-# 微信 OpenSDK：分享网页卡片到会话。AppID 在构建期注入，见 app/build.gradle.kts 的 WECHAT_APP_ID
-wechatSdk = "6.8.40"
 nanohttpd = "2.3.1"
 quickJs = "2.4.0"
 kotlinxSerialization = "1.11.0"
@@ -82,7 +80,6 @@ okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver3", version.ref = "okhttp" }
 okhttp-tls = { module = "com.squareup.okhttp3:okhttp-tls", version.ref = "okhttp" }
 nanohttpd = { module = "org.nanohttpd:nanohttpd", version.ref = "nanohttpd" }
-wechat-sdk-android = { module = "com.tencent.mm.opensdk:wechat-sdk-android", version.ref = "wechatSdk" }
 quickjs-android = { module = "wang.harlon.quickjs:wrapper-android", version.ref = "quickJs" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "kotlinxCoroutines" }

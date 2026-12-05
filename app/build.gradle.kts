@@ -56,9 +56,6 @@ android {
         // 更新源仓库（owner/name）。官方包默认跟随官方 Releases；
         // 共存包由 fork 自己发版，在 buildTypes.release 里与 applicationIdSuffix 一起换成 fork。
         buildConfigField("String", "UPDATE_REPOSITORY", "\"$UPSTREAM_REPOSITORY\"")
-        // 微信开放平台移动应用 AppID（wx 开头）。开放平台按「包名 + 签名」绑定 AppID，
-        // 所以只能在构建期注入、不能运行时可改；没有设置时分享按钮会明确提示未配置。
-        buildConfigField("String", "WECHAT_APP_ID", "\"${System.getenv("WECHAT_APP_ID").orEmpty()}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         ndk.abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
@@ -91,9 +88,6 @@ android {
                 // 共存包的更新检查与下载页必须指向 fork：官方 Releases 里的包签名与本包不同，
                 // 装上去只会被系统拒绝。构建期固定，运行时不做包名推断。
                 buildConfigField("String", "UPDATE_REPOSITORY", "\"$FORK_REPOSITORY\"")
-                // 包名不同就是另一个微信移动应用，必须用单独登记的 AppID；没有单独设置时留空，
-                // 不能退回官方 AppID——包名/签名对不上，发出去只会失败。
-                buildConfigField("String", "WECHAT_APP_ID", "\"${System.getenv("WECHAT_APP_ID_COEXIST").orEmpty()}\"")
             }
         }
     }
@@ -184,7 +178,6 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.okhttp)
-    implementation(libs.wechat.sdk.android)
     implementation(libs.nanohttpd)
     // 落雪自定义音源：与官方移动版相同的 QuickJS 脚本环境 + 执行中断
     implementation(libs.quickjs.android)

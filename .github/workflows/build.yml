@@ -63,8 +63,6 @@ jobs:
       - name: Build release
         env:
           VERSION_CODE: ${{ github.run_number }}
-          # 微信分享 AppID：官方包在开放平台按 com.mytv.mymusic + 签名登记；未配置时构建照常，分享入口隐藏
-          WECHAT_APP_ID: ${{ secrets.WECHAT_APP_ID }}
         run: chmod +x ./gradlew && ./gradlew assembleRelease --no-daemon --max-workers=1 -Porg.gradle.jvmargs=-Xmx3g
       - name: Prepare release assets
         id: apk
@@ -221,8 +219,6 @@ jobs:
       - name: Build coexist release
         env:
           VERSION_CODE: ${{ steps.version.outputs.code }}
-          # 共存包包名不同，必须用单独登记在开放平台的 AppID；没配时不构建微信入口
-          WECHAT_APP_ID_COEXIST: ${{ secrets.WECHAT_APP_ID_COEXIST }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleCoexistRelease --no-daemon --max-workers=1 -Porg.gradle.jvmargs=-Xmx3g

@@ -76,7 +76,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Casino
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -159,14 +158,6 @@ import com.mytv.mymusic.data.share.ShareMode
 import com.mytv.mymusic.data.share.SharePublishDraft
 import com.mytv.mymusic.data.share.SharePublishPhase
 import com.mytv.mymusic.data.share.SharePublishState
-import com.mytv.mymusic.data.share.WeChatShareResult
-import com.mytv.mymusic.data.share.WeChatShareSender
-import com.mytv.mymusic.data.share.appIconThumbnail
-import com.mytv.mymusic.data.share.weChatCardDescription
-import com.mytv.mymusic.data.share.weChatCardLink
-import com.mytv.mymusic.data.share.weChatCardTitle
-import com.mytv.mymusic.data.share.weChatEntryVisible
-import com.mytv.mymusic.data.share.weChatThumbnail
 import com.mytv.mymusic.data.share.shareClipRange
 import com.mytv.mymusic.ui.MusicActions
 import com.mytv.mymusic.ui.MusicUiState
@@ -254,7 +245,7 @@ internal fun ShareOverlay(
     }
 }
 
-private enum class ShareAction { Copy, Save, Share, WeChat }
+private enum class ShareAction { Copy, Save, Share }
 
 /**
  * 分享页：预览、选项、操作（复制文字、保存图片、分享）。手机上下排；宽 ≥ 600dp 左预览、右边 420dp 的选项栏，
@@ -284,15 +275,6 @@ private fun ShareLyricsScreen(
     val reduceMotion = LocalAppearance.current.reduceMotion || rememberSystemAnimationsOff()
     val song = session.song
     val isTv = window.isTv
-
-    // 分享到微信入口：没配置 AppID 或设备没装微信时整个隐藏，不留一个点了才知道不可用的按钮
-    val weChatAvailable = remember {
-        weChatEntryVisible(
-            isTv = isTv,
-            configured = WeChatShareSender.configured,
-            installed = WeChatShareSender.available(context),
-        )
-    }
 
     // 点了先改本地值再落盘，不等 DataStore 回流
     var prefs by remember { mutableStateOf(initialPrefs) }
@@ -641,71 +623,6 @@ private fun ShareLyricsScreen(
         }
     }
 
-    /**
-     * 微信卡片发的是网页链接，不是图片：链接沿用二维码目标。
-     * 选了在线听歌就必须等链接就绪并验活，不能退到原曲偷偷发出去；
-     * 选了原曲/关闭二维码时用原曲链接，原曲没有可用地址才回退到已就绪的在线链接。
-     */
-    fun sendToWeChat() {
-        if (!gate.tryEnter()) return
-        busy = ShareAction.WeChat
-        scope.launch {
-            try {
-                val onlineOnly = session.qrTarget == ShareQrTarget.Listen
-                val state = publishStates[publishKey] ?: publish
-                if (onlineOnly) {
-                    if (onlineReadyUrl == null || state.url.isBlank()) {
-                        snack("先在「在线听歌」里准备卡片，链接好了再发微信")
-                        return@launch
-                    }
-                    // 和复制/分享同一道校验：已撤销或过期的地址不能进微信聊天
-                    when (actions.verifyShareLink(publishKey, state.shareId, state.url)) {
-                        ShareLinkCheck.Invalid -> {
-                            snack("听歌链接已失效，请重新生成一条")
-                            return@launch
-                        }
-
-                        ShareLinkCheck.Unknown -> {
-                            snack("暂时无法确认听歌链接，稍后再试")
-                            return@launch
-                        }
-
-                        ShareLinkCheck.Valid -> Unit
-                    }
-                }
-                val url = weChatCardLink(session.link, onlineReadyUrl, onlineOnly)
-                if (url == null) {
-                    snack("这首歌没有能发给微信的网页链接")
-                    return@launch
-                }
-                // 缩略图优先用卡片同一张封面；没有封面就画应用图标，不让卡片空着
-                val thumb = withContext(Dispatchers.Default) {
-                    images.art?.asAndroidBitmap()?.let(::weChatThumbnail) ?: appIconThumbnail(context)
-                }
-                val result = WeChatShareSender.shareToSession(
-                    context = context,
-                    url = url,
-                    title = weChatCardTitle(song.title, song.artist),
-                    description = weChatCardDescription(song.artist),
-                    thumb = thumb,
-                )
-                snack(
-                    when (result) {
-                        WeChatShareResult.Dispatched -> "已打开微信，选择聊天发送"
-                        WeChatShareResult.NotConfigured -> "还没有配置微信 AppID"
-                        WeChatShareResult.NotInstalled -> "没有安装微信"
-                        WeChatShareResult.UnsupportedVersion -> "微信版本太低，无法分享卡片"
-                        WeChatShareResult.InvalidLink -> "这个链接不能发给微信"
-                        WeChatShareResult.Failed -> "没能打开微信，稍后再试"
-                    },
-                )
-            } finally {
-                busy = null
-                gate.leave()
-            }
-        }
-    }
-
     val primary = sharePrimaryAction(
         busy = publish.busy,
         processing = publish.phase == SharePublishPhase.Processing,
@@ -717,10 +634,8 @@ private fun ShareLyricsScreen(
         canExport = images.ready,
         primary = primary,
         isTv = isTv,
-        weChatAvailable = weChatAvailable,
         onCopy = onCopy,
         onSave = onSave,
-        onWeChat = ::sendToWeChat,
         onPrimary = ::onPrimary,
     )
     val onRandom = {
@@ -840,14 +755,13 @@ private fun ShareLyricsScreen(
             val layout = shareLayoutOf(maxWidth.value.toInt(), tabletopSplit != null)
             when (layout) {
                 ShareLayout.Phone -> Column(Modifier.fillMaxSize()) {
-                    ShareTopBar(::requestClose, onRandom, null, isTv, weChat = buttons)
+                    ShareTopBar(::requestClose, onRandom, null, isTv)
                     preview(Modifier.fillMaxWidth().fillMaxHeight(0.42f).padding(12.dp))
                     options(66.dp, Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
-                    // 手机底部再放微信会挤成四个按钮，微信入口已经在这个布局的顶栏里
-                    ActionBar(buttons, isTv, Modifier.fillMaxWidth().background(scheme.surfaceContainerLow).padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp), showWeChat = false)
+                    ActionBar(buttons, isTv, Modifier.fillMaxWidth().background(scheme.surfaceContainerLow).padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 16.dp))
                 }
                 ShareLayout.TwoPane -> Column(Modifier.fillMaxSize()) {
-                    ShareTopBar(::requestClose, onRandom, buttons, isTv, weChat = buttons)
+                    ShareTopBar(::requestClose, onRandom, buttons, isTv)
                     TwoPaneBody(bookSplit, preview) { modifier -> options(96.dp, modifier) }
                 }
                 ShareLayout.Tabletop -> TabletopBody(tabletopSplit!!, ::requestClose, onRandom, buttons, isTv, preview, options)
@@ -1076,8 +990,6 @@ private fun ShareTopBar(
     onRandom: () -> Unit,
     buttons: ShareButtons?,
     isTv: Boolean,
-    // 手机布局的顶栏没有其它按钮，但微信入口要放在这里；两栏布局复用同一个对象
-    weChat: ShareButtons? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
@@ -1091,12 +1003,6 @@ private fun ShareTopBar(
             maxLines = 1,
         )
         IconButton(onClick = onRandom) { Icon(Icons.Filled.Casino, "随机换一套") }
-        // 微信卡片是链接分享，和「分享图片」并列，但只在设备装好微信时出现
-        if (weChat?.weChatAvailable == true) {
-            TextButton(onClick = weChat.onWeChat, enabled = weChat.busy == null) {
-                ActionLabel(Icons.Filled.Chat, "微信", weChat.busy == ShareAction.WeChat)
-            }
-        }
         if (buttons != null) {
             Spacer(Modifier.width(8.dp))
             TextButton(onClick = buttons.onCopy, enabled = buttons.busy == null) {
@@ -1128,10 +1034,8 @@ private class ShareButtons(
     val canExport: Boolean,
     val primary: SharePrimaryAction,
     val isTv: Boolean,
-    val weChatAvailable: Boolean,
     val onCopy: () -> Unit,
     val onSave: () -> Unit,
-    val onWeChat: () -> Unit,
     val onPrimary: () -> Unit,
 ) {
     /** 主按钮文字：电视上没有图片出口，「分享」实际是复制听歌链接。 */
@@ -1166,7 +1070,7 @@ private fun ActionLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, t
 
 /** 手机、桌面姿态底部的操作条：复制文字、保存图片（tonal）、分享（实心）。电视上只留文字与听歌链接。 */
 @Composable
-private fun ActionBar(buttons: ShareButtons, isTv: Boolean, modifier: Modifier, showWeChat: Boolean = true) {
+private fun ActionBar(buttons: ShareButtons, isTv: Boolean, modifier: Modifier) {
     val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton(onClick = buttons.onCopy, enabled = buttons.busy == null, modifier = Modifier.weight(1f), contentPadding = padding) {
@@ -1180,16 +1084,6 @@ private fun ActionBar(buttons: ShareButtons, isTv: Boolean, modifier: Modifier, 
                 contentPadding = padding,
             ) {
                 ActionLabel(Icons.Filled.Save, "保存图片", buttons.busy == ShareAction.Save)
-            }
-        }
-        if (buttons.weChatAvailable && showWeChat) {
-            FilledTonalButton(
-                onClick = buttons.onWeChat,
-                enabled = buttons.busy == null,
-                modifier = Modifier.weight(1f),
-                contentPadding = padding,
-            ) {
-                ActionLabel(Icons.Filled.Chat, "微信", buttons.busy == ShareAction.WeChat)
             }
         }
         Button(

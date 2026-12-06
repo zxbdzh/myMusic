@@ -1,3 +1,5 @@
+import com.android.build.api.variant.FilterConfiguration
+import com.android.build.api.variant.VariantOutputConfiguration
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -34,7 +36,7 @@ val UPSTREAM_REPOSITORY = "mytv-android/myMusic"
 val FORK_REPOSITORY = "zxbdzh/myMusic"
 
 android {
-    namespace = "com.mytv.mymusic"
+    namespace = "com.github.mytv.music"
     compileSdk = libs.versions.compileSdk.get().toInt()
     // 与 compileSdk / targetSdk 对齐，本地和 CI（.github/workflows/build.yml）用同一套
     buildToolsVersion = libs.versions.buildTools.get()
@@ -59,6 +61,28 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         ndk.abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+    }
+
+    // 全量包沿用旧 applicationId，保证老用户能继续覆盖更新；分 ABI 包是独立应用。
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("full") {
+            dimension = "distribution"
+            applicationId = "com.mytv.mymusic"
+        }
+        create("split") {
+            dimension = "distribution"
+            applicationId = "com.github.mytv.music"
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     signingConfigs {
@@ -115,12 +139,24 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
-// 安装包命名为 软件名-版本号.apk（与 myDV 一致）。
-// 应用内更新按 .apk 后缀取资源，改名不影响；下载落地文件名同样是 myMusic-<versionName>.apk
+// 全量 flavor 只输出通用 APK；分 ABI flavor 只输出四个单 ABI APK。
 androidComponents {
     onVariants { variant ->
+        val fullVariant = variant.productFlavors.any { it.second == "full" }
         variant.outputs.forEach { output ->
-            output.outputFileName.set("myMusic-$appVersionName.apk")
+            val abi = output.filters
+                .firstOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val keepOutput = if (fullVariant) {
+                output.outputType == VariantOutputConfiguration.OutputType.UNIVERSAL
+            } else {
+                output.outputType == VariantOutputConfiguration.OutputType.ONE_OF_MANY
+            }
+            output.enabled.set(keepOutput)
+            if (keepOutput) {
+                val abiSuffix = abi?.let { "-$it" }.orEmpty()
+                output.outputFileName.set("myMusic-$appVersionName$abiSuffix.apk")
+            }
         }
     }
 }
@@ -130,8 +166,9 @@ androidComponents {
 tasks.register<Copy>("assembleCoexistRelease") {
     group = "build"
     description = "Build the coexist APK into app/build/outputs/release"
-    dependsOn("assembleRelease")
-    from(layout.buildDirectory.file("outputs/apk/release/myMusic-$appVersionName.apk"))
+    // 官方现在按 full / split 两个 flavor 出包；共存包只要 full 的通用 APK。
+    dependsOn("assembleFullRelease")
+    from(layout.buildDirectory.file("outputs/apk/full/release/myMusic-$appVersionName.apk"))
     into(layout.buildDirectory.dir("outputs/release"))
     rename { "myMusic-$appVersionName-coexist.apk" }
 }
@@ -175,6 +212,10 @@ dependencies {
     implementation(libs.lyricon.subscriber)
     // 内嵌 libFLAC：系统解码器吃不下 24 位无损（酷我），FLAC 统一走这个扩展
     implementation(project(":lib-decoder-flac"))
+    // 内嵌 Monkey's Audio（APE）解码器：系统、Media3 都没有 APE
+    implementation(project(":lib-decoder-ape"))
+    // FFmpeg 音频软解兜底：DTS/TrueHD/ALAC 等平台不保证支持的编码
+    implementation(project(":lib-decoder-ffmpeg"))
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.okhttp)

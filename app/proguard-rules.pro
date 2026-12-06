@@ -1,4 +1,4 @@
 -keep class go.** { *; }
--keep class com.mytv.mymusic.musicbridge.** { *; }
--keep class com.mytv.mymusic.data.native.TemariNative { *; }
+-keep class com.github.mytv.music.musicbridge.** { *; }
+-keep class com.github.mytv.music.data.native.TemariNative { *; }
 -dontwarn go.**

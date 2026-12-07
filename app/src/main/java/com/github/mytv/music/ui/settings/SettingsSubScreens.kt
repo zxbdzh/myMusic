@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -91,6 +93,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -1236,6 +1239,15 @@ private fun SourceRow(
     val scheme = MaterialTheme.colorScheme
     val name = provider.name
     val shape = if (moving) RoundedCornerShape(16.dp) else segmentShape(index, count)
+    // 整段已启用列表是外层 LazyColumn 的一个 item，行换位后列表不会自己滚；
+    // 每挪一次把正在移动的行拉回可视区，否则挪到上方就看不见它去哪了
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(moving, index) {
+        if (moving) {
+            withFrameNanos { }
+            bringIntoView.bringIntoView()
+        }
+    }
     // 拿起时上下键在这一行上挪，左右键不离开它；没拿起就不拦按键
     val moveKeys = if (tv && moving) {
         Modifier.onPreviewKeyEvent { event ->
@@ -1259,6 +1271,7 @@ private fun SourceRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
             .heightIn(min = 64.dp)
             .then(if (tv) Modifier.tvFocusRing(shape, scale = 1.02f) else Modifier)
             .clip(shape)
@@ -2427,6 +2440,7 @@ fun LicensesScreen(onBack: () -> Unit, embedded: Boolean = false) {
         "LX Music / QuickJS" to "自定义音源使用落雪音乐移动版的自定义源协议适配层（Apache-2.0）与 QuickJS Wrapper 2.4.0（Apache-2.0）。pdone 音源合集仅作为导入入口，应用不内置其中的脚本。",
         "MaterialKolor、Haze" to "动态配色（MIT）与模糊效果（Apache-2.0）。",
         "Lyricon / 词幕" to "使用官方 Provider / Subscriber SDK 0.1.70 与本机词幕服务互通歌曲、歌词和播放状态（Apache-2.0）。",
+        "SuperLyric" to "使用官方 SuperLyricApi 4.0 将当前歌曲、逐行 / 逐字歌词、翻译和罗马音发布到本机 SuperLyric 服务（LGPL-2.1-or-later）。",
         "YesPlayMusic" to "歌词背景“律动”的分频段自适应增益与频谱通量鼓点检测参考其 MIT 实现；音频分析改由本机 ExoPlayer PCM 完成。",
         "Roboto Flex 字体" to "拉丁字母和数字使用 Roboto Flex（SIL Open Font License 1.1），应用内为只含字重轴和拉丁字符的子集。",
         "folia-major（Folia）" to "全屏歌词动画的模式接口照 Folium v1.x 文档设计；虹光、52Hz 移植自它的官方样例模组；队列和歌单的海报墙参考它的 Lattice 版块布局。均为 AGPL-3.0。",

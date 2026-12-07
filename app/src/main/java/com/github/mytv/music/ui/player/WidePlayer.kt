@@ -260,6 +260,7 @@ internal fun WidePlayer(
                                 ToolbarAnimationButton(stage.onOpenSheet)
                                 ToolbarQueueButton(onOpenQueue)
                                 ToolbarSleepButton(sleep, onOpenTimer)
+                                com.github.mytv.music.ui.karaoke.ToolbarVocalButton()
                                 ToolbarSourceButton(onOpenSource)
                                 MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
                             }
@@ -510,6 +511,7 @@ private fun FocusDock(
                 ToolbarLyricsButton(on = true, onToggle = onLyricsMode)
                 ToolbarAnimationButton(onOpenSheet)
                 ToolbarQueueButton(onOpenQueue)
+                com.github.mytv.music.ui.karaoke.ToolbarVocalButton(compact = true)
             }
         }
     }

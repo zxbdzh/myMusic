@@ -196,6 +196,9 @@ import com.github.mytv.music.lyricon.LyriconController
 import com.github.mytv.music.lyricon.LyriconMapper
 import com.github.mytv.music.lyricon.LyriconTrackInput
 import com.github.mytv.music.playback.projectPlaybackPosition
+import com.github.mytv.music.superlyric.SuperLyricLoader
+import com.github.mytv.music.superlyric.SuperLyricSink
+import com.github.mytv.music.superlyric.SuperLyricTrackInput
 import com.github.mytv.music.playback.ActualAudioFormat
 import com.github.mytv.music.playback.AppleWidevineDrmCallback
 import com.github.mytv.music.playback.SpotifyWidevineDrmCallback
@@ -365,6 +368,7 @@ data class MusicUiState(
     val playbackIslandMode: PlaybackIslandMode = PlaybackIslandMode.Off,
     val lyriconProviderEnabled: Boolean = true,
     val lyriconSubscriberEnabled: Boolean = false,
+    val superLyricEnabled: Boolean = false,
     /** Apple Music 匿名歌词是否走第三方中转；见 [setThirdPartyLyrics]。 */
     val thirdPartyLyrics: Boolean = true,
     /** 公共歌词 / 封面补全总开关，见 CommunityMetadata。 */
@@ -783,6 +787,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val lyricon = LyriconController(application)
     internal val lyriconSubscription = lyricon.subscription
 
+    // SuperLyricApi 4.0 要求 Android 8.0；低版本只保留接口类型，不加载 AAR 实现。
+    private val superLyric: SuperLyricSink? = SuperLyricLoader.createIfSupported()
+
     val syncState = app.sync.state
     val syncEvents = app.sync.events
     val updateState = app.update.state
@@ -902,6 +909,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             playbackIslandMode = settings.playbackIslandMode,
             lyriconProviderEnabled = settings.lyriconProviderEnabled,
             lyriconSubscriberEnabled = settings.lyriconSubscriberEnabled,
+            superLyricEnabled = settings.superLyricEnabled,
             thirdPartyLyrics = settings.thirdPartyLyrics,
             metadataFallback = settings.metadataFallback,
             rhythmIntensity = settings.rhythmIntensity,
@@ -1050,6 +1058,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         startLyricon()
+        startSuperLyric()
         startFloatingLyrics()
         startPlaybackIsland()
         viewModelScope.launch {
@@ -6458,6 +6467,72 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val playNextMutex = Mutex()
 
+    /**
+     * 进 K 歌页：暂停着就接着放。按了「开始 K 歌」还停在暂停的舞台上，得再按一下播放。
+     * 已经在放、或缓冲着等放的不动；队列还没装进播放器时按播放键的路子先恢复。
+     */
+    fun ensurePlaying() {
+        val player = controller
+        if (player != null && player.mediaItemCount > 0) {
+            if (!player.playWhenReady) player.play()
+        } else {
+            transport("play")
+        }
+    }
+
+    /**
+     * 单曲菜单的「K 歌」：这首排到下一首并马上切过去，队列其余不动；正在放的就是它时只管接着放，
+     * 队列是空的直接起播。
+     */
+    fun singNow(song: Song) {
+        if (base.value.current?.key == song.key) {
+            ensurePlaying()
+            return
+        }
+        val track = canonicalForSong(song)
+        viewModelScope.launch {
+            playNextMutex.withLock {
+                val player = awaitController()
+                restoreJob?.await()
+                if (player == null || controller !== player || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+                    message("播放器尚未就绪，请稍后再试")
+                    return@withLock
+                }
+                val state = base.value
+                if (state.queue.isEmpty() && player.mediaItemCount == 0) {
+                    val generation = beginPlaybackStart()
+                    startTrack(track, listOf(track), null, openPlayer = false, origin = null, emptyQueueId = state.queueId, generation = generation)
+                    return@withLock
+                }
+                val keys = track.sources.map { it.song.key }.toSet() + song.key
+                val sleeping = dormant
+                if (sleeping != null && player.mediaItemCount == 0) {
+                    // 从磁盘接上的队列还没装进播放器：先装队列再跳，装队列那一下会把位置盖回原来那首。
+                    // 改成插进休眠队列，按恢复的路子先解析这一首、一次装好
+                    val existing = sleeping.songs.indexOfFirst { it.key in keys }
+                    val at = if (existing >= 0) existing else sleeping.index + 1
+                    if (existing < 0) {
+                        val tracks = (state.canonicalQueue.takeIf { state.queue === sleeping.songs && it.size == sleeping.songs.size }
+                            ?: sleeping.songs.map(::canonicalForSong)).toMutableList().apply { add(at, track) }
+                        val songs = sleeping.songs.toMutableList().apply { add(at, preferredSong(track)) }
+                        dormant = sleeping.copy(songs = songs)
+                        base.update { it.copy(queue = songs, canonicalQueue = tracks) }
+                    }
+                    watchResume(launchResume(at, 0L))
+                    return@withLock
+                }
+                // 马上就切过去，不报「已安排下一首播放」
+                if (!editPlayNext(player, listOf(track), announce = false)) return@withLock
+                // 刚插进去时控制器缓存的可用命令里还没有「下一首」，seekToNextMediaItem 会被静默丢掉；按下标跳
+                val target = base.value.queue.indexOfFirst { it.key in keys }
+                if (target < 0) return@withLock
+                state.current?.let { PlayReportHub.userAction(it.source, PlayEndReason.ChangeQueue) }
+                player.seekTo(target, 0)
+                player.play()
+            }
+        }
+    }
+
     fun playSongNext(song: Song) = playSongsNext(listOf(song))
 
     fun playSongsNext(songs: List<Song>) = playTracksNext(songs.map(::canonicalForSong), originForQueue(songs))
@@ -6486,7 +6561,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun editPlayNext(player: MediaController, requested: List<CanonicalTrack>, started: Boolean = false): Boolean {
+    private fun editPlayNext(
+        player: MediaController,
+        requested: List<CanonicalTrack>,
+        started: Boolean = false,
+        announce: Boolean = true,
+    ): Boolean {
         if (!player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
             message("播放器尚未就绪，请稍后再试")
             return false
@@ -6534,6 +6614,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             base.update { it.copy(queue = songs, canonicalQueue = tracks) }
         }
+        if (!announce) return true
         val text = when {
             started && picks.isEmpty() -> "已播放「${state.queue[current].title}」"
             started -> "已开始播放所选 ${picks.size + 1} 首"
@@ -6547,6 +6628,60 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 一首接到播放队列末尾（滑动的「加到播放队列」）；队列空着就直接放，已经在队列里只提示。 */
     fun addToQueue(song: Song) = enqueueSongs(listOf(song))
+
+    /** 电视点歌台的搜索：聚合搜索跑完拿最终分组，不动搜索页的状态。 */
+    suspend fun searchForKaraoke(query: String): List<CanonicalTrack> {
+        val providers = enabledProviders()
+        if (providers.isEmpty()) return emptyList()
+        var groups = emptyList<CanonicalTrack>()
+        searchEngine.search(query, providers).collect { update ->
+            when (update) {
+                is SearchUpdate.Groups -> groups = update.groups
+                is SearchUpdate.FromCache -> groups = update.groups
+                is SearchUpdate.Completed -> if (update.groups.isNotEmpty()) groups = update.groups
+                else -> Unit
+            }
+        }
+        return groups
+    }
+
+    /** 点歌台点「唱过」里的一首，同 [orderTrack]。 */
+    fun orderSong(song: Song, next: Boolean): String = orderTrack(canonicalForSong(song), next)
+
+    /**
+     * 点歌台点歌：[next] 时顶到下一首，否则接到队尾。已经在队列后面的，顶歌就挪到下一首、点歌只提示；
+     * 已经唱过（在当前这首前面）的从原位置移出再接上。返回给手机看的话。
+     */
+    fun orderTrack(track: CanonicalTrack, next: Boolean): String {
+        val state = base.value
+        val title = track.title
+        val keys = track.sources.mapTo(mutableSetOf()) { it.song.key }
+        val current = state.queue.indexOfFirst { it.key == state.current?.key }
+        var at = state.queue.indexOfFirst { it.key in keys }
+        if (at < 0) at = state.canonicalQueue.indexOfFirst { it.id == track.id }
+        if (at >= 0 && at == current) return "「$title」正在唱"
+        if (at > current) {
+            if (!next) return "「$title」已经点过了"
+            moveQueueItemNext(at, state.queue[at].key)
+            return "「$title」顶到下一首"
+        }
+        // 唱过的：先从前面移出来，再按新点的放
+        if (at >= 0) removeQueueIndex(at, state.queue[at].key) ?: return "「$title」排不进去，请稍后再试"
+        if (next) {
+            playTracksNext(listOf(track))
+            return "「$title」顶到下一首"
+        }
+        val player = controller
+        if (player == null || base.value.queue.isEmpty()) {
+            playTrack(track, openPlayer = false)
+            return "已点「$title」"
+        }
+        materializeDormant(player)
+        val song = preferredSong(track)
+        player.addMediaItem(mediaItem(song))
+        base.value = base.value.copy(queue = base.value.queue + song, canonicalQueue = base.value.canonicalQueue + track)
+        return "已点「$title」"
+    }
 
     /**
      * 播放队列里移出第 [index] 首（[songKey] 给了就按它核对，位置变了按歌找回）。正在放的这首不能移：
@@ -6693,6 +6828,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _settingsReady.first { it }
             // 直接复用 UI 的 100ms 本地时钟，不读取 MediaSession 最长三秒才推送的快照。
             position.collect(lyricon::updatePosition)
+        }
+    }
+
+    private fun startSuperLyric() {
+        val publisher = superLyric ?: return
+        viewModelScope.launch {
+            _settingsReady.first { it }
+            combine(base, settingsState) { ui, settings ->
+                val song = ui.current
+                SuperLyricTrackInput(
+                    song = song,
+                    durationMs = ui.duration,
+                    lyricsRaw = ui.lyrics,
+                    lyricsReady = song != null && ui.lyricsKey == song.key,
+                    lyricText = settings.lyricText,
+                    subline = settings.lyricStage.subline,
+                    enabled = settings.superLyricEnabled,
+                )
+            }.distinctUntilChanged().collectLatest { input ->
+                publisher.update(input)
+            }
         }
     }
 
@@ -9030,6 +9186,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLyriconProviderEnabled(value: Boolean) = viewModelScope.launch { app.settings.lyriconProviderEnabled(value) }
     fun setLyriconSubscriberEnabled(value: Boolean) = viewModelScope.launch { app.settings.lyriconSubscriberEnabled(value) }
+    fun setSuperLyricEnabled(value: Boolean) = viewModelScope.launch { app.settings.superLyricEnabled(value) }
     fun setRhythmIntensity(value: RhythmIntensity) = viewModelScope.launch { app.settings.rhythmIntensity(value) }
     fun setCoverShape(value: CoverShapeChoice) = viewModelScope.launch { app.settings.coverShape(value) }
     fun setTvAmbientClock(value: Boolean) = viewModelScope.launch { app.settings.tvAmbientClock(value) }
@@ -9971,6 +10128,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout(providerId: String = settingsState.value.provider) = viewModelScope.launch {
+        app.repository.onLogout(providerId)
         resolver.clearCache()
         searchEngine.clearCache()
         app.settings.cookie(providerId, "")
@@ -10755,6 +10913,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         mediaOutputRoute.close()
         runCatching { connectivityManager?.unregisterNetworkCallback(qualityNetworkCallback) }
         lyricon.destroy()
+        superLyric?.destroy()
         progressJob?.cancel()
         aggregateSearchJob?.cancel()
         collectionSearchJob?.cancel()

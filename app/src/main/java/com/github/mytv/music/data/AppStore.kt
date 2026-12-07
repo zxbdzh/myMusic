@@ -484,6 +484,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val playbackIslandModeKey = stringPreferencesKey("playback_island_mode")
     private val lyriconProviderEnabledKey = booleanPreferencesKey("lyricon_provider_enabled")
     private val lyriconSubscriberEnabledKey = booleanPreferencesKey("lyricon_subscriber_enabled")
+    private val superLyricEnabledKey = booleanPreferencesKey("superlyric_enabled")
     /** Apple Music 匿名歌词走第三方中转（zarz / paxsenix / AMLL）的总开关。 */
     private val thirdPartyLyricsKey = booleanPreferencesKey("third_party_lyrics")
     /** 原平台无词或缺封面时，查询 LRCLIB / Apple 公开搜索。 */
@@ -606,6 +607,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             playbackIslandMode = values[playbackIslandModeKey].toPlaybackIslandMode(),
             lyriconProviderEnabled = values[lyriconProviderEnabledKey] ?: true,
             lyriconSubscriberEnabled = values[lyriconSubscriberEnabledKey] ?: false,
+            superLyricEnabled = values[superLyricEnabledKey] ?: false,
             rhythmIntensity = values[rhythmIntensityKey].toRhythmIntensity(),
             hapticStrength = values[hapticStrengthKey].toHapticStrength(),
             coverShape = values[coverShapeKey].toCoverShapeChoice(),
@@ -727,6 +729,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     }
     suspend fun lyriconProviderEnabled(value: Boolean) = context.dataStore.edit { it[lyriconProviderEnabledKey] = value }
     suspend fun lyriconSubscriberEnabled(value: Boolean) = context.dataStore.edit { it[lyriconSubscriberEnabledKey] = value }
+    suspend fun superLyricEnabled(value: Boolean) = context.dataStore.edit { it[superLyricEnabledKey] = value }
     suspend fun rhythmIntensity(value: RhythmIntensity) = context.dataStore.edit { it[rhythmIntensityKey] = value.name }
     suspend fun hapticStrength(value: HapticStrength) = context.dataStore.edit { it[hapticStrengthKey] = value.name }
     suspend fun coverShape(value: CoverShapeChoice) = context.dataStore.edit { it[coverShapeKey] = value.name }
@@ -1446,6 +1449,8 @@ data class AppSettings(
     /** 词幕 Provider 默认开；Subscriber 只在用户主动打开后连接。两项都只存在本机。 */
     val lyriconProviderEnabled: Boolean = true,
     val lyriconSubscriberEnabled: Boolean = false,
+    /** SuperLyric 默认关，避免和词幕同时显示两份状态栏歌词。 */
+    val superLyricEnabled: Boolean = false,
     val rhythmIntensity: RhythmIntensity = RhythmIntensity.Standard,
     val hapticStrength: HapticStrength = HapticStrength.Standard,
     val coverShape: CoverShapeChoice = CoverShapeChoice.Random,

@@ -342,6 +342,7 @@ private fun PhoneShortTopBar(
             ToolbarLyricsButton(on = false, onToggle = onLyricsMode)
             ToolbarQueueButton(onOpenQueue)
             ToolbarSleepButton(sleep, onOpenTimer)
+            com.github.mytv.music.ui.karaoke.ToolbarVocalButton(compact = true)
             MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
         }
     }
@@ -635,6 +636,7 @@ private fun PhoneControls(
                     ToolbarLyricsButton(on = false, onToggle = onLyricsMode)
                     ToolbarQueueButton(onOpenQueue)
                     ToolbarSleepButton(sleep, onOpenTimer)
+                    com.github.mytv.music.ui.karaoke.ToolbarVocalButton()
                     ToolbarSourceButton(onOpenSource)
                     MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
                 }
@@ -772,11 +774,13 @@ private fun PhoneLyricsPage(
                             onPrevious = { onSkip(-1) },
                             onPlayPause = { actions.transport("play") },
                             onNext = { onSkip(1) },
-                            size = TransportGroupSize.Compact,
+                            // 工具栏多了伴唱一项：两侧收窄，360dp 宽的手机上一行放得下
+                            size = TransportGroupSize.Compact.copy(sideWidth = 44.dp),
                         )
                         PlayerToolbar {
                             ToolbarLyricsButton(on = true, onToggle = onLyricsMode)
                             ToolbarQueueButton(onOpenQueue)
+                            com.github.mytv.music.ui.karaoke.ToolbarVocalButton(compact = true)
                         }
                     }
                 }

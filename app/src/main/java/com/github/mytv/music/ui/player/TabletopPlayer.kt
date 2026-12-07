@@ -200,6 +200,7 @@ internal fun TabletopPlayer(
                         if (shown == TabletopTop.Lyrics) ToolbarAnimationButton(stage.onOpenSheet)
                         ToolbarQueueButton(onOpenQueue)
                         ToolbarSleepButton(sleep, onOpenTimer)
+                        com.github.mytv.music.ui.karaoke.ToolbarVocalButton(compact = true)
                         ToolbarSourceButton(onOpenSource)
                         MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
                     }

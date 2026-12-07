@@ -28,6 +28,10 @@ The vendored Go source is retained as the reference for the Kotlin native port i
 
 `QQProvider.kt` sends the Web `musicu.fcg` / `music.vkey.GetVkey` request with the account `uin` in both `comm` and `param`, plus `g_tk` / `g_tk_new_20200303` derived from `qm_keyst` (or `qqmusic_key`). A request body with `uin=0` is kept only for anonymous access; sending it alongside a logged-in cookie makes QQ treat the request as anonymous and caps playback at 128 kbps. This request contract follows SPlayer-Next's QQ Music authentication fixes (`electron/main/apis/qqmusic/modules/song_url.ts`, commits `e417cd42c48fd0f76e1fd41834973bd977d34817` and `485b9918c4bf38e12df68213294e129eafe6499e`) and the credential fields documented by `L-1124/QQMusicApi`. No source code from those projects is bundled here.
 
+### QQ Music desktop search
+
+`QQProvider.kt` searches songs, albums and artists through `POST https://u.y.qq.com/cgi-bin/musicu.fcg` with `music.search.SearchCgiService` / `DoSearchForQQMusicDesktop`. The request field names, desktop `comm` values and 37-character `searchid` shape were cross-checked against LX Music Desktop's `src/renderer/utils/musicSdk/tx/musicSearch.js` and MergeMusic's `backend/search.py`; no source code from those projects is bundled here.
+
 ### Spotify additions beyond the vendored Go reference
 
 `SpotifyProvider.kt` carries two things the vendored `spotify/` package does not have, both recovered from Spotify's own web player rather than from music-lib:
@@ -440,6 +444,14 @@ These features were written from the mods' public descriptions only; none of the
 - Usage: the Provider SDK publishes myMusic's current song, timed and word-by-word lyrics, translation and playback position to Lyricon; the Subscriber SDK receives the active player's corresponding state. Integration follows the official documentation at https://tomakino.github.io/lyricon/zh-cn/developer/provider/ and https://tomakino.github.io/lyricon/zh-cn/developer/subscriber/.
 - Distribution: the SDK AARs and their lyric model dependency are resolved from Maven Central and packaged by Gradle. No upstream source files, images or other assets are vendored in this repository. The Android 6.0–8.0 no-op behaviour is provided by the SDK; the Binder / SharedMemory bridge requires Android 8.1 or later.
 
+## SuperLyric / SuperLyricApi
+
+- Upstream: https://github.com/HChenX/SuperLyric and https://github.com/HChenX/SuperLyricApi
+- Version: SuperLyricApi 4.0
+- License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later in the source headers; the repository metadata lists LGPL-2.1), https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+- Usage: the official Publisher API sends myMusic's current song, full timed and word-by-word lyrics, translation and phonetic text to the locally installed SuperLyric service. Playback state and progress are read from the system MediaSession by SuperLyric.
+- Distribution: the AAR is resolved from JitPack and packaged by Gradle. No upstream source files, images or other assets are vendored in this repository. The AAR declares `minSdk 26`; myMusic keeps `minSdk 23`, allows the library only during manifest merge, and does not load the publisher on Android 6.0–7.x.
+
 ## Media3 FLAC decoder extension
 
 - Upstream: https://github.com/androidx/media (`libraries/decoder_flac`, tag 1.11.1)
@@ -454,6 +466,20 @@ These features were written from the mods' public descriptions only; none of the
 - License: Xiph BSD 3-Clause (`COPYING.Xiph` in the vendored tree). Headers under `src/share/` used by libFLAC are LGPL-2.1 (`COPYING.LGPL`); the full license texts are shipped alongside the source.
 - Location: `lib-decoder-flac/src/main/jni/libflac`
 - Usage: software FLAC decoder behind the Media3 extension above. Local changes: encoder sources are excluded from the CMake target (decoder only), and `_FILE_OFFSET_BITS=32` is defined because minSdk 23's 32-bit bionic only declares `fseeko64` from API 24.
+
+## ONNX Runtime
+
+- Upstream: https://github.com/microsoft/onnxruntime (Android package `com.microsoft.onnxruntime:onnxruntime-android` 1.22.0)
+- License: MIT License
+- Location: `lib-separation/src/main/jni/include/onnxruntime_c_api.h` (header taken from the AAR); the runtime library itself is not bundled.
+- Usage: K 歌「本机分离」. When the user downloads the component, the app fetches only `jni/<abi>/libonnxruntime.so` from the published AAR and loads it at runtime through `lib-separation`'s JNI bridge (`OrtGetApiBase`).
+
+## Spleeter (2stems model) / sherpa-onnx
+
+- Upstream model: https://github.com/deezer/spleeter (MIT License, © Deezer); ONNX conversion `sherpa-onnx-spleeter-2stems-fp16` by k2-fsa (https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-fp16).
+- Upstream code: https://github.com/k2-fsa/sherpa-onnx (`sherpa-onnx/csrc/offline-source-separation-spleeter-impl.h`), Apache License 2.0
+- Location: `app/src/main/java/com/github/mytv/music/playback/karaoke/SpleeterDsp.kt`
+- Usage: the two model files are downloaded on demand, not bundled. `SpleeterDsp` ports sherpa-onnx's pre/post-processing (44.1 kHz, n_fft 4096, hop 1024, 1024-bin magnitude input in 512-frame chunks, soft mask v²/(v²+a²), inverse STFT). Local changes: chunks are streamed instead of expanding the whole song's spectrum, and the two channels' vocals are summed to mono.
 
 ## Music platform brand marks
 

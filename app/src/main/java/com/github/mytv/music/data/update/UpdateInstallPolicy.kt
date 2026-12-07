@@ -41,6 +41,11 @@ object UpdateInstallPolicy {
         else -> "安装失败${message.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty()}"
     }
 
+    fun sha256(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
     /** 当前安装包与已安装版本的证书摘要；空列表表示系统没有给出可比较的证书。 */
     fun signatureDigests(info: PackageInfo): List<String> {
         val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -58,10 +63,5 @@ object UpdateInstallPolicy {
     fun sameSignatures(current: PackageInfo, archive: PackageInfo): Boolean {
         val installed = signatureDigests(current)
         return installed.isNotEmpty() && installed == signatureDigests(archive)
-    }
-
-    fun sha256(bytes: ByteArray): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-        return digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 }

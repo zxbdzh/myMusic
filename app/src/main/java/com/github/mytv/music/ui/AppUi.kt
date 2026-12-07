@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -238,12 +239,18 @@ class MusicActions(private val model: MusicViewModel) {
     fun moveQueueItemNext(index: Int, songKey: String) = model.moveQueueItemNext(index, songKey)
     fun playSongNext(song: Song) = model.playSongNext(song)
     fun playSongsNext(songs: List<Song>) = model.playSongsNext(songs)
+    fun singNow(song: Song) = model.singNow(song)
+    fun ensurePlaying() = model.ensurePlaying()
     fun playTracksNext(tracks: List<CanonicalTrack>) = model.playTracksNext(tracks)
     /** 一首接到队列末尾（滑动的「加到播放队列」）。 */
     fun addToQueue(song: Song) = model.addToQueue(song)
     /** 播放队列移出一首；正在放的不能移，返回 null。返回值交给 [restoreQueueItem] 撤销。 */
     fun removeQueueIndex(index: Int, songKey: String? = null): QueueRemoval? = model.removeQueueIndex(index, songKey)
     fun restoreQueueItem(removal: QueueRemoval) = model.restoreQueueItem(removal)
+    /** 电视点歌台：聚合搜索、点歌（[next] 是顶歌），返回给手机看的话。 */
+    suspend fun searchForKaraoke(query: String): List<CanonicalTrack> = model.searchForKaraoke(query)
+    fun orderTrack(track: CanonicalTrack, next: Boolean): String = model.orderTrack(track, next)
+    fun orderSong(song: Song, next: Boolean): String = model.orderSong(song, next)
     /** 播放进度（每 100ms），只在需要画进度的叶子里读，见 MusicViewModel.position。 */
     val position: kotlinx.coroutines.flow.StateFlow<Long> get() = model.position
     fun clearQueue() = model.clearQueue()
@@ -347,6 +354,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun setFloatingLyricsFontScale(value: Float) = model.setFloatingLyricsFontScale(value)
     fun setLyriconProviderEnabled(value: Boolean) = model.setLyriconProviderEnabled(value)
     fun setLyriconSubscriberEnabled(value: Boolean) = model.setLyriconSubscriberEnabled(value)
+    fun setSuperLyricEnabled(value: Boolean) = model.setSuperLyricEnabled(value)
     fun setRhythmIntensity(value: com.github.mytv.music.data.RhythmIntensity) = model.setRhythmIntensity(value)
     fun setCoverShape(value: com.github.mytv.music.data.CoverShapeChoice) = model.setCoverShape(value)
     fun setTvAmbientClock(value: Boolean) = model.setTvAmbientClock(value)
@@ -781,6 +789,7 @@ fun ConfirmDialog(
     danger: Boolean = false,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    dismissLabel: String = "取消",
 ) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
@@ -794,7 +803,7 @@ fun ConfirmDialog(
                 Text(confirmLabel, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(CircleShape)) { Text(dismissLabel) } },
     )
 }
 
@@ -892,7 +901,11 @@ fun TrackActionsSheet(
                     browsable && song.album.isNotBlank() &&
                         com.github.mytv.music.aggregate.TrackNormalizer.keyOf(song.album) != com.github.mytv.music.aggregate.TrackNormalizer.keyOf(hideAlbum)
                 }?.let { SheetRow(Icons.Filled.Album, "查看专辑：${song.album}", false, it) }
-                val rows = listOf(SheetRow(Icons.Filled.QueuePlayNext, "下一首播放", false, onPlayNext)) + artistRows + listOfNotNull(
+                // 「K 歌」：排到下一首、切过去、进 K 歌页（入口由导航层挂上，直播不给）
+                val singRow = com.github.mytv.music.ui.karaoke.KaraokeUi.singSong?.takeIf { !song.isLive }?.let { sing ->
+                    SheetRow(Icons.Filled.Mic, "K 歌", false, action = { sing(song) })
+                }
+                val rows = listOfNotNull(SheetRow(Icons.Filled.QueuePlayNext, "下一首播放", false, onPlayNext), singRow) + artistRows + listOfNotNull(
                     albumRow,
                     onCollect?.let { SheetRow(Icons.Filled.FavoriteBorder, "收藏到账号", false, it) },
                     onRematch?.let { SheetRow(Icons.Filled.FindReplace, "换一个匹配", false, it) },

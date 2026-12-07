@@ -123,6 +123,7 @@ data class TransportGroupSize(
  * 不支持固定段宽、动画间距和中段单独变形，窄屏上还可能把上一首 / 下一首藏进菜单。
  *
  * @param playFocusRequester 电视上让播放段拿初始焦点。
+ * @param leadIcon 左段图标和读屏文案可换（K 歌页是「重唱」「切歌」）。
  */
 @Composable
 fun TransportButtonGroup(
@@ -133,6 +134,10 @@ fun TransportButtonGroup(
     modifier: Modifier = Modifier,
     size: TransportGroupSize = TransportGroupSize.Phone,
     playFocusRequester: FocusRequester? = null,
+    leadIcon: ImageVector = Icons.Filled.SkipPrevious,
+    leadLabel: String = "上一首",
+    trailIcon: ImageVector = Icons.Filled.SkipNext,
+    trailLabel: String = "下一首",
 ) {
     val motion = MaterialTheme.motionScheme
     val leadSource = remember { MutableInteractionSource() }
@@ -163,8 +168,8 @@ fun TransportButtonGroup(
                 container = secondary,
                 content = onSecondary,
                 interaction = leadSource,
-                modifier = Modifier.semantics { contentDescription = "上一首" },
-            ) { Icon(Icons.Filled.SkipPrevious, null, Modifier.size(size.iconSize)) }
+                modifier = Modifier.semantics { contentDescription = leadLabel },
+            ) { Icon(leadIcon, null, Modifier.size(size.iconSize)) }
             CookiePlayButton(
                 playing = playing,
                 onClick = onPlayPause,
@@ -179,8 +184,8 @@ fun TransportButtonGroup(
                 container = secondary,
                 content = onSecondary,
                 interaction = trailSource,
-                modifier = Modifier.semantics { contentDescription = "下一首" },
-            ) { Icon(Icons.Filled.SkipNext, null, Modifier.size(size.iconSize)) }
+                modifier = Modifier.semantics { contentDescription = trailLabel },
+            ) { Icon(trailIcon, null, Modifier.size(size.iconSize)) }
         },
         modifier = modifier,
     ) { measurables, constraints ->
@@ -406,7 +411,7 @@ fun PlayerToolbar(
     )
 }
 
-/** 工具栏里的普通图标项。[selected] 时图标染主色，不铺底色（歌词页里的“歌词”）。 */
+/** 工具栏里的普通图标项。[selected] 时图标染主色，不铺底色（歌词页里的“歌词”）；[tint] 给了就用它（录音中的红色）。 */
 @Composable
 fun ToolbarIconButton(
     icon: ImageVector,
@@ -414,6 +419,7 @@ fun ToolbarIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
+    tint: Color = Color.Unspecified,
 ) {
     Surface(
         onClick = onClick,
@@ -426,7 +432,11 @@ fun ToolbarIconButton(
             },
         shape = CircleShape,
         color = Color.Transparent,
-        contentColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        contentColor = when {
+            tint != Color.Unspecified -> tint
+            selected -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurface
+        },
     ) {
         Box(contentAlignment = Alignment.Center) { Icon(icon, null) }
     }

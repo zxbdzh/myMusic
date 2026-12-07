@@ -50,7 +50,7 @@ class ShareResourcesTest {
     @Test
     fun playerStageKeepsShareAndCommentEntries() {
         // 同步官方时这里容易二选一：分享入口和评论入口必须同时传到播放页子树。
-        val providers = locate("src/main/java/com/mytv/mymusic/ui/player/PlayerScreen.kt").readText()
+        val providers = locate("src/main/java/com/github/mytv/music/ui/player/PlayerScreen.kt").readText()
             .substringAfter("val stageCover =").substringBefore("when {")
         assertTrue(providers.contains("LocalShareLyricsRequest provides"))
         assertTrue(providers.contains("LocalPlayerComments provides"))

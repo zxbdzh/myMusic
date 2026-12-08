@@ -66,8 +66,8 @@ class WallOrderTest {
         // 序列第 0 位是队列第 1 首，第 1 位是队列第 3 首
         assertEquals(0, field.songAt(0, 0, 0))
         assertEquals(2, field.songAt(0, 0, 1))
-        // 平铺到第二圈又回到序列开头
-        assertEquals(0, field.songOf(2))
+        // 序列用完之后多出来的位空着，不再回到序列开头
+        assertEquals(-1, field.songOf(2))
     }
 
     @Test

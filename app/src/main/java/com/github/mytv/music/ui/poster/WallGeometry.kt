@@ -338,22 +338,45 @@ internal sealed interface WallField {
     fun isEdgeGhost(v: Int): Boolean = false
 
     /**
-     * 普通墙：cols × rows 块组成一个重复单元，向四周无限平铺，单元里多出来的位从第 1 首接着循环。
-     * 块坐标为负也按周期取模。[n] 为 0 时整面墙为空。
+     * 普通墙：cols × rows 块组成整整一面墙，队列从头铺到尾，铺完为止——不再循环铺同一批封面，
+     * 所以每首歌在墙上只有一份。块坐标超出这个范围的、单元里序号超过 [n] 的位都是空的（不画），
+     * 墙到这里就结束；[n] 为 0 时整面墙为空。
+     * 类名沿用旧的（它原来是无限平铺的重复单元），现在的 cols × rows 就是墙的全部。
      * [order] 是显示序列（第 k 位坐队列里的第几首），开着“隐藏重复录音”时比 n 短。
      */
     data class Looping(val n: Int, val cols: Int, val rows: Int, val order: List<Int>? = null) : WallField {
         override val songs: Int get() = n
 
-        /** 单元里第 [index] 位坐队列里的第几首。 */
-        fun songOf(index: Int): Int = order?.let { it[index.mod(it.size)] } ?: (index % n)
+        /** 单元里第 [index] 位坐队列里的第几首；超过 [n] 的位没人坐，返回 -1。 */
+        fun songOf(index: Int): Int =
+            if (index in 0 until n) order?.getOrNull(index) ?: index else -1
+
+        /** 这一位在单元里的序号；块在墙外（坐标超出 cols × rows）返回 -1。 */
+        private fun unitIndexOf(bx: Int, by: Int, slot: Int): Int =
+            if (bx in 0 until cols && by in 0 until rows) (by * cols + bx) * WallLayout.SLOTS + slot else -1
 
         override fun positionAt(bx: Int, by: Int, slot: Int): Int =
-            if (n <= 0) -1 else ((by.mod(rows) * cols + bx.mod(cols)) * WallLayout.SLOTS + slot) % n
+            unitIndexOf(bx, by, slot).let { if (it < n) it else -1 }
 
         override fun songAt(bx: Int, by: Int, slot: Int): Int {
             val p = positionAt(bx, by, slot)
             return if (p < 0) -1 else songOf(p)
+        }
+
+        /** 显示序列第 [i] 位坐在哪一格；超出墙的范围返回 null。 */
+        fun posOfPosition(i: Int): SlotPos? {
+            if (i !in 0 until n) return null
+            val block = i / WallLayout.SLOTS
+            // 墙装不下这么多块时（构造方给错了 cols × rows）宁可不给位置，也不要指到墙外
+            if (block >= cols * rows) return null
+            return SlotPos(block % cols, block / cols, i % WallLayout.SLOTS)
+        }
+
+        /** 队列第 [song] 首在墙上的位置；被去重藏起来的那首不在序列里，返回 null。 */
+        fun posOfSong(song: Int): SlotPos? {
+            if (order == null) return posOfPosition(song)
+            val i = order.indexOf(song)
+            return if (i < 0) null else posOfPosition(i)
         }
     }
 
@@ -531,7 +554,7 @@ internal const val GHOST_RINGS = 1
 /** 新墙占位格的透明度：紧接队尾的那一格最明显，之后线性淡到 0（占位场的边）。 */
 internal const val GHOST_NEAR = 0.55f
 
-/** 普通墙的重复单元：ceil(N/12) 块，偏横向。 */
+/** 普通墙有多少块、怎么排：ceil(N/12) 块铺成 cols × rows，偏横向。 */
 internal fun fieldFor(n: Int, order: List<Int>? = null): WallField.Looping {
     val count = order?.size ?: n
     val blocks = max(1, ceil(count / WallLayout.SLOTS.toDouble()).toInt())
@@ -654,50 +677,17 @@ internal class WallScene(
     }
 
     /**
-     * 这首歌离屏幕点 [screen]（相对镜头 [cam]）最近的一份。普通墙按重复单元精确找：一首歌每隔 [WallField.Looping.cols]
-     * 块 / [WallField.Looping.rows] 块出现一次，块里的版式随块坐标换模板，所以对单元里每个坐这首歌的位取离查询点最近的那个重复。
-     * 不能只在中心块周围几块里找——墙拖远以后那几块里可能一份都没有，切歌跟随、“定位”就会找不到。
-     * 听歌模式每首只有一份，直接算位置；占位格、越界和没有这首歌时返回 null。
+     * 歌曲所在格的查询。普通墙每首只有一份，听歌模式每首也只有一份，直接按队列下标反查；
+     * 占位格、越界和没有这首歌时返回 null。
      */
-    fun nearestCopy(song: Int, cam: WallPoint, screen: WallPoint): SlotPos? {
+    fun nearestCopy(song: Int): SlotPos? {
+        if (song < 0) return null
         val f = field
-        if (f is WallField.Expanding) return if (song >= 0) f.posOfSong(song) else null
-        if (f is WallField.FeedBand) return if (song >= 0) f.posOfSong(song) else null
-        val looping = f as? WallField.Looping ?: return null
-        val n = looping.n
-        if (n <= 0 || song < 0) return null
-        val wx = cam.x + screen.x
-        val wy = cam.y + screen.y
-        val cols = looping.cols
-        val rows = looping.rows
-        val unitW = cols * metrics.blockWidth
-        val unitH = rows * metrics.blockHeight
-        val unitSlots = cols * rows * WallLayout.SLOTS
-        var best: SlotPos? = null
-        var bd = Float.POSITIVE_INFINITY
-        // 重复单元里坐这首歌的位：单元第 index 位坐的是序列第 index % n 首，序列再映射成队列下标
-        for (index in 0 until unitSlots) {
-            if (looping.songOf(index) != song) continue
-            val block = index / WallLayout.SLOTS
-            val slot = index % WallLayout.SLOTS
-            val c = block % cols
-            val r = block / cols
-            // 这个位每隔一个重复单元出现一次。块内位置（模板、镜像随块坐标变）最多偏出一格，所以取查询点所在的那个
-            // 重复和前后各一个，最近的一份一定在这三个里
-            val m0 = floor((wx - c * metrics.blockWidth) / unitW).toInt()
-            val k0 = floor((wy - r * metrics.blockHeight) / unitH).toInt()
-            for (dk in -1..1) for (dm in -1..1) {
-                val bx = c + (m0 + dm) * cols
-                val by = r + (k0 + dk) * rows
-                val w = world(bx, by, rectsOf(bx, by)[slot])
-                val d = hypot(w.centerX - wx, w.centerY - wy)
-                if (d < bd) {
-                    bd = d
-                    best = SlotPos(bx, by, slot)
-                }
-            }
+        return when (f) {
+            is WallField.Expanding -> f.posOfSong(song)
+            is WallField.FeedBand -> f.posOfSong(song)
+            is WallField.Looping -> f.posOfSong(song)
         }
-        return best
     }
 
     /** 方向键第一下：选离可用区中心最近的一格（有折痕时是大卡那一段的中心，一般就是大卡）。 */
@@ -741,11 +731,11 @@ internal class WallScene(
     }
 
     /**
-     * 听歌模式：铺满整屏、不露空边时镜头能去的范围。
+     * 铺满整屏、不露空边时镜头能去的范围。
      * - 老带子：左边到第一块，右边到最后一个占位格所在的块；带子比屏幕矮时上下居中，比屏幕窄时贴左。
      * - 四向占位场：环 0..[WallField.Expanding.ghostRing] 围成的方块，视野四边都夹在这块里面，
      *   拖到边就是墙的尽头，不会拖进没有格子的空白。
-     * 普通墙无边，返回 null。
+     * - 普通墙：整面墙就是 cols × rows 块，同样夹在墙内；墙比屏幕小时居中，不至于只在角上留一块。
      */
     fun fillRange(viewport: WallViewport): WallBounds? = when (val f = field) {
         is WallField.FeedBand -> {
@@ -771,13 +761,23 @@ internal class WallScene(
             // 场比屏幕还小时照样不能倒转：lo > hi 时上下限都收成同一侧
             WallBounds(x0, max(x0, x1 - viewport.width), y0, max(y0, y1 - viewport.height))
         }
-        else -> null
+        is WallField.Looping -> {
+            // 墙的尽头就是队列铺完的那一块；墙比屏幕小时让它居中（两端收成同一个值）
+            val w = f.cols * metrics.blockWidth - viewport.width
+            val h = f.rows * metrics.blockHeight - viewport.height
+            WallBounds(
+                if (w > 0f) 0f else w / 2,
+                if (w > 0f) w else w / 2,
+                if (h > 0f) 0f else h / 2,
+                if (h > 0f) h else h / 2,
+            )
+        }
     }
 
-    /** 拖动、甩动和漂移的边界：铺满范围再四周放宽一个格距；四向占位场不放宽，边就是墙边。 */
+    /** 拖动、甩动和漂移的边界：铺满范围再四周放宽一个格距；有边的墙（占位场、普通墙）不放宽，边就是墙边。 */
     fun bounds(viewport: WallViewport): WallBounds? {
         val f = fillRange(viewport) ?: return null
-        if (field is WallField.Expanding) return f
+        if (field is WallField.Expanding || field is WallField.Looping) return f
         val m = metrics.pitch
         return WallBounds(f.x0 - m, f.x1 + m, f.y0 - m, f.y1 + m)
     }

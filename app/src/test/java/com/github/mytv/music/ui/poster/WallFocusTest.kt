@@ -59,8 +59,10 @@ class WallFocusTest {
     @Test
     fun slotAtHitsEveryTileCentreAndMissesGaps() {
         for (m in WallMetrics.entries) {
-            val scene = WallScene(m, fieldFor(30), grown = SlotPos(1, 0, 4))
-            for (by in -1..1) for (bx in -1..2) {
+            // 36 首 = 3 块整，墙上没有空格子
+            val scene = WallScene(m, fieldFor(36), grown = SlotPos(1, 0, 4))
+            // 普通墙只有 3 块宽 1 块高，墙外点不出格子
+            for (by in 0..0) for (bx in 0..2) {
                 val rs = scene.rectsOf(bx, by)
                 for (s in 0 until WallLayout.SLOTS) {
                     val r = scene.world(bx, by, rs[s])
@@ -70,6 +72,8 @@ class WallFocusTest {
                     assertNull(scene.slotAt(WallPoint(r.right + m.gap / 2, r.bottom + m.gap / 2)))
                 }
             }
+            assertNull(scene.slotAt(WallPoint(-m.blockWidth / 2, m.blockHeight / 2)))
+            assertNull(scene.slotAt(WallPoint(3 * m.blockWidth + m.blockWidth / 2, m.blockHeight / 2)))
         }
     }
 
@@ -84,14 +88,12 @@ class WallFocusTest {
     }
 
     @Test
-    fun followTargetIsTheCopyNearestTheScreenCentre() {
+    fun followTargetIsTheOnlyCopyOnTheWall() {
         val scene = WallScene(WallMetrics.Phone, fieldFor(5))
-        val view = WallViewport(360f, 800f, 84f, 92f)
-        assertNull(scene.followTarget(-1, WallPoint(0f, 0f), view))
-        val cam = WallPoint(1000f, 2000f)
-        val p = scene.followTarget(3, cam, view)!!
+        assertNull(scene.followTarget(-1))
+        val p = scene.followTarget(3)!!
         assertEquals(3, scene.songAt(p.bx, p.by, p.slot))
-        assertEquals(p, scene.nearestCopy(3, cam, WallPoint(180f, 400f)))
+        assertEquals(p, scene.nearestCopy(3))
     }
 
     @Test

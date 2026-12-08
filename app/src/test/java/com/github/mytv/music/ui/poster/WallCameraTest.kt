@@ -29,8 +29,10 @@ class WallCameraTest {
         // 电视：一块高 608，比屏幕 540 高；15 首 + 18 个占位格占 3 块，右边到 3 × 912
         assertEquals(WallBounds(0f, 2736f - 960f, 0f, 68f), tvFeed.fillRange(tvView))
         assertEquals(WallBounds(-76f, 2736f - 960f + 76f, -76f, 144f), tvFeed.bounds(tvView))
-        assertNull(WallScene(WallMetrics.Tv, fieldFor(15)).fillRange(tvView))
-        assertNull(WallScene(WallMetrics.Tv, fieldFor(15)).bounds(tvView))
+        // 普通墙也有边：15 首 = 2 块宽 1 块高（1824×608），铺满整屏后的余量就是镜头能走的范围
+        val plain = WallScene(WallMetrics.Tv, fieldFor(15))
+        assertEquals(WallBounds(0f, 1824f - 960f, 0f, 608f - 540f), plain.fillRange(tvView))
+        assertEquals(WallBounds(0f, 864f, 0f, 68f), plain.bounds(tvView))
     }
 
     @Test
@@ -59,8 +61,8 @@ class WallCameraTest {
 
     @Test
     fun centerTargetPutsTheRectInTheMiddleOfTheUsableArea() {
-        val p = SlotPos(-3, 2, 5)
-        val scene = WallScene(WallMetrics.Phone, fieldFor(50), p)
+        val p = SlotPos(3, 2, 5)
+        val scene = WallScene(WallMetrics.Phone, fieldFor(400), p)
         val t = scene.centerTarget(p, phoneView)
         val r = scene.rectAt(p)
         assertEquals(phoneView.width / 2, r.centerX - t.x, 1e-3f)

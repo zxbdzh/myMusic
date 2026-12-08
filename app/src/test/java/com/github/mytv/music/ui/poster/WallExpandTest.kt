@@ -232,18 +232,22 @@ class WallExpandTest {
     fun thePlayingSongIsFoundWhereverItLanded() {
         val f = WallField.Expanding(songs = 40)
         val scene = WallScene(metrics, f)
-        for (i in 0 until 40) assertEquals(f.posOfPosition(i), scene.nearestCopy(i, WallPoint(0f, 0f), WallPoint(0f, 0f)))
-        assertNull(scene.nearestCopy(40, WallPoint(0f, 0f), WallPoint(0f, 0f)))
-        assertNull(scene.nearestCopy(-1, WallPoint(0f, 0f), WallPoint(0f, 0f)))
+        for (i in 0 until 40) assertEquals(f.posOfPosition(i), scene.nearestCopy(i))
+        assertNull(scene.nearestCopy(40))
+        assertNull(scene.nearestCopy(-1))
     }
 
     @Test
-    fun aPlainQueueStillLoopsAndHasNoGhosts() {
-        // 普通队列不平铺占位：拖到哪儿都是循环重复的封面
+    fun aPlainQueueStopsAtTheQueueEnd() {
+        // 普通队列不循环、也不铺占位：墙就一面，队列铺完为止，同一首歌不会同时出现在两处
         val scene = WallScene(metrics, fieldFor(30))
-        val tiles = scene.visibleTiles(WallPoint(-2000f, 1500f), WallViewport(360f, 800f))
+        val tiles = scene.visibleTiles(WallPoint(0f, 0f), WallViewport(4000f, 4000f))
         assertTrue(tiles.isNotEmpty())
         assertTrue(tiles.all { it.song in 0 until 30 })
+        assertEquals(tiles.size, tiles.map { it.song }.toSet().size)
+        // 拖出墙外什么都没有
+        assertTrue(scene.visibleTiles(WallPoint(-9000f, -9000f), WallViewport(360f, 800f)).isEmpty())
+        assertTrue(scene.visibleTiles(WallPoint(9000f, 9000f), WallViewport(360f, 800f)).isEmpty())
     }
 
     @Test

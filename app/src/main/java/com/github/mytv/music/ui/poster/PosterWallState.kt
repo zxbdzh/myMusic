@@ -507,14 +507,17 @@ internal class PosterWallState internal constructor(
         focus = null
         camera.bounds = base.bounds(vp)
         camera.snapTo(WallPoint(0f, 0f))
-        val home = base.followTarget(c.current, camera.position, vp)
+        val home = base.followTarget(c.current)
         if (home != null) {
             val s = base.withGrown(home)
             scene = s
             camera.snapTo(s.centerTarget(home, vp))
         } else {
             scene = base
-            camera.snapTo(initialCamera(c.metrics, vp))
+            // 普通墙现在有边：起始位置按墙的范围夹一下，开局不会露出墙外的背景
+            val start = initialCamera(c.metrics, vp)
+            val b = base.bounds(vp)
+            camera.snapTo(if (b == null) start else WallPoint(clampLoose(start.x, b.x0, b.x1), clampLoose(start.y, b.y0, b.y1)))
         }
         initialized = true
         camera.wake()
@@ -737,8 +740,7 @@ internal class PosterWallState internal constructor(
 
     private fun follow(song: Int, moveFocus: Boolean) {
         val s = scene ?: return
-        val vp = viewport ?: return
-        val p = s.followTarget(song, camera.position, vp) ?: return
+        val p = s.followTarget(song) ?: return
         growAt(p, center = true)
         if (moveFocus && focus != null) focus = p
     }
@@ -750,13 +752,12 @@ internal class PosterWallState internal constructor(
     }
 
     /**
-     * 放大第 [song] 首离屏幕中心最近的那一份并居中：“下一首播放”把这首挪了位，让它在新位置上接着放大，留在眼前。
+     * 放大第 [song] 首并居中：“下一首播放”把这首挪了位，让它在新位置上接着放大，留在眼前。
      * 方向键焦点跟过去；Compose 焦点原来在旧那张卡的按钮上的话，卡换了位置按钮就没了，交回墙。
      */
     fun growSong(song: Int) {
         val s = scene ?: return
-        val vp = viewport ?: return
-        val p = s.followTarget(song, camera.position, vp) ?: return
+        val p = s.followTarget(song) ?: return
         growAt(p, center = true)
         if (focus != null) focus = p
         if (focusInside) requestWallFocus()

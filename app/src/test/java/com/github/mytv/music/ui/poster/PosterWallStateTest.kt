@@ -15,7 +15,7 @@ class PosterWallStateTest {
     private val phoneView = WallViewport(360f, 800f, insetTop = 84f, insetBottom = 92f)
     private val tvView = WallViewport(960f, 540f, insetTop = 80f)
 
-    private fun phone(current: Int, n: Int = 30, follow: Boolean = true, reduceMotion: Boolean = false) = WallConfig(
+    private fun phone(current: Int, n: Int = 300, follow: Boolean = true, reduceMotion: Boolean = false) = WallConfig(
         metrics = WallMetrics.Phone,
         field = fieldFor(n),
         current = current,
@@ -28,7 +28,7 @@ class PosterWallStateTest {
         insetBottom = phoneView.insetBottom,
     )
 
-    private fun tv(current: Int, drift: Boolean = true, n: Int = 30) = WallConfig(
+    private fun tv(current: Int, drift: Boolean = true, n: Int = 300) = WallConfig(
         metrics = WallMetrics.Tv,
         field = fieldFor(n),
         current = current,
@@ -473,7 +473,8 @@ class PosterWallStateTest {
         assertEquals(-1, s.grownIndex)
         assertFalse(s.hasCurrent)
         assertFalse(s.currentGrown)
-        assertEquals(WallPoint(-12f, -88f), s.camera.position)
+        // 普通墙有边：起始位置被夹进墙里（墙从原点块开始铺）
+        assertEquals(WallPoint(0f, 0f), s.camera.position)
         assertTrue(s.composedTiles.any { it.song == 0 && it.pos == SlotPos(0, 0, 0) })
         // 没在放：定位什么也不做
         s.locate()

@@ -123,8 +123,8 @@ class WallFoldTest {
 
     @Test
     fun withoutASegmentCenterTargetIsUnchanged() {
-        val p = SlotPos(-3, 2, 5)
-        val scene = WallScene(WallMetrics.Phone, fieldFor(50), p)
+        val p = SlotPos(3, 2, 5)
+        val scene = WallScene(WallMetrics.Phone, fieldFor(400), p)
         val r = scene.rectAt(p)
         val vp = WallViewport(841f, 701f, top, bottom)
         // 逐位相同：和改之前的算式一模一样
@@ -134,8 +134,8 @@ class WallFoldTest {
     @Test
     fun bookCardIsCentredOnTheRightPageAndOffTheCrease() {
         val seg = cardSegment(bookSplit, fold)!!
-        val p = SlotPos(-3, 2, 5)
-        val scene = WallScene(WallMetrics.Phone, fieldFor(50), p)
+        val p = SlotPos(3, 2, 5)
+        val scene = WallScene(WallMetrics.Phone, fieldFor(400), p)
         val vp = WallViewport(2208f / fold, 1840f / fold, top, bottom, seg)
         val card = scene.onScreen(p, scene.centerTarget(p, vp))
         assertEquals(seg.start + seg.size / 2, card.centerX, e)
@@ -153,8 +153,8 @@ class WallFoldTest {
     @Test
     fun tabletopCardStaysAboveTheCrease() {
         val seg = cardSegment(tableSplit, fold)!!
-        val p = SlotPos(1, -1, 9)
-        val scene = WallScene(WallMetrics.Phone, fieldFor(50), p)
+        val p = SlotPos(1, 1, 9)
+        val scene = WallScene(WallMetrics.Phone, fieldFor(400), p)
         val vp = WallViewport(1840f / fold, 2208f / fold, top, bottom, seg)
         val card = scene.onScreen(p, scene.centerTarget(p, vp))
         assertEquals(vp.width / 2, card.centerX, e)
@@ -178,8 +178,8 @@ class WallFoldTest {
         val (moved, movedBottom) = wallInsets(spec.metrics, 28.dp, 0.dp, 841, pillOnTop = spec.lowerTop == null)
         assertEquals(84.dp, pillTop)
         assertEquals(36.dp, moved)
-        val p = SlotPos(1, -1, 9)
-        val scene = WallScene(spec.metrics, fieldFor(50), p)
+        val p = SlotPos(1, 1, 9)
+        val scene = WallScene(spec.metrics, fieldFor(400), p)
         val before = WallViewport(1840f / fold, 2208f / fold, pillTop.value, bottom, seg)
         val after = before.copy(insetTop = moved.value, insetBottom = movedBottom.value)
         // 胶囊在顶上：上半屏放不下 332 的大卡，大卡顶边压进胶囊那一排
@@ -195,8 +195,8 @@ class WallFoldTest {
     @Test
     fun hingeHidesNoPartOfTheCard() {
         val seg = cardSegment(hingeSplit, duo)!!
-        val p = SlotPos(0, 0, 4)
-        val scene = WallScene(WallMetrics.Phone, fieldFor(30), p)
+        val p = SlotPos(3, 2, 4)
+        val scene = WallScene(WallMetrics.Phone, fieldFor(400), p)
         val vp = WallViewport(2784f / duo, 1800f / duo, top, bottom, seg)
         val card = scene.onScreen(p, scene.centerTarget(p, vp))
         // 铰链 540..573.6dp：大卡整张在它右边
@@ -237,8 +237,8 @@ class WallFoldTest {
     @Test
     fun revealMovesTheGrownCardIntoItsSegmentButNotOtherTiles() {
         val seg = cardSegment(bookSplit, fold)!!
-        val g = SlotPos(0, 0, 3)
-        val scene = WallScene(WallMetrics.Phone, fieldFor(80), g)
+        val g = SlotPos(3, 2, 7)
+        val scene = WallScene(WallMetrics.Phone, fieldFor(400), g)
         val vp = WallViewport(2208f / fold, 1840f / fold, top, bottom, seg)
         val flat = vp.copy(segment = null)
         // 方向键 OK 原地放大后大卡压在折痕上：平移到右页的安全区里，只移最小距离
@@ -266,15 +266,11 @@ class WallFoldTest {
     }
 
     @Test
-    fun followPicksTheCopyNearestTheSegment() {
+    fun followTargetsTheOnlyCopyWhateverTheSegment() {
         val scene = WallScene(WallMetrics.Phone, fieldFor(7))
-        val seg = cardSegment(bookSplit, fold)!!
-        val vp = WallViewport(2208f / fold, 1840f / fold, top, bottom, seg)
-        val cam = WallPoint(37f, -120f)
-        val want = scene.nearestCopy(3, cam, WallPoint(seg.start + seg.size / 2, vp.height / 2))
-        assertEquals(want, scene.followTarget(3, cam, vp))
-        // 没有分段：整屏中心，和以前一样
-        assertEquals(scene.nearestCopy(3, cam, WallPoint(vp.width / 2, vp.height / 2)), scene.followTarget(3, cam, vp.copy(segment = null)))
+        val want = scene.nearestCopy(3)!!
+        assertEquals(want, scene.followTarget(3))
+        assertEquals(3, scene.songAt(want.bx, want.by, want.slot))
     }
 
     // ------------------------------------------------------------------ 状态机

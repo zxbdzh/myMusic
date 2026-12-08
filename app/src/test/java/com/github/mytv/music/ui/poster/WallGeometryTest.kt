@@ -73,34 +73,66 @@ class WallGeometryTest {
     }
 
     @Test
-    fun loopingCoversEverySongInEachRepeatingCell() {
+    fun everySongSitsOnTheWallExactlyOnce() {
+        // 队列不满一个单元时多出来的位必须空着。以前这些位从第 1 首接着循环，51 首铺进 72 格，
+        // 同一张封面在一屏里就出现两次（用户截图里成对出现的封面）
         for (n in 1..200) {
             val f = fieldFor(n)
-            // 任取几个单元的起点（含负坐标），单元里每首至少出现一次
-            for ((ox, oy) in listOf(0 to 0, f.cols to 0, -f.cols to -f.rows, 3 * f.cols to -2 * f.rows)) {
-                val seen = BooleanArray(n)
-                for (by in oy until oy + f.rows) for (bx in ox until ox + f.cols) for (s in 0 until WallLayout.SLOTS) {
-                    val i = f.songAt(bx, by, s)
-                    assertTrue("n=$n songAt=$i", i in 0 until n)
-                    seen[i] = true
-                }
-                assertTrue("n=$n 单元 ($ox,$oy) 漏了歌", seen.all { it })
+            val seen = IntArray(n)
+            for (by in -2 until f.rows + 2) for (bx in -2 until f.cols + 2) for (s in 0 until WallLayout.SLOTS) {
+                val i = f.songAt(bx, by, s)
+                if (i < 0) continue
+                assertTrue("n=$n songAt=$i 越界", i in 0 until n)
+                assertEquals("n=$n 第 $i 首出现了不止一次", 0, seen[i])
+                seen[i] = 1
+            }
+            assertTrue("n=$n 漏了歌", seen.all { it == 1 })
+        }
+    }
+
+    @Test
+    fun aFiftyOneSongWallNeverRepeatsOnOneScreen() {
+        // 用户截图那次：51 首、手机、视角拉到 0.5 倍（一屏能看到整面墙的大部分）。
+        // 以前 51 首铺进 72 格，前 21 首在同一屏里各出现两次
+        val vp = WallViewport(360f, 800f, insetTop = 84f, insetBottom = 92f)
+        for (zoom in listOf(0.5f, 1f, 1.25f)) {
+            val scene = WallScene(WallMetrics.Phone.copy(zoom = zoom), fieldFor(51))
+            val b = scene.bounds(vp)!!
+            val cams = listOf(
+                WallPoint(b.x0, b.y0), WallPoint(b.x1, b.y1),
+                WallPoint(b.x0, b.y1), WallPoint(b.x1, b.y0),
+                WallPoint((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2),
+            )
+            for (cam in cams) {
+                val songs = scene.visibleTiles(cam, vp).map { it.song }
+                // 0.5 倍时一屏至少看到一整块，这条测试才有意义
+                if (zoom == 0.5f) assertTrue("一屏只画了 ${songs.size} 格", songs.size > 12)
+                assertEquals("zoom=$zoom cam=$cam 屏幕上出现了同一首歌两次", songs.size, songs.toSet().size)
             }
         }
     }
 
     @Test
-    fun loopingWrapsNegativeBlocks() {
-        val f = fieldFor(100)
-        for (by in -7..7) for (bx in -9..9) for (s in 0 until WallLayout.SLOTS) {
-            val i = f.songAt(bx, by, s)
-            assertEquals(i, f.songAt(bx + f.cols, by, s))
-            assertEquals(i, f.songAt(bx - 3 * f.cols, by + 2 * f.rows, s))
+    fun theWallStopsAtItsEdges() {
+        // 51 首：5 块铺进 3×2 网格，第 5 块只有前 3 位有歌，第 6 块整块空着
+        val f = fieldFor(51)
+        assertEquals(3, f.cols)
+        assertEquals(2, f.rows)
+        for (bp in listOf(-1 to 0, 0 to -1, f.cols to 0, 0 to f.rows, f.cols to f.rows)) {
+            for (s in 0 until WallLayout.SLOTS) {
+                assertEquals("墙外 ($bp) 不该有格子", -1, f.songAt(bp.first, bp.second, s))
+            }
         }
-        assertEquals(f.songAt(f.cols - 1, f.rows - 1, 4), f.songAt(-1, -1, 4))
-        // 第一个单元的第 0 块第 0 位是第 1 首
-        assertEquals(0, f.songAt(0, 0, 0))
-        assertEquals(0, f.songAt(-f.cols, -f.rows, 0))
+        assertEquals(50, f.songAt(1, 1, 2))
+        assertEquals(-1, f.songAt(1, 1, 3))
+        assertEquals(-1, f.songAt(2, 1, 0))
+        for (i in 0 until 51) {
+            val p = f.posOfPosition(i)!!
+            assertEquals(i, f.songAt(p.bx, p.by, p.slot))
+            assertEquals(p, f.posOfSong(i))
+        }
+        assertNull(f.posOfPosition(51))
+        assertNull(f.posOfSong(51))
     }
 
     @Test
@@ -211,14 +243,16 @@ class WallGeometryTest {
     @Test
     fun visibleTilesCoverTheViewportExactlyOnce() {
         val vp = WallViewport(1280f, 800f)
-        val cam = WallPoint(-1234.5f, 777.25f)
-        val scene = WallScene(WallMetrics.Tablet, fieldFor(40), SlotPos(-1, 1, 3))
+        val cam = WallPoint(200f, 100f)
+        val scene = WallScene(WallMetrics.Tablet, fieldFor(40), SlotPos(1, 0, 3))
         val tiles = scene.visibleTiles(cam, vp)
         assertEquals(tiles.size, tiles.map { it.pos }.toSet().size)
         val shown = tiles.map { it.pos }.toSet()
         val range = scene.visibleBlocks(cam, vp)
         val ov = WallMetrics.Tablet.pitch * 2
         for (by in range.by0 - 2..range.by1 + 2) for (bx in range.bx0 - 2..range.bx1 + 2) for (s in 0 until 12) {
+            // 墙外的位（队列铺完、块出了范围）本来就不画
+            if (scene.songAt(bx, by, s) < 0) continue
             val p = SlotPos(bx, by, s)
             val r = scene.rectAt(p)
             val onScreen = r.right > cam.x && r.x < cam.x + vp.width && r.bottom > cam.y && r.y < cam.y + vp.height
@@ -229,7 +263,7 @@ class WallGeometryTest {
         }
         for (t in tiles) {
             assertEquals(scene.songAt(t.pos.bx, t.pos.by, t.pos.slot), t.song)
-            assertEquals(t.pos == SlotPos(-1, 1, 3), t.grown)
+            assertEquals(t.pos == SlotPos(1, 0, 3), t.grown)
         }
     }
 
@@ -246,95 +280,26 @@ class WallGeometryTest {
     }
 
     @Test
-    fun nearestCopyIsTheClosestRepeat() {
-        val m = WallMetrics.Phone
-        val scene = WallScene(m, fieldFor(30))
-        val cam = WallPoint(100f, -50f)
-        val center = WallPoint(180f, 400f)
-        val wx = cam.x + center.x
-        val wy = cam.y + center.y
-        for (song in 0 until 30) {
-            val p = scene.nearestCopy(song, cam, center)!!
-            assertEquals(song, scene.songAt(p.bx, p.by, p.slot))
-            val r = scene.rectAt(p)
-            val d = hypot(r.centerX - wx, r.centerY - wy)
-            for (by in -5..5) for (bx in -5..5) for (s in 0 until 12) {
-                if (scene.songAt(bx, by, s) != song) continue
-                val o = scene.rectAt(SlotPos(bx, by, s))
-                assertTrue("第 $song 首有更近的一份 ($bx,$by,$s)", hypot(o.centerX - wx, o.centerY - wy) >= d)
+    fun everyCopyOnTheWallIsTheOnlyOne() {
+        // 墙不再平铺：每首歌只有一份，直接就是它坐的那一格
+        for (n in listOf(1, 12, 13, 30, 51, 200, 441)) {
+            val scene = WallScene(WallMetrics.Phone, fieldFor(n))
+            for (song in 0 until n) {
+                val p = scene.nearestCopy(song)!!
+                assertEquals("n=$n 第 $song 首", song, scene.songAt(p.bx, p.by, p.slot))
             }
+            assertNull("n=$n 队列外", scene.nearestCopy(n))
+            assertNull("n=$n 负下标", scene.nearestCopy(-1))
         }
-    }
-
-    @Test
-    fun nearestCopyFindsTheSongAfterDraggingFarAway() {
-        // 441 首：重复单元 8 块 × 5 块。拖到单元外几屏远以后，原来只看中心块周围 ±2 块的写法一份都找不到
-        val m = WallMetrics.Phone
-        val scene = WallScene(m, fieldFor(441))
-        val center = WallPoint(180f, 400f)
-        val cam = WallPoint(9000f, 5000f)
-        val wx = cam.x + center.x
-        val wy = cam.y + center.y
-        val cbx = floor(wx / m.blockWidth).toInt()
-        val cby = floor(wy / m.blockHeight).toInt()
-        var nearby = 0
-        for (by in cby - 2..cby + 2) for (bx in cbx - 2..cbx + 2) for (s in 0 until WallLayout.SLOTS) {
-            if (scene.songAt(bx, by, s) == 303) nearby++
-        }
-        assertEquals(0, nearby)
-        // 每一首都能找到最近的自己；一个单元里的每一首都验一遍（单元外的重复版式一样，距离只是平移）
-        for (song in 0 until 441) {
-            val p = scene.nearestCopy(song, cam, center)!!
-            assertEquals(song, scene.songAt(p.bx, p.by, p.slot))
-            val d = hypot(scene.rectAt(p).centerX - wx, scene.rectAt(p).centerY - wy)
-            for (by in cby - 12..cby + 12) for (bx in cbx - 18..cbx + 18) {
-                for (s in 0 until WallLayout.SLOTS) {
-                    if (scene.songAt(bx, by, s) != song) continue
-                    val o = scene.rectAt(SlotPos(bx, by, s))
-                    assertTrue("第 $song 首有更近的一份 ($bx,$by,$s)", hypot(o.centerX - wx, o.centerY - wy) >= d)
-                }
-            }
-        }
-    }
-
-    @Test
-    fun nearestCopyStaysExactAtEveryQueryPoint() {
-        // 查询点落在块里各个位置（含块边界、负坐标）时，找到的都得是最近的一份
-        val m = WallMetrics.Phone
-        val scene = WallScene(m, fieldFor(441))
-        for (song in listOf(0, 17, 303, 440)) {
-            for (qx in listOf(-3000f, -57f, -0.5f, 333f, 5000f)) for (qy in listOf(-2000f, -0.5f, 91f, 4000f)) {
-                val p = scene.nearestCopy(song, WallPoint(qx, qy), WallPoint(0f, 0f))!!
-                assertEquals(song, scene.songAt(p.bx, p.by, p.slot))
-                val d = hypot(scene.rectAt(p).centerX - qx, scene.rectAt(p).centerY - qy)
-                val cbx = floor(qx / m.blockWidth).toInt()
-                val cby = floor(qy / m.blockHeight).toInt()
-                for (by in cby - 14..cby + 14) for (bx in cbx - 20..cbx + 20) {
-                    for (s in 0 until WallLayout.SLOTS) {
-                        if (scene.songAt(bx, by, s) != song) continue
-                        val o = scene.rectAt(SlotPos(bx, by, s))
-                        assertTrue("第 $song 首 $qx,$qy 有更近的一份 ($bx,$by,$s)", hypot(o.centerX - qx, o.centerY - qy) >= d)
-                    }
-                }
-            }
-        }
-    }
-
-    @Test
-    fun nearestCopyIsNullOutsideTheQueue() {
-        val scene = WallScene(WallMetrics.Phone, fieldFor(30))
-        assertNull(scene.nearestCopy(30, WallPoint(0f, 0f), WallPoint(0f, 0f)))
-        assertNull(scene.nearestCopy(-1, WallPoint(0f, 0f), WallPoint(0f, 0f)))
     }
 
     @Test
     fun nearestCopyInFeedIsItsOnlyCopy() {
         val f = WallField.FeedBand(rows = 2, songs = 15)
         val scene = WallScene(WallMetrics.Phone, f)
-        val far = WallPoint(99999f, 99999f)
-        for (i in 0 until 15) assertEquals(f.posOfPosition(i), scene.nearestCopy(i, far, WallPoint(0f, 0f)))
-        assertNull(scene.nearestCopy(15, far, WallPoint(0f, 0f)))
-        assertNull(scene.nearestCopy(-1, far, WallPoint(0f, 0f)))
+        for (i in 0 until 15) assertEquals(f.posOfPosition(i), scene.nearestCopy(i))
+        assertNull(scene.nearestCopy(15))
+        assertNull(scene.nearestCopy(-1))
     }
 
     @Test
@@ -368,14 +333,12 @@ class WallGeometryTest {
         assertEquals(SlotPos(0, 0, 2), scene.focusNeighbour(SlotPos(0, 0, 3), -1, 0))
         // 往右 5 比 7 对齐
         assertEquals(SlotPos(0, 0, 5), scene.focusNeighbour(SlotPos(0, 0, 4), 1, 0))
-        // 出块：往上进到 (0,-1)，落在正上方那一行
-        val up = scene.focusNeighbour(SlotPos(0, 0, 1), 0, -1)!!
-        assertEquals(0, up.bx)
-        assertEquals(-1, up.by)
-        val r = scene.rectAt(up)
-        val cur = scene.rectAt(SlotPos(0, 0, 1))
-        assertEquals(-WallMetrics.Tablet.gap, r.bottom, 1e-3f)
-        assertTrue(r.x < cur.right && r.right > cur.x)
+        // 出块：往下进到 (0,1)，落在正下方那一块
+        val down = scene.focusNeighbour(SlotPos(0, 0, 10), 0, 1)!!
+        assertEquals(0, down.bx)
+        assertEquals(1, down.by)
+        // 墙顶到头：最上一块再往上没有格子
+        assertNull(scene.focusNeighbour(SlotPos(0, 0, 1), 0, -1))
     }
 
     @Test

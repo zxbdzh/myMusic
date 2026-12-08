@@ -47,12 +47,12 @@ internal object WallEntrance {
     /** [delayOf] 的“不参与”：续一批时已有的格子。用负数而不是 null，图层每帧调它时不装箱。 */
     const val NOT_IN_WAVE = -1f
 
-    /** 这一格在这次波里的延迟（秒）；[NOT_IN_WAVE] 表示它不参与。 */
-    fun delayOf(wave: WallWave, song: Int, rect: WallRect, pitch: Float): Float = when (wave) {
+    /** 这一格在这次波里的延迟（秒）；[NOT_IN_WAVE] 表示它不参与。[position] 是这一格在序列里的次序。 */
+    fun delayOf(wave: WallWave, position: Int, rect: WallRect, pitch: Float): Float = when (wave) {
         is WallWave.Batch -> when {
-            song < wave.from || song >= wave.to -> NOT_IN_WAVE
+            position < wave.from || position >= wave.to -> NOT_IN_WAVE
             wave.style == WaveStyle.Plain -> 0f
-            else -> delayForSteps((song - wave.from).toFloat())
+            else -> delayForSteps((position - wave.from).toFloat())
         }
         is WallWave.Open ->
             if (wave.style == WaveStyle.Plain) 0f else delayForSteps(((rect.x - wave.cam.x) + (rect.y - wave.cam.y)) / pitch)

@@ -984,6 +984,8 @@ internal fun SongActionsSheet(
     onDismiss: () -> Unit,
     /** 电视海报墙里长按 / 菜单键打开时，接在歌曲操作下面的整页操作。 */
     wallPage: com.github.mytv.music.ui.WallPageActions? = null,
+    /** 从播放队列移出（队列海报墙里长按时给）；不给这一行时为 null。 */
+    onRemoveFromQueue: (() -> Unit)? = null,
     /** 歌手页里打开时传这位歌手：面板里不再给“查看歌手：他自己”。 */
     currentArtist: String = "",
     /** 专辑页里打开时传这张专辑：面板里不再给“查看专辑”。 */
@@ -1007,6 +1009,7 @@ internal fun SongActionsSheet(
             actions.openSourceForSong(target.song, target.queue)
         },
         onRemoveFromPlaylist = null,
+        onRemoveFromQueue = onRemoveFromQueue,
         onOpenComments = if (actions.supportsComments(target.song)) ({ commentsOpen = true }) else null,
         onDismiss = onDismiss,
         wallPage = wallPage,

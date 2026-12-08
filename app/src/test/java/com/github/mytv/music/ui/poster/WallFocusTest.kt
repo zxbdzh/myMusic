@@ -96,7 +96,7 @@ class WallFocusTest {
 
     @Test
     fun ghostsOnlyExistInTheFeedBand() {
-        assertTrue(feedFor(WallMetrics.Phone, 15).isGhost(15))
+        assertTrue(feedFor(WallMetrics.Phone, 15).isGhost(ghostSlot(15)))
         assertFalse((feedFor(WallMetrics.Phone, 15) as WallField).isGhost(14))
         assertFalse((fieldFor(15) as WallField).isGhost(20))
     }

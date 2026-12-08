@@ -21,6 +21,11 @@ class PosterWallScreenTest {
             "听歌模式 · 网易云音乐 · 已听 0 首 · 后面还有 14 首 · 正在续取…",
             wallSubtitle(feed.copy(appending = true), 15, 0),
         )
+        // 到头了：写“没有更多了”，不再让人以为拖一拖还有
+        assertEquals(
+            "听歌模式 · 网易云音乐 · 已听 3 首 · 后面还有 2 首 · 暂时没有更多了",
+            wallSubtitle(feed.copy(stalled = true), 6, 3),
+        )
     }
 
     @Test

@@ -95,6 +95,7 @@ internal fun PosterSettingsSheet(
                 add(Triple("显示序号", "格子左上角标出第几首（队列里的位置，歌单里的曲目序号）", prefs.showIndex to { v: Boolean -> onChange { it.copy(showIndex = v) } }))
                 add(Triple("显示歌词翻译", "大卡里当前行下面跟一行翻译", prefs.translation to { v: Boolean -> onChange { it.copy(translation = v) } }))
                 add(Triple("切歌时自动跟随", "镜头滑到新歌最近的那一份并放大", prefs.follow to { v: Boolean -> onChange { it.copy(follow = v) } }))
+                add(Triple("隐藏重复录音", "同名、同歌手、同时长的版本只留第一张；队列不变，关掉就回来", prefs.hideDuplicates to { v: Boolean -> onChange { it.copy(hideDuplicates = v) } }))
                 if (tv) {
                     add(Triple("空闲时镜头漂移", "30 秒不操作，镜头缓慢漂移，减少电视残影", prefs.tvDrift to { v: Boolean -> onChange { it.copy(tvDrift = v) } }))
                 }

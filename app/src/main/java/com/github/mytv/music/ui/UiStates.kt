@@ -166,6 +166,8 @@ data class ListeningFeedUi(
     val providerName: String,
     val appending: Boolean,
     val aggregate: Boolean = false,
+    /** 续取失败或已经取不到新歌：墙上的占位场不再往外铺，副标题写“没有更多了”。 */
+    val stalled: Boolean = false,
 ) {
     /** 这首歌是不是这条推荐流里的：正在放的歌属于它时，海报墙才按带子排。 */
     fun owns(song: Song?): Boolean = song?.extra?.get(if (aggregate) AggregateFeedMetadata.SESSION else LISTENING_FEED_MARK) == modeId

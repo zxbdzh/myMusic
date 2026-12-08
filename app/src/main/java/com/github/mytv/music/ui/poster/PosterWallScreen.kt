@@ -32,6 +32,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -70,6 +73,7 @@ import com.github.mytv.music.ui.WallPageActions
 import com.github.mytv.music.ui.adaptive.foldAnchor
 import com.github.mytv.music.ui.charts.SongAction
 import com.github.mytv.music.ui.charts.SongActionsSheet
+import com.github.mytv.music.ui.components.LocalAppSnackbar
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.LocalSharedTransitionScope
 import com.github.mytv.music.ui.components.RequestKeepScreenOn
@@ -81,6 +85,7 @@ import com.github.mytv.music.ui.providerName
 import com.github.mytv.music.ui.theme.LocalAppearance
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -121,6 +126,9 @@ internal fun PosterWallScreen(
     val feed = state.listeningFeed?.takeIf { it.owns(current) }
     val wall = rememberPosterWallState()
     val primaryFocus = remember { FocusRequester() }
+    // 移出队列后的撤销条走外壳的 Snackbar（和滑动的撤销条同一个）
+    val snackbar = LocalAppSnackbar.current
+    val scope = rememberCoroutineScope()
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var actionSong by remember { mutableStateOf<Song?>(null) }
     // 菜单键打开的单曲面板：焦点直接落在整页那一组（电视）
@@ -196,7 +204,7 @@ internal fun PosterWallScreen(
             state = wall,
             songs = songs,
             currentIndex = currentIndex,
-            feed = feed?.let { PosterFeed(it.appending) },
+            feed = feed?.let { PosterFeed(it.appending, it.stalled) },
             prefs = state.poster,
             // 双指捏合松手吸附的那一档写回这台设备那一份视角
             onZoomChange = { z -> actions.setPosterPrefs { it.copy(zoom = it.zoom.with(metrics.kind.scope, z)) } },
@@ -218,6 +226,7 @@ internal fun PosterWallScreen(
             resetKey = state.queueId,
             currentKey = currentKey,
             holdAwake = settingsOpen || actionSong != null || state.sourcePickerTrack != null,
+            onNeedMore = actions::extendFeedFromWall,
             grownContent = { index, isCurrent, settled ->
                 val song = songs.getOrNull(index)
                 if (song != null) {
@@ -310,6 +319,24 @@ internal fun PosterWallScreen(
             actions,
             onDismiss = { actionSong = null },
             wallPage = wallPage,
+            // 正在播放的那首不给这一行（模型侧也会拒）；其余按 key 定位，不靠墙上的下标——面板开着时队列可能已经变了
+            onRemoveFromQueue = if (song.key == currentKey) {
+                null
+            } else {
+                {
+                    actions.removeQueueIndex(songs.indexOfFirst { it.key == song.key }, song.key)?.let { removal ->
+                        scope.launch {
+                            val result = snackbar.showSnackbar(
+                                "已移出「${song.title}」",
+                                actionLabel = "撤销",
+                                // 移出是破坏性操作，留够撤销时间（Short 只有 4 秒，手快点不着）
+                                duration = SnackbarDuration.Long,
+                            )
+                            if (result == SnackbarResult.ActionPerformed) actions.restoreQueueItem(removal)
+                        }
+                    }
+                }
+            },
         )
     }
 }
@@ -339,7 +366,8 @@ internal fun wallSubtitle(feed: ListeningFeedUi?, count: Int, currentIndex: Int)
         append("听歌模式")
         if (feed.providerName.isNotBlank()) append(" · ").append(feed.providerName)
         append(" · 已听 ").append(heard).append(" 首 · 后面还有 ").append(left).append(" 首")
-        if (feed.appending) append(" · 正在续取…")
+        // 续取中和到头了互斥：到头了就别再让人以为拖一拖还会有
+        if (feed.appending) append(" · 正在续取…") else if (feed.stalled) append(" · 暂时没有更多了")
     }
 }
 

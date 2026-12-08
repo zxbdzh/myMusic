@@ -52,6 +52,329 @@ class PosterWallStateTest {
         repeat(120) { tick(1f / 60) }
     }
 
+    /**
+     * 听歌模式（可续）的墙：场从原点块向四周铺，已出歌之外是最外一环占位格。[asked] 记要过几次新歌。
+     * 视口默认是手机竖屏，[view] 可以换成小视口看“离场边还远”的情况。
+     */
+    private fun feedWall(
+        songs: Int,
+        appendable: Boolean = true,
+        stalled: Boolean = false,
+        appending: Boolean = false,
+        asked: MutableList<Int> = mutableListOf(),
+        view: WallViewport = phoneView,
+    ): PosterWallState {
+        val s = PosterWallState(Random(3)) { now }
+        s.onNeedMore = { asked += songs }
+        s.configure(
+            WallConfig(
+                metrics = WallMetrics.Phone,
+                field = expandingFor(songs, ghostRings = if (stalled) 0 else GHOST_RINGS),
+                current = 0,
+                follow = true,
+                isTv = false,
+                drift = false,
+                reduceMotion = true,
+                appending = appending,
+                appendable = appendable,
+                stalled = stalled,
+                insetTop = 0f,
+                insetBottom = 0f,
+            ),
+        )
+        s.setViewportSize(view.width, view.height)
+        return s
+    }
+
+    /** 拖一段（[dx] 是手指位移，往左拖是负的，镜头往右走）。 */
+    private fun PosterWallState.drag(dx: Float) {
+        beginDrag()
+        dragBy(dx, 0f)
+        endDrag(0f, 0f)
+    }
+
+    /** 换一批歌（同一个可续的听歌墙），模拟续取回来、去重开关变化。 */
+    private fun PosterWallState.retarget(
+        songs: Int,
+        order: List<Int>? = null,
+        stalled: Boolean = false,
+        appending: Boolean = false,
+        current: Int = 0,
+    ) {
+        configure(
+            WallConfig(
+                metrics = WallMetrics.Phone,
+                field = expandingFor(songs, order, ghostRings = if (stalled) 0 else GHOST_RINGS),
+                current = current,
+                follow = true,
+                isTv = false,
+                drift = false,
+                reduceMotion = true,
+                appending = appending,
+                appendable = true,
+                stalled = stalled,
+                insetTop = 0f,
+                insetBottom = 0f,
+            ),
+        )
+    }
+
+    /** 这一格是否落在镜头视野里（含四边）。 */
+    private fun WallRect.inView(cam: WallPoint, view: WallViewport): Boolean =
+        right > cam.x && x < cam.x + view.width && bottom > cam.y && y < cam.y + view.height
+
+    @Test
+    fun aNewBatchFillsTheGapInFrontOfYou() {
+        val s = feedWall(songs = 15)
+        val f0 = s.scene!!.field as WallField.Expanding
+        val old = (0 until 15).map { f0.posOfSong(it)!! }
+        // 拖到场的左边：按环序铺的话，第 15 首之后都在右边
+        s.drag(4000f)
+        val cam = WallPoint(s.camX, s.camY)
+        val naive = WallScene(WallMetrics.Phone, expandingFor(23))
+        val outside = naive.rectAt(naive.field.let { (it as WallField.Expanding).posOfPosition(15) })
+        assertFalse("环序第 15 首本该落在视野外（这正是要修的现象）", outside.inView(cam, phoneView))
+        s.retarget(songs = 23)
+        val scene = s.scene!!
+        val f1 = scene.field as WallField.Expanding
+        // 老卡片一个没动
+        for (i in 0 until 15) assertEquals("第 $i 首挪了位置", old[i], f1.posOfSong(i))
+        // 新到的一批全填进眼前看得见的空槽
+        for (i in 15 until 23) {
+            val r = scene.rectAt(f1.posOfSong(i)!!)
+            assertTrue("第 $i 首落在视野外：$r", r.inView(cam, phoneView))
+        }
+    }
+
+    @Test
+    fun aSmallViewportGetsItsOwnGapFilledBeforeTheFieldGrowsOutward() {
+        // 小视口只看得见四块交界处：新歌先填这几块，不会在远处按环序摊开
+        val s = feedWall(songs = 3, view = WallViewport(200f, 200f))
+        s.retarget(songs = 30)
+        val f = s.scene!!.field as WallField.Expanding
+        for (i in 3 until 30) {
+            val p = f.posOfSong(i)!!
+            assertTrue("第 $i 首落在 (${p.bx}, ${p.by})", p.bx in -1..0 && p.by in -1..0)
+        }
+    }
+
+    @Test
+    fun aBatchThatGrowsTheFieldPastTheNextRingKeepsOldCardsWhereTheyAre() {
+        // 3 首只占原点块，14 首才需要往外长一环。场变大时占位格的候选范围跟着变大，
+        // 但已经落位的歌不该趁机换位置——它们只该留在原处，新歌去填空槽。
+        val s = feedWall(songs = 3)
+        val f0 = s.scene!!.field as WallField.Expanding
+        val old = (0 until 3).map { f0.posOfSong(it)!! }
+        s.retarget(songs = 14)
+        val f1 = s.scene!!.field as WallField.Expanding
+        for (i in 0 until 3) assertEquals("第 $i 首挪了位置", old[i], f1.posOfSong(i))
+    }
+
+    @Test
+    fun aDedupeToggleRelaysTheWholeWallWithoutLosingSongs() {
+        val s = feedWall(songs = 15)
+        val order = listOf(0, 2, 4, 6, 8, 10, 12, 14)
+        s.retarget(songs = 15, order = order)
+        val f = s.scene!!.field as WallField.Expanding
+        for (song in order) assertNotNull("第 $song 首找不到位置", f.posOfSong(song))
+        assertNull(f.posOfSong(1))
+        // 序列里的每一首都只占一格
+        assertEquals(order.size, order.map { f.posOfSong(it) }.toSet().size)
+    }
+
+    @Test
+    fun followingASongThatJustArrivedUsesItsPlacedSlot() {
+        val s = feedWall(songs = 15)
+        s.retarget(songs = 23)
+        // 播到刚续来的第 20 首：切歌跟随要找到它的落位，不能按环序去算
+        s.retarget(songs = 23, current = 20)
+        s.settle()
+        val f = s.scene!!.field as WallField.Expanding
+        assertEquals(20, s.grownIndex)
+        assertEquals(f.posOfSong(20), s.scene!!.grown)
+    }
+
+    @Test
+    fun removingAndUndoingAQueueSongRelaysWithoutLosingCards() {
+        // 移出一首再撤销：序列变了整面墙重排，回来之后每一首仍有唯一的位置
+        val s = feedWall(songs = 15)
+        s.retarget(songs = 14)
+        s.retarget(songs = 15)
+        val f = s.scene!!.field as WallField.Expanding
+        val slots = (0 until 15).map { f.posOfSong(it) }
+        assertTrue(slots.all { it != null })
+        assertEquals(15, slots.toSet().size)
+    }
+
+    @Test
+    fun aPlacedFieldStillPavesGhostsAheadOfTheSongs() {
+        // 落位表只决定“哪首在哪一格”，占位场照样要提前铺：走边上一屏，视野里得是占位格，不是空背景
+        val s = feedWall(songs = 15)
+        val scene = s.scene!!
+        val f = scene.field as WallField.Expanding
+        val r = f.ghostRing.toFloat()
+        val m = scene.metrics
+        val cam = WallPoint(-r * m.blockWidth, -r * m.blockHeight)
+        val tiles = scene.visibleTiles(cam, phoneView)
+        assertTrue("视野里没有格子", tiles.isNotEmpty())
+        val ghosts = tiles.filter { f.isGhost(it.song) }
+        assertTrue("视野里没有占位格", ghosts.isNotEmpty())
+        // 最外那一圈靠微光提示“还在往外铺”，不是一片看不见的空背景
+        assertTrue("边上的占位格没有微光", ghosts.any { f.isEdgeGhost(it.song) })
+    }
+
+    @Test
+    fun aStalledStreamKeepsTheCardsWhereTheyAre() {
+        val s = feedWall(songs = 15)
+        val f0 = s.scene!!.field as WallField.Expanding
+        val old = (0 until 15).map { f0.posOfSong(it)!! }
+        s.retarget(songs = 15, stalled = true)
+        val f1 = s.scene!!.field as WallField.Expanding
+        for (i in 0 until 15) assertEquals(old[i], f1.posOfSong(i))
+        assertEquals(f1.occupiedRing, f1.ghostRing)
+    }
+
+    @Test
+    fun aShortStreamPavesWhatTheViewportSees() {
+        val asked = mutableListOf<Int>()
+        val s = feedWall(songs = 3, asked = asked)
+        // 只有 3 首：占位场只有 3×3 块，视野本来就贴着场边，一进来就该提前铺
+        assertEquals(1, asked.size)
+        // 再往右拖到头，见到场的另一边：再要一次
+        s.drag(-4000f)
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun theWallDoesNotAskAgainUntilItMovesALookaheadFurthest() {
+        val asked = mutableListOf<Int>()
+        val s = feedWall(songs = 3, asked = asked)
+        val before = asked.size
+        // 原地小幅晃（来回拖同一片区域）不再要
+        s.drag(-20f)
+        s.drag(20f)
+        s.drag(-20f)
+        assertEquals(before, asked.size)
+        // 又拖到场的另一边才再要一次
+        s.drag(-4000f)
+        assertEquals(before + 1, asked.size)
+    }
+
+    @Test
+    fun aDeepFieldDoesNotTriggerJustBecauseGhostsAreEverywhere() {
+        val asked = mutableListOf<Int>()
+        // 小视口放在场中间：视口四边离占位场的边都还很远，占位格再多也不该立刻补
+        val s = feedWall(songs = 3, asked = asked, view = WallViewport(200f, 200f))
+        assertTrue(asked.isEmpty())
+        s.drag(-4000f)
+        assertEquals(1, asked.size)
+    }
+
+    @Test
+    fun eachDirectionHasItsOwnThrottle() {
+        val asked = mutableListOf<Int>()
+        val s = feedWall(songs = 3, asked = asked, view = WallViewport(200f, 200f))
+        // 往右拖到头，要一次
+        s.drag(-4000f)
+        assertEquals(1, asked.size)
+        // 回拖到另一头：反方向有自己的一次机会
+        s.drag(8000f)
+        assertEquals(2, asked.size)
+        // 已经记过那两侧，再原地晃不重复要
+        s.drag(-20f)
+        s.drag(20f)
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun aFinishedAppendStopsAsking() {
+        val asked = mutableListOf<Int>()
+        val s = feedWall(songs = 3, asked = asked)
+        s.drag(-4000f)
+        val before = asked.size
+        // 续回来一大批新歌，占位场长到很远：视野离场边很远，不再要
+        s.configure(
+            WallConfig(
+                metrics = WallMetrics.Phone,
+                field = expandingFor(4000),
+                current = 0,
+                follow = true,
+                isTv = false,
+                drift = false,
+                reduceMotion = true,
+                appending = false,
+                appendable = true,
+                insetTop = 0f,
+                insetBottom = 0f,
+            ),
+        )
+        s.drag(-20f)
+        assertEquals(before, asked.size)
+    }
+
+    @Test
+    fun pullingAtTheEdgeThatAlreadyAskedStillAsksAgain() {
+        val asked = mutableListOf<Int>()
+        val s = feedWall(songs = 3, asked = asked)
+        s.drag(-4000f)
+        val before = asked.size
+        // 已经贴到场的右边还在往右拽：场没长大也要再补一批，不然拖到头就彻底没反应了
+        s.drag(-4000f)
+        assertEquals(before + 1, asked.size)
+        // 只是贴着边轻轻晃（镜头没被挡住）不再要
+        s.drag(20f)
+        assertEquals(before + 1, asked.size)
+    }
+
+    @Test
+    fun aStalledStreamStopsAskingAndDropsTheGhostRing() {
+        val asked = mutableListOf<Int>()
+        val s = feedWall(songs = 3, stalled = true, asked = asked)
+        // 到头了：一进来不要，拖到场边也不要
+        assertTrue(asked.isEmpty())
+        s.drag(-4000f)
+        s.drag(8000f)
+        assertTrue(asked.isEmpty())
+        assertEquals((s.scene!!.field as WallField.Expanding).ghostRing, 0)
+    }
+
+    @Test
+    fun theEdgeShimmersWhileAppendingButAStalledWallDoesNot() {
+        val busy = feedWall(songs = 3, appending = true)
+        busy.tick(1f / 60)
+        assertTrue(busy.shimmerAlpha > 0f)
+        val stalled = feedWall(songs = 3, stalled = true, appending = true)
+        stalled.tick(1f / 60)
+        assertEquals(0f, stalled.shimmerAlpha, 0f)
+    }
+
+    @Test
+    fun aPlainQueueNeverAsksForMore() {
+        val asked = mutableListOf<Int>()
+        val s = PosterWallState(Random(3)) { now }
+        s.onNeedMore = { asked += 1 }
+        s.configure(
+            WallConfig(
+                metrics = WallMetrics.Phone,
+                field = fieldFor(30),
+                current = 0,
+                follow = true,
+                isTv = false,
+                drift = false,
+                reduceMotion = true,
+                appending = false,
+                appendable = false,
+                insetTop = 0f,
+                insetBottom = 0f,
+            ),
+        )
+        s.setViewportSize(phoneView.width, phoneView.height)
+        // 普通队列拖到哪儿都不该去取歌
+        s.drag(-4000f)
+        s.drag(-4000f)
+        assertTrue(asked.isEmpty())
+    }
+
     // ------------------------------------------------------------------ 纯函数
 
     @Test
@@ -442,21 +765,21 @@ class PosterWallStateTest {
         assertEquals(0.5f, s.shimmerAlpha, 1e-4f)
         s.settle()
         assertEquals(1f, s.shimmerAlpha, 0f)
-        val before = (0 until 15).map { s.scene!!.rectAt((s.scene!!.field as WallField.FeedBand).posOf(it)) }
+        val before = (0 until 15).map { s.scene!!.rectAt((s.scene!!.field as WallField.FeedBand).posOfPosition(it)) }
         val cam = s.camera.position
         val generation = s.generation
-        assertTrue(s.isGhost(20))
+        assertTrue(s.isGhost(ghostSlot(20)))
 
         s.configure(band.copy(field = feedFor(WallMetrics.Phone, 30), appending = false))
         val f = s.scene!!.field as WallField.FeedBand
         assertEquals(30, f.songs)
-        assertEquals(before, (0 until 15).map { s.scene!!.rectAt(f.posOf(it)) })
+        assertEquals(before, (0 until 15).map { s.scene!!.rectAt(f.posOfPosition(it)) })
         assertEquals(cam, s.camera.position)
         assertEquals(generation, s.generation)
         assertEquals(3, s.grownIndex)
         assertEquals(WallWave.Batch(15, 30, WaveStyle.Full), s.wave)
         assertFalse(s.isGhost(20))
-        assertTrue(s.isGhost(30))
+        assertTrue(s.isGhost(ghostSlot(30)))
         repeat(30) { s.tick(1f / 30) }
         assertEquals(0f, s.shimmerAlpha, 0f)
     }

@@ -74,7 +74,7 @@ class WallCameraTest {
             val field = feedFor(m, 30)
             val fill = WallScene(m, field).fillRange(vp)!!
             for (i in 0 until field.songs) {
-                val p = field.posOf(i)
+                val p = field.posOfPosition(i)
                 val scene = WallScene(m, field, p)
                 val t = scene.centerTarget(p, vp)
                 val r = scene.rectAt(p)
@@ -88,7 +88,7 @@ class WallCameraTest {
                 assertTrue("$what 横向露边 $t", t.x >= fill.x0 - e && t.x <= fill.x1 + e)
             }
             // 第一首贴着带子左端
-            assertEquals(0f, WallScene(m, field, field.posOf(0)).centerTarget(field.posOf(0), vp).x, 0f)
+            assertEquals(0f, WallScene(m, field, field.posOfPosition(0)).centerTarget(field.posOfPosition(0), vp).x, 0f)
         }
     }
 

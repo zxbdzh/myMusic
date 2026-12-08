@@ -35,6 +35,8 @@ data class PosterPrefs(
     val tvDrift: Boolean = true,
     /** 视角远近（格距倍数），手机、平板、电视各记一份。 */
     val zoom: PosterZoom = PosterZoom(),
+    /** 墙上隐藏重复录音：同名、同歌手、同时长的录音室版只留第一次出现的那张。只影响展示，不动真实队列。 */
+    val hideDuplicates: Boolean = false,
 )
 
 /** 视角按哪一档存：按墙的格距档，不按窗口类型——横屏手机窗口算平板，但墙用手机格距，记在手机那份。 */

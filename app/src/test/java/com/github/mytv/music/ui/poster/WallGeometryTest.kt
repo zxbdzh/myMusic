@@ -114,18 +114,19 @@ class WallGeometryTest {
     fun feedBandIsColumnMajorWithGhostsAndNothingOutside() {
         val f = WallField.FeedBand(rows = 2, songs = 15)
         assertEquals(33, f.tiles)
-        assertEquals(SlotPos(0, 0, 0), f.posOf(0))
-        assertEquals(SlotPos(0, 0, 11), f.posOf(11))
-        assertEquals(SlotPos(0, 1, 0), f.posOf(12))
-        assertEquals(SlotPos(1, 0, 0), f.posOf(24))
-        assertEquals(SlotPos(1, 1, 5), f.posOf(41))
+        assertEquals(SlotPos(0, 0, 0), f.posOfPosition(0))
+        assertEquals(SlotPos(0, 0, 11), f.posOfPosition(11))
+        assertEquals(SlotPos(0, 1, 0), f.posOfPosition(12))
+        assertEquals(SlotPos(1, 0, 0), f.posOfPosition(24))
+        assertEquals(SlotPos(1, 1, 5), f.posOfPosition(41))
         for (i in 0 until f.tiles) {
-            val p = f.posOf(i)
-            assertEquals(i, f.songAt(p.bx, p.by, p.slot))
-            assertEquals(i >= 15, f.isGhost(i))
+            val p = f.posOfPosition(i)
+            val song = f.songAt(p.bx, p.by, p.slot)
+            assertEquals(if (i < 15) i else ghostSlot(i), song)
+            assertEquals(i >= 15, f.isGhost(song))
         }
         // 最后一个占位格之后、带子上下和左边都不画
-        val after = f.posOf(f.tiles)
+        val after = f.posOfPosition(f.tiles)
         assertEquals(-1, f.songAt(after.bx, after.by, after.slot))
         assertEquals(-1, f.songAt(-1, 0, 0))
         assertEquals(-1, f.songAt(0, -1, 0))
@@ -140,23 +141,22 @@ class WallGeometryTest {
         for (metrics in WallMetrics.entries) {
             val before = feedFor(metrics, 15)
             val after = feedFor(metrics, 30)
-            val grown = before.posOf(4)
+            val grown = before.posOfPosition(4)
             val a = WallScene(metrics, before, grown)
             val b = WallScene(metrics, after, grown)
             for (i in 0 until 15) {
-                val p = before.posOf(i)
-                assertEquals(p, after.posOf(i))
+                val p = before.posOfPosition(i)
+                assertEquals(p, after.posOfPosition(i))
                 assertEquals(a.rectAt(p), b.rectAt(p))
                 assertEquals(i, before.songAt(p.bx, p.by, p.slot))
                 assertEquals(i, after.songAt(p.bx, p.by, p.slot))
             }
             // 原来的占位格就地翻成封面（30 首之后的仍是占位格），位置不变
             for (i in 15 until before.tiles) {
-                val p = before.posOf(i)
-                assertEquals(p, after.posOf(i))
-                assertEquals(i, after.songAt(p.bx, p.by, p.slot))
-                assertTrue(before.isGhost(i))
-                assertEquals(i >= 30, after.isGhost(i))
+                val p = before.posOfPosition(i)
+                assertEquals(p, after.posOfPosition(i))
+                assertTrue(before.isGhost(before.songAt(p.bx, p.by, p.slot)))
+                assertEquals(i >= 30, after.isGhost(after.songAt(p.bx, p.by, p.slot)))
             }
             // 屏幕上已有的格子一个都不动
             val cam = WallPoint(-40f, -10f)
@@ -170,9 +170,9 @@ class WallGeometryTest {
     @Test
     fun ghostsFadeFromOpaqueToAboutAFifth() {
         val f = WallField.FeedBand(rows = 1, songs = 15)
-        assertEquals(1f, f.ghostAlpha(15), 1e-6f)
-        assertEquals(1f - 17f / 18f * 0.85f, f.ghostAlpha(32), 1e-6f)
-        for (i in 16 until f.tiles) assertTrue(f.ghostAlpha(i) < f.ghostAlpha(i - 1))
+        assertEquals(1f, f.ghostAlpha(ghostSlot(15)), 1e-6f)
+        assertEquals(1f - 17f / 18f * 0.85f, f.ghostAlpha(ghostSlot(32)), 1e-6f)
+        for (i in 16 until f.tiles) assertTrue(f.ghostAlpha(ghostSlot(i)) < f.ghostAlpha(ghostSlot(i - 1)))
     }
 
     @Test
@@ -239,7 +239,9 @@ class WallGeometryTest {
         val scene = WallScene(WallMetrics.Tv, f)
         val tiles = scene.visibleTiles(WallPoint(-300f, -200f), WallViewport(4000f, 1200f))
         assertEquals(f.tiles, tiles.size)
-        assertEquals((0 until f.tiles).toSet(), tiles.map { it.song }.toSet())
+        // 占位格是 GHOST_BASE 起的合成下标，真实歌曲仍按队列下标
+        assertEquals((0 until 15).toSet(), tiles.map { it.song }.filterNot(::isGhostSlot).toSet())
+        assertEquals(f.tiles - 15, tiles.count { isGhostSlot(it.song) })
         for (t in tiles) assertTrue(t.pos.bx >= 0 && t.pos.by == 0)
     }
 
@@ -330,7 +332,7 @@ class WallGeometryTest {
         val f = WallField.FeedBand(rows = 2, songs = 15)
         val scene = WallScene(WallMetrics.Phone, f)
         val far = WallPoint(99999f, 99999f)
-        for (i in 0 until 15) assertEquals(f.posOf(i), scene.nearestCopy(i, far, WallPoint(0f, 0f)))
+        for (i in 0 until 15) assertEquals(f.posOfPosition(i), scene.nearestCopy(i, far, WallPoint(0f, 0f)))
         assertNull(scene.nearestCopy(15, far, WallPoint(0f, 0f)))
         assertNull(scene.nearestCopy(-1, far, WallPoint(0f, 0f)))
     }
@@ -380,8 +382,8 @@ class WallGeometryTest {
     fun dpadStopsAtTheEndOfTheFeedBand() {
         val f = WallField.FeedBand(rows = 1, songs = 0, ghosts = 12)
         val scene = WallScene(WallMetrics.Tv, f)
-        val rightmost = (0 until 12).maxBy { scene.rectAt(f.posOf(it)).right }
-        assertNull(scene.focusNeighbour(f.posOf(rightmost), 1, 0))
+        val rightmost = (0 until 12).maxBy { scene.rectAt(f.posOfPosition(it)).right }
+        assertNull(scene.focusNeighbour(f.posOfPosition(rightmost), 1, 0))
     }
 
     @Test

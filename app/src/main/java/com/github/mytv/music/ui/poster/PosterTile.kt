@@ -278,7 +278,7 @@ internal class TileAnim(private val env: TileEnv, initial: WallTile, density: Fl
     /** 入场波里这一格走到哪了：不在波里为 1。 */
     fun entrance(t: WallTile): Float {
         val w = wall.wave ?: return 1f
-        val d = WallEntrance.delayOf(w, t.song, t.rect, env.metrics.pitch)
+        val d = WallEntrance.delayOf(w, t.position, t.rect, env.metrics.pitch)
         return if (d < 0f) 1f else WallEntrance.progress(w.style, wall.waveTime - d)
     }
 
@@ -657,8 +657,11 @@ private fun GhostTile(anim: TileAnim, env: TileEnv) {
                         cornerRadius = CornerRadius(max(0f, anim.radius.value.dp.toPx() - half)),
                         style = ring,
                     )
-                    val a = wall.shimmerAlpha
-                    if (a > 0f) shimmer.draw(this, wall.shimmerPhase, a * SHIMMER_PEAK, s.onSurface)
+                    // 只有占位场最外一圈走微光：续取时看得到“正在往外铺”，里面的占位不用跟着闪
+                    if (wall.scene?.field?.isEdgeGhost(anim.tile.song) == true) {
+                        val a = wall.shimmerAlpha
+                        if (a > 0f) shimmer.draw(this, wall.shimmerPhase, a * SHIMMER_PEAK, s.onSurface)
+                    }
                     if (env.lightsOut) drawRect(Color.Black.copy(alpha = LIGHTS_OUT_ALPHA))
                 }
             },

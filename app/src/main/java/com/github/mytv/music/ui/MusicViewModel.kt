@@ -682,6 +682,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val mode: ListeningMode,
         val cookie: String,
         var appending: Boolean = false,
+        /** 续取失败或返回里没有新歌：墙上停止再往外铺占位，副标题写“没有更多了”。 */
+        var exhausted: Boolean = false,
     )
     private class AggregateActiveFeed(
         initialSelection: Map<String, String>,
@@ -1697,6 +1699,75 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 听歌模式是服务端实时生成的流，队列快放完时在尾部续一批。
+     * 续取失败就让队列自然结束，不弹错——用户下次点模式会重新开始。
+     *
+     * [fromWall] 是墙拖到了还没有歌的地方（看见占位格了）：这时不看队列还剩几首，直接续。
+     * [activeFeed.appending] / [aggregateFeedJob] 是两条路径共用的总闸，墙来回拖、连续帧、播放进度同时触发都只会有一个请求在飞。
+     */
+    private fun extendFeedIfNeeded(index: Int, fromWall: Boolean = false) {
+        if (aggregateActiveFeed != null) {
+            controller?.let { maybeExtendAggregateFeed(it, index) }
+            return
+        }
+        val feed = activeFeed ?: return
+        val queue = base.value.queue
+        // 只有当前这首确实是这个流里的，才继续续；用户换成别的队列就停
+        if (queue.getOrNull(index)?.extra?.get(FEED_MARK) != feed.mode.id) return
+        if (feed.appending) return
+        // 流已经到头（上次失败或没取到新歌）：别再自动去要，等墙那边的“没有更多了”提示就够
+        if (feed.exhausted) return
+        if (!fromWall && queue.size - index > FEED_EXTEND_THRESHOLD) return
+        feed.appending = true
+        publishFeed()
+        viewModelScope.launch {
+            val more = runCatching {
+                app.repository.listeningModeSongs(feed.providerId, feed.cookie, feed.mode)
+            }.getOrElse {
+                feed.appending = false
+                feed.exhausted = true
+                publishFeed()
+                return@launch
+            }
+            if (activeFeed !== feed) return@launch
+            val known = base.value.queue.map { it.key }.toSet()
+            val fresh = more.filter { it.key !in known }
+            feed.exhausted = fresh.isEmpty()
+            feed.appending = false
+            publishFeed()
+            if (fresh.isEmpty()) return@launch
+            val player = controller ?: return@launch
+            val marked = fresh.map { it.copy(extra = it.extra + (FEED_MARK to feed.mode.id)) }
+            val tracks = marked.map { canonicalForSong(it) }
+            val queued = tracks.map { preferredSong(it) }
+            player.addMediaItems(queued.map(::mediaItem))
+            base.value = base.value.copy(
+                queue = base.value.queue + queued,
+                canonicalQueue = base.value.canonicalQueue + tracks,
+            )
+        }
+    }
+
+    /**
+     * 墙上拖到了还没有歌的地方（占位格）：听歌模式 / 聚合漫游在队尾续一批。
+     * 普通队列不因为拖墙去取歌——没有正在续流的模式就什么也不做。
+     */
+    fun extendFeedFromWall() {
+        val player = controller ?: return
+        val aggregate = aggregateActiveFeed
+        if (aggregate != null) {
+            // 聚合漫游：直接把可见的缺口补齐，不看播放进度还剩几首；正在取的就不叠加，接不上过的不自动重试
+            if (aggregateFeedJob?.isActive == true) return
+            if (_playlists.value.aggregateListen.retryable) return
+            val selection = _playlists.value.aggregateListen.selectedModes
+            if (selection.isEmpty()) return
+            extendAggregateFeed(aggregate, selection, replace = false)
+            return
+        }
+        extendFeedIfNeeded(player.currentMediaItemIndex, fromWall = true)
+    }
+
     private suspend fun awaitAggregateQueueEdit() {
         // 播放器正在两首之间混音时改时间线会取消淡化，等它自然接完再提交。
         CrossfadeStatus.transition.first { it == null }
@@ -1874,6 +1945,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 providerName = "",
                 appending = _playlists.value.aggregateListen.appending,
                 aggregate = true,
+                // 聚合漫游接不上新歌时 retryable 为真：墙那边同样当作“没有更多了”
+                stalled = _playlists.value.aggregateListen.retryable,
             )
         } else feed?.let {
             ListeningFeedUi(
@@ -1882,6 +1955,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 providerId = it.providerId,
                 providerName = providerName(it.providerId),
                 appending = it.appending,
+                stalled = it.exhausted,
             )
         }
         if (base.value.listeningFeed != ui) base.value = base.value.copy(listeningFeed = ui)
@@ -7767,48 +7841,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 rememberCanonical(result.track)
                 remember("history", historySong(resolved))
                 loadLyrics(resolved)
-            }
-        }
-
-        /**
-         * 听歌模式是服务端实时生成的流，队列快放完时在尾部续一批。
-         * 续取失败就让队列自然结束，不弹错——用户下次点模式会重新开始。
-         */
-        private fun extendFeedIfNeeded(index: Int) {
-            if (aggregateActiveFeed != null) {
-                controller?.let { maybeExtendAggregateFeed(it, index) }
-                return
-            }
-            val feed = activeFeed ?: return
-            val queue = base.value.queue
-            // 只有当前这首确实是这个流里的，才继续续；用户换成别的队列就停
-            if (queue.getOrNull(index)?.extra?.get(FEED_MARK) != feed.mode.id) return
-            if (queue.size - index > FEED_EXTEND_THRESHOLD || feed.appending) return
-            feed.appending = true
-            publishFeed()
-            viewModelScope.launch {
-                val more = runCatching {
-                    app.repository.listeningModeSongs(feed.providerId, feed.cookie, feed.mode)
-                }.getOrElse {
-                    feed.appending = false
-                    publishFeed()
-                    return@launch
-                }
-                feed.appending = false
-                publishFeed()
-                if (activeFeed !== feed) return@launch
-                val known = base.value.queue.map { it.key }.toSet()
-                val fresh = more.filter { it.key !in known }
-                if (fresh.isEmpty()) return@launch
-                val player = controller ?: return@launch
-                val marked = fresh.map { it.copy(extra = it.extra + (FEED_MARK to feed.mode.id)) }
-                val tracks = marked.map { canonicalForSong(it) }
-                val queued = tracks.map { preferredSong(it) }
-                player.addMediaItems(queued.map(::mediaItem))
-                base.value = base.value.copy(
-                    queue = base.value.queue + queued,
-                    canonicalQueue = base.value.canonicalQueue + tracks,
-                )
             }
         }
 

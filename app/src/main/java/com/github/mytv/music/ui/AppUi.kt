@@ -247,6 +247,8 @@ class MusicActions(private val model: MusicViewModel) {
     /** 播放队列移出一首；正在放的不能移，返回 null。返回值交给 [restoreQueueItem] 撤销。 */
     fun removeQueueIndex(index: Int, songKey: String? = null): QueueRemoval? = model.removeQueueIndex(index, songKey)
     fun restoreQueueItem(removal: QueueRemoval) = model.restoreQueueItem(removal)
+    /** 墙上拖到了还没有歌的地方：听歌模式 / 聚合漫游续一批；普通队列什么也不做。 */
+    fun extendFeedFromWall() = model.extendFeedFromWall()
     /** 电视点歌台：聚合搜索、点歌（[next] 是顶歌），返回给手机看的话。 */
     suspend fun searchForKaraoke(query: String): List<CanonicalTrack> = model.searchForKaraoke(query)
     fun orderTrack(track: CanonicalTrack, next: Boolean): String = model.orderTrack(track, next)
@@ -843,6 +845,8 @@ fun TrackActionsSheet(
     onOpenSource: (() -> Unit)?,
     onRemoveFromPlaylist: (() -> Unit)?,
     onDismiss: () -> Unit,
+    /** 从播放队列移出（墙上长按歌曲时给）。正在播放的那首模型侧会拒绝，调用方自己别再给这一行。 */
+    onRemoveFromQueue: (() -> Unit)? = null,
     onMerge: (() -> Unit)? = null,
     wallPage: WallPageActions? = null,
     /**
@@ -912,6 +916,7 @@ fun TrackActionsSheet(
                     onOpenSource?.let { SheetRow(Icons.Filled.SwapHoriz, "选择音源 / 查看其他版本", false, it) },
                     onOpenComments?.let { SheetRow(Icons.AutoMirrored.Filled.Comment, "查看评论", false, keepOpen = true, action = it) },
                     onMerge?.let { SheetRow(Icons.AutoMirrored.Filled.CallMerge, "合并到…", false, it) },
+                    onRemoveFromQueue?.let { SheetRow(Icons.Filled.Delete, "从播放队列移出", true, it) },
                     onRemoveFromPlaylist?.let { SheetRow(Icons.Filled.Delete, "从歌单移除", true, it) },
                     onRemoveFromHistory?.let { SheetRow(Icons.Filled.Delete, "从最近播放删除", true, it) },
                 )

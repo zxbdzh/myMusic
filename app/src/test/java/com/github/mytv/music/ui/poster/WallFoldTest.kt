@@ -219,7 +219,7 @@ class WallFoldTest {
             val seg = vp.segment!!
             val field = feedFor(WallMetrics.Phone, 30)
             for (i in 0 until field.songs) {
-                val p = field.posOf(i)
+                val p = field.posOfPosition(i)
                 val scene = WallScene(WallMetrics.Phone, field, p)
                 val card = scene.onScreen(p, scene.centerTarget(p, vp))
                 val what = "$seg 第 $i 首 $card"

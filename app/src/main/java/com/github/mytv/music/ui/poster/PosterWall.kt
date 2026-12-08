@@ -79,15 +79,18 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** 听歌模式的续流状态：非空时墙按带子排（不循环），[appending] 时队尾占位格走微光。 */
+/**
+ * 听歌模式的续流状态：非空时墙从原点向四周铺开（不循环），[appending] 时队尾占位圈走微光；
+ * [stalled] 表示流已经到头（续取失败或没有更多），占位场收回已出歌那一环，也不再自动续取。
+ */
 @Immutable
-internal data class PosterFeed(val appending: Boolean)
+internal data class PosterFeed(val appending: Boolean, val stalled: Boolean = false)
 
 @Composable
 internal fun rememberPosterWallState(): PosterWallState = remember { PosterWallState() }
 
 /**
- * 海报墙：曲目按封面铺成一面四向拖动的无限墙（听歌模式是一条往右长的带子），[currentIndex] 那首放大成 6×6 的大卡。
+ * 海报墙：曲目按封面铺成一面四向拖动的无限墙（听歌模式不循环，已出的歌之外全是占位格），[currentIndex] 那首放大成 6×6 的大卡。
  *
  * - 只组合视口外扩两个格距内的格子，按 (块, 位) 复用；镜头平移只在摆放阶段读、对齐整像素，格子不重组；
  * - 点格子放大（不是播放），拖动带惯性，长按交给 [onLongPress]；
@@ -125,6 +128,8 @@ internal fun PosterWall(
     currentKey: String? = null,
     holdAwake: Boolean = false,
     onZoomChange: (Float) -> Unit = {},
+    /** 听歌模式：拖到还没有歌的地方，该续一批了（墙自己按距离节流）。普通队列不会调。 */
+    onNeedMore: () -> Unit = {},
 ) {
     val window = LocalAppWindow.current
     // 有分页的折痕时格距按大卡那一段选，大卡只在那一段里居中；没有时和以前一样按整个窗口
@@ -144,8 +149,19 @@ internal fun PosterWall(
     val reduceMotion = LocalAppearance.current.reduceMotion || rememberSystemAnimationsOff()
     val count = songs.size
     val banded = feed != null
-    // 带子高度只看设备档：换视角倍数不重建
-    val field = remember(metrics.kind, count, banded) { if (banded) feedFor(metrics, count) else fieldFor(count) }
+    // 显示序列：开着“隐藏重复录音”时去掉重录、位置压缩；关着时就是队列本身。格子仍引用真实队列下标
+    val order = remember(songs, prefs.hideDuplicates, currentIndex) { wallOrder(songs, prefs.hideDuplicates, currentIndex) }
+    val compressed = order.takeIf { it.size != count }
+    // 听歌模式 / 聚合漫游从原点块向四周铺，普通队列按重复单元平铺；两者的格子都引用真实队列下标。
+    // 流到头了就不再往外铺占位（ghostRings = 0），墙停在已出歌那一环，看得见“没有更多了”
+    val stalled = feed?.stalled == true
+    val field = remember(metrics.kind, banded, order, stalled) {
+        if (banded) {
+            expandingFor(order.size, compressed, if (stalled) 0 else GHOST_RINGS)
+        } else {
+            fieldFor(order.size, compressed)
+        }
+    }
     val scope = rememberCoroutineScope()
     val env = remember(state, scope) { TileEnv(state, scope) }
     val motion = MaterialTheme.motionScheme
@@ -159,6 +175,8 @@ internal fun PosterWall(
         drift = window.isTv && prefs.tvDrift,
         reduceMotion = reduceMotion,
         appending = feed?.appending == true,
+        appendable = banded,
+        stalled = stalled,
         insetTop = insetTop.value,
         insetBottom = insetBottom.value,
         active = active,
@@ -171,6 +189,7 @@ internal fun PosterWall(
         state.onLongPress = onLongPress
         state.onGrownConfirm = onGrownConfirm
         state.onZoomCommit = onZoomChange
+        state.onNeedMore = onNeedMore
         env.metrics = metrics
         env.style = tileStyleFor(metrics.kind)
         env.compact = metrics.compact
@@ -294,7 +313,7 @@ private fun WallTiles(
     val tiles = state.composedTiles
     val generation = state.generation
     val scene = state.scene
-    val band = scene?.field as? WallField.FeedBand
+    val field = scene?.field
     val policy = remember(state) { WallMeasurePolicy(state) }
     // 大卡按实际显示的尺寸排版（视角拉远 / 拉近时不是 6×6 槽位）
     CompositionLocalProvider(LocalWallGrownSize provides scene?.grownDisplay?.dp) {
@@ -302,11 +321,10 @@ private fun WallTiles(
             content = {
                 for (t in tiles) {
                     key(generation, t.pos) {
-                        val ghost = if (band != null && band.isGhost(t.song)) band.ghostAlpha(t.song) else null
                         PosterTile(
                             tile = t,
                             song = songs.getOrNull(t.song),
-                            ghostAlpha = ghost,
+                            ghostAlpha = field?.ghostAlphaOf(t.song),
                             current = currentIndex >= 0 && t.song == currentIndex,
                             env = env,
                             grownContent = if (t.grown) grownContent else null,

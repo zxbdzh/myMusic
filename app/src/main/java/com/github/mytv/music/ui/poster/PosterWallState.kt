@@ -36,6 +36,10 @@ internal data class WallConfig(
     val drift: Boolean,
     val reduceMotion: Boolean,
     val appending: Boolean,
+    /** 这份队列能不能续（听歌模式 / 聚合漫游）：拖到还没有歌的地方时要不要去要新歌。 */
+    val appendable: Boolean = false,
+    /** 流已经到头（续取失败或再也取不到）：占位场收回到已出歌那一环，也不再自动请求。 */
+    val stalled: Boolean = false,
     val insetTop: Float = 0f,
     val insetBottom: Float = 0f,
     /** 播放页盖在墙上时为 false：帧循环停着，镜头的移动（切歌跟随）直接到位，揭开时已经停在新歌上。 */
@@ -62,11 +66,22 @@ internal class WallPalette {
 /** 换了一份 [WallField] 时墙怎么处理：不变、听歌模式续上一批（已有格子不动）、整面墙重排重新入场。 */
 internal enum class FieldChange { Same, Append, Reset }
 
-internal fun fieldChange(old: WallField, new: WallField): FieldChange = when {
-    old == new -> FieldChange.Same
-    old is WallField.FeedBand && new is WallField.FeedBand &&
-        old.rows == new.rows && old.ghosts == new.ghosts && new.songs > old.songs -> FieldChange.Append
-    else -> FieldChange.Reset
+internal fun fieldChange(old: WallField, new: WallField): FieldChange {
+    // 落位表是墙自己按视野维护的（见 PosterWallState.withPlacement），比“换没换场”时忽略它
+    val a = (old as? WallField.Expanding)?.withoutPlacement() ?: old
+    val b = (new as? WallField.Expanding)?.withoutPlacement() ?: new
+    return when {
+        a == b -> FieldChange.Same
+        // 显示序列（去重后的下标表）变了就不是“续一批”：位置全变了，得整面墙重排。
+        // 只是占位场收放（ghostRings 变了，比如流到头了）不算换场，位置照样不动。
+        a is WallField.Expanding && b is WallField.Expanding &&
+            a.order == b.order && b.songs == a.songs -> FieldChange.Same
+        a is WallField.Expanding && b is WallField.Expanding &&
+            a.order == b.order && b.songs > a.songs -> FieldChange.Append
+        a is WallField.FeedBand && b is WallField.FeedBand &&
+            a.rows == b.rows && a.ghosts == b.ghosts && a.order == b.order && b.songs > a.songs -> FieldChange.Append
+        else -> FieldChange.Reset
+    }
 }
 
 /**
@@ -273,6 +288,28 @@ internal class PosterWallState internal constructor(
     internal var onLongPress: (index: Int, fromMenu: Boolean) -> Unit = { _, _ -> }
     internal var onGrownConfirm: (index: Int, current: Boolean) -> Unit = { _, _ -> }
 
+    /** 听歌模式：视野离占位场的边不到 [NEED_MORE_MARGIN_DP] 了，该去要一批新歌（节流见 [askForMoreIfNeeded]）。 */
+    internal var onNeedMore: () -> Unit = {}
+
+    /**
+     * 四个方向（左、右、上、下）上一次要歌时占位场那一边的边沿位置；NaN 表示这个方向还没要过。
+     * 各自记账，所以往一边拖到头要过一次之后，回拖到另一边也还有独立的一次机会，而同一侧不会重复要。
+     */
+    private val askedEdge = FloatArray(4) { Float.NaN }
+
+    /** 这次拖手里哪几侧已经拖到墙边还在往外拽：贴边的方向想再看，就再给一次续取机会。 */
+    private val pushed = BooleanArray(4)
+
+    /**
+     * 听歌模式占位场的落位表：空间槽位 → 显示序列第几首（-1 空着）。追加新歌时优先填当前视野里的空槽，
+     * 所以“按环序铺”的场不会把新封面铺到看不见的地方去；已有卡片的位置永远不动。
+     * 只有 [reset] 才整张表重来（换了队列、去重开关变过）。
+     */
+    private var placement: IntArray? = null
+    private var placedSongs = -1
+    private var placedOrder: List<Int>? = null
+    private var placedCache: WallField.Expanding? = null
+
     private var config: WallConfig? = null
     private var initialized = false
     private var dragFrom: WallPoint? = null
@@ -375,17 +412,29 @@ internal class PosterWallState internal constructor(
             when (fieldChange(s.field, c.field)) {
                 FieldChange.Reset -> reset()
                 FieldChange.Append -> {
-                    val from = (s.field as WallField.FeedBand).songs
-                    val ns = (scene ?: s).withField(c.field)
+                    val from = s.field.songs
+                    val ns = (scene ?: s).withField(withPlacement(c.field))
                     scene = ns
                     viewport?.let { camera.bounds = ns.bounds(it) }
-                    startWave(WallWave.Batch(from, (c.field as WallField.FeedBand).songs, waveStyle(c)))
+                    startWave(WallWave.Batch(from, c.field.songs, waveStyle(c)))
                     applyCurrent(c)
                 }
-                FieldChange.Same -> applyCurrent(c)
+                FieldChange.Same -> {
+                    // 占位场收放（流到头了、或者续取回来又铺开）要换上新场；格子位置不动，只重新夹一下镜头范围
+                    val cur = scene ?: s
+                    val target = withPlacement(c.field)
+                    if (cur.field !== target) {
+                        val ns = cur.withField(target)
+                        scene = ns
+                        viewport?.let { camera.bounds = ns.bounds(it) }
+                    }
+                    applyCurrent(c)
+                }
             }
         }
         publish()
+        // 续取回来、去重开关变过，视野里的占位格也跟着变了：按新的场再评估一次要不要再要
+        askForMoreIfNeeded()
         signal()
     }
 
@@ -452,7 +501,7 @@ internal class PosterWallState internal constructor(
     private fun tryInit() {
         val c = config ?: return
         val vp = viewport ?: return
-        val base = WallScene(c.metrics, c.field).sizedFor(vp)
+        val base = WallScene(c.metrics, withPlacement(c.field)).sizedFor(vp)
         current = c.current
         currentKey = c.currentKey
         focus = null
@@ -477,7 +526,81 @@ internal class PosterWallState internal constructor(
     private fun reset() {
         initialized = false
         generation++
+        // 换队列、去重开关变过：序列全变了，落位表也得整张重铺（新表在 tryInit 里按当前视野建）
+        placement = null
+        placedSongs = -1
+        placedOrder = null
+        placedCache = null
         tryInit()
+    }
+
+    /**
+     * 把配置里那份“按环序展开”的占位场换成带落位表的：已经落位的歌保持原位，新追加的歌（序列 [placedSongs]..）
+     * 先填当前视野里的空槽（连同四周半屏的前瞻），离视口中心近的先填；视野里填满了才按环序往外铺。
+     * 视口和格距都从这里读，所以只能在视口已知之后（[tryInit] / [configure]）调。
+     */
+    private fun withPlacement(f: WallField): WallField {
+        if (f !is WallField.Expanding || f.placed != null) return f
+        val cache = placedCache
+        if (cache != null && cache.songs == f.songs && cache.order == f.order && cache.ghostRings == f.ghostRings) return cache
+        val vp = viewport ?: return f
+        val m = config?.metrics ?: return f
+        val prev = placement
+        // 序列没换才在旧表上补；序列换了（还没走到 reset）只能重铺。只改占位环数（流到头）不影响落位
+        val reuse = prev != null && placedOrder == f.order && placedSongs in 0..f.songs
+        val start = if (reuse) placedSongs else 0
+        val used = if (reuse) ringOfPositions(prev!!) else 0
+        val need = if (f.songs <= 0) 0 else ringOfBlockIndex((f.songs - 1).floorDiv(WallLayout.SLOTS))
+        val ring = max(used, need) + f.ghostRings
+        val size = (2 * ring + 1) * (2 * ring + 1) * WallLayout.SLOTS
+        val table = IntArray(size) { -1 }
+        if (reuse) prev!!.copyInto(table, 0, 0, min(prev.size, size))
+        if (start < f.songs) {
+            // 视野 + 四周半屏：这就是“眼前看得见的空位”，先按到视口中心的距离排
+            val cx = camera.x + vp.width / 2
+            val cy = camera.y + vp.height / 2
+            val padX = vp.width / 2
+            val padY = vp.height / 2
+            val bx0 = max(-ring, floor((camera.x - padX) / m.blockWidth).toInt())
+            val bx1 = min(ring, floor((camera.x + vp.width + padX) / m.blockWidth).toInt())
+            val by0 = max(-ring, floor((camera.y - padY) / m.blockHeight).toInt())
+            val by1 = min(ring, floor((camera.y + vp.height + padY) / m.blockHeight).toInt())
+            val near = ArrayList<Pair<Int, Float>>()
+            for (by in by0..by1) for (bx in bx0..bx1) {
+                val cells = WallLayout.blockRects(bx, by, null)
+                val base = ringIndexOf(bx, by) * WallLayout.SLOTS
+                for (slot in 0 until WallLayout.SLOTS) {
+                    val s = base + slot
+                    if (s >= size || table[s] >= 0) continue
+                    val w = WallLayout.world(bx, by, cells[slot], m)
+                    near += s to ((w.centerX - cx) * (w.centerX - cx) + (w.centerY - cy) * (w.centerY - cy))
+                }
+            }
+            near.sortBy { it.second }
+            var k = start
+            for ((s, _) in near) {
+                if (k >= f.songs) break
+                table[s] = k++
+            }
+            // 眼前填满了，剩下的按环序往外铺
+            var s = 0
+            while (k < f.songs && s < size) {
+                if (table[s] < 0) table[s] = k++
+                s++
+            }
+        }
+        val out = WallField.Expanding(f.songs, f.order, f.ghostRings, table)
+        placement = table
+        placedSongs = f.songs
+        placedOrder = f.order
+        placedCache = out
+        return out
+    }
+
+    /** 落位表里占到的最外环；表是空的时是 0。 */
+    private fun ringOfPositions(t: IntArray): Int {
+        for (s in t.indices.reversed()) if (t[s] >= 0) return ringOfSpatial(s)
+        return 0
     }
 
     /**
@@ -668,7 +791,6 @@ internal class PosterWallState internal constructor(
         }
         return true
     }
-
     internal fun requestWallFocus() {
         try {
             focusRequester.requestFocus()
@@ -684,6 +806,7 @@ internal class PosterWallState internal constructor(
 
     internal fun beginDrag() {
         dragFrom = camera.beginDrag()
+        pushed.fill(false)
         lastTick = clock()
         publish()
     }
@@ -691,7 +814,11 @@ internal class PosterWallState internal constructor(
     /** 手指从开始拖动处移了 ([dx], [dy]) dp；墙跟着手指走，镜头反向。 */
     internal fun dragBy(dx: Float, dy: Float) {
         val from = dragFrom ?: return
-        camera.dragTo(WallPoint(from.x - dx, from.y - dy), from)
+        val want = WallPoint(from.x - dx, from.y - dy)
+        val c = camera.dragTo(want, from)
+        // 已经贴到场边还继续往那个方向拽：这一侧再给一次续取机会（同一次拖手里只算一次）
+        if (c.hitX) pushed[if (want.x > c.point.x) 1 else 0] = true
+        if (c.hitY) pushed[if (want.y > c.point.y) 3 else 2] = true
         publish()
     }
 
@@ -766,7 +893,7 @@ internal class PosterWallState internal constructor(
             } else if (confirm.onUp() == ConfirmResult.Short) {
                 confirmFocused()
             }
-            // 带子的尽头没有邻格：不吃掉，焦点按普通规则移出墙
+            // 这个方向上没有邻格（带子的边）：不吃掉，焦点按普通规则移出墙
             else -> if (down) return moveFocus(key.dx, key.dy)
         }
         return true
@@ -837,7 +964,13 @@ internal class PosterWallState internal constructor(
     internal val needsFrames: Boolean get() = camera.isAnimating || wave != null || shimmerBusy
 
     private val shimmerTarget: Float
-        get() = if (config?.appending == true && scene?.field is WallField.FeedBand) 1f else 0f
+        get() {
+            val f = scene?.field
+            val hasGhosts = f is WallField.FeedBand || f is WallField.Expanding
+            // 流到头了就不再闪：占位场也不再往外长，再闪就是骗人
+            val live = config?.appending == true && config?.stalled != true
+            return if (live && hasGhosts) 1f else 0f
+        }
 
     private val shimmerBusy: Boolean
         get() {
@@ -925,10 +1058,59 @@ internal class PosterWallState internal constructor(
         camX = camera.x
         camY = camera.y
         val p = metrics.pitch
-        cellX = cullCell(camera.x, p)
-        cellY = cullCell(camera.y, p)
+        val nx = cullCell(camera.x, p)
+        val ny = cullCell(camera.y, p)
+        cellX = nx
+        cellY = ny
         isDrifting = camera.isDrifting
         chromeVisible = !camera.chromeIdle
+        // 每帧都看一眼视野离占位场的边还有多远：计算只有几次比较，不做遍历
+        askForMoreIfNeeded()
+    }
+
+    /**
+     * 视野快贴到占位场的边了就要一批新歌（听歌模式 / 聚合漫游）。
+     *
+     * 门槛按**当前镜头视口**算：视野的某一边离占位场对应的那条边不到 [NEED_MORE_MARGIN_DP]，
+     * 说明那个方向前面只剩一两屏的占位了，该提前铺；远端的占位格再深也不触发（不扫全场、不看最大序号）。
+     * 节流按方向各自记：同一侧只在场的边沿**变过之后**才会再要一次，于是来回拖、连续帧都不会重复请求；
+     * 反方向又拖到头时，那一侧有自己的一次机会。场还没长大、用户却贴着同一侧一直往外拽（[pushed]）时，
+     * 也再补一批，不然拖到头就没反应了。真正在飞的请求还有 ViewModel 的 appending / job 做总闸，
+     * 和播放进度的续取共用同一份保护。
+     */
+    private fun askForMoreIfNeeded() {
+        if (config?.appendable != true) return
+        // 流已经到头：场不再长，也不该再问
+        if (config?.stalled == true) return
+        val s = scene ?: return
+        val vp = viewport ?: return
+        val f = s.field as? WallField.Expanding ?: return
+        val r = f.ghostRing.toFloat()
+        val m = s.metrics
+        val left = -r * m.blockWidth
+        val right = (r + 1) * m.blockWidth
+        val top = -r * m.blockHeight
+        val bottom = (r + 1) * m.blockHeight
+        val cam = camera.position
+        // 四个方向各自记账，但一次评估最多只发一个请求（多了 ViewModel 那边也会并成一次）
+        var need = false
+        if (cam.x - left <= NEED_MORE_MARGIN_DP) need = askEdge(0, left) || need
+        if (right - (cam.x + vp.width) <= NEED_MORE_MARGIN_DP) need = askEdge(1, right) || need
+        if (cam.y - top <= NEED_MORE_MARGIN_DP) need = askEdge(2, top) || need
+        if (bottom - (cam.y + vp.height) <= NEED_MORE_MARGIN_DP) need = askEdge(3, bottom) || need
+        // 场没长大（还没出到下一个块），但用户已经把这一侧拖到头还在往外拽：再看一眼，补一批
+        if (!need) need = pushed[0] || pushed[1] || pushed[2] || pushed[3]
+        if (need) {
+            pushed.fill(false)
+            onNeedMore()
+        }
+    }
+
+    /** 这个方向这一侧的边沿还没为它要过歌就记下来；边沿没变过就不算新的一次。 */
+    private fun askEdge(side: Int, edge: Float): Boolean {
+        if (askedEdge[side] == edge) return false
+        askedEdge[side] = edge
+        return true
     }
 
     private fun signal() {
@@ -946,6 +1128,9 @@ internal class PosterWallState internal constructor(
 
         /** 原型减少动画时背景位置停在 50%：相位 (1.3 − 0.5) / 2.6，光带中心正好在格子中间。 */
         const val SHIMMER_STILL = 0.8f / 2.6f
+
+        /** 视野离占位场的边不到这么多 dp 就去要新歌：提前铺一两屏，又不会一进来就请求。 */
+        const val NEED_MORE_MARGIN_DP = 400f
 
         private const val NO_FRAME = Long.MIN_VALUE
     }

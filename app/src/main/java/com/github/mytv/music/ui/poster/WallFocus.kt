@@ -157,5 +157,16 @@ internal fun WallScene.followTarget(song: Int, cam: WallPoint, viewport: WallVie
     return nearestCopy(song, cam, screen)
 }
 
-/** 这一格坐的是还没出的歌（听歌模式队尾的占位格）。 */
-internal fun WallField.isGhost(song: Int): Boolean = this is WallField.FeedBand && isGhost(song)
+/** 这一格坐的是还没出的歌（听歌模式里还没到的位置）。 */
+internal fun WallField.isGhost(song: Int): Boolean = when (this) {
+    is WallField.Expanding -> isGhost(song)
+    is WallField.FeedBand -> isGhost(song)
+    else -> false
+}
+
+/** 占位格的透明度；不是占位格返回 null（照常画封面）。 */
+internal fun WallField.ghostAlphaOf(song: Int): Float? = when (this) {
+    is WallField.Expanding -> if (isGhost(song)) ghostAlpha(song) else null
+    is WallField.FeedBand -> if (isGhost(song)) ghostAlpha(song) else null
+    else -> null
+}

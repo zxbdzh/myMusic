@@ -1,5 +1,20 @@
 # Third-party notices
 
+## Media3 FFmpeg audio extension
+
+- Upstream: https://github.com/androidx/media/tree/1.11.1/libraries/decoder_ffmpeg
+- License: Apache License 2.0 for the Java renderer/decoder and JNI wrapper; FFmpeg 6.0.1 is licensed under LGPL-2.1-or-later, with the upstream license text bundled at `lib-decoder-ffmpeg/src/main/jni/COPYING.LGPLv2.1`.
+- Location: `lib-decoder-ffmpeg`
+- Usage: a trimmed, audio-only FFmpeg build (no avformat/avfilter/swscale/libass) is statically linked into `libffmpegJNI.so`; `FfmpegAudioRenderer` is used as a fallback when the platform decoder cannot handle a track. The exact decoder list and build script are in `lib-decoder-ffmpeg/src/main/jni/` so the LGPL library can be rebuilt and relinked from source.
+
+## Monkey's Audio SDK
+
+- Upstream: https://www.monkeysaudio.com/developers.html
+- Version included: 13.51 SDK (`MAC_1351_SDK.zip`)
+- License: BSD 3-Clause; the upstream license text is bundled at `lib-decoder-ape/src/main/jni/mac/License.txt`.
+- Location: `lib-decoder-ape/src/main/jni/mac`
+- Usage: APE is not supported by Android or Media3, so `lib-decoder-ape` feeds Monkey's Audio frames to this decoder through a small JNI layer. The vendored copy disables compression (`APE_SUPPORT_COMPRESS`) and keeps only the decompression path.
+
 ## music-lib
 
 - Upstream: https://github.com/guohuiyuan/music-lib
@@ -7,11 +22,15 @@
 - License: GNU Affero General Public License v3.0
 - Location: third_party/music-lib
 
-The vendored Go source is retained as the reference for the Kotlin native port in `app/src/main/java/com/mytv/mymusic/data/native`. This includes the word-timing lyric conversions ported from `lyrics/lyrics.go` (`ParseLRC` / `ParseYRC` / `ParseQRC` / `ParseKRC` / `ConvertVerbatimLRC` → the verbatim-LRC output in `QQProvider.kt`, `KugouProvider.kt`, `NetEaseProvider.kt`), the `spotify/` package (anonymous Web Player search, the public-embed and chart-mirror fallbacks, the Web API credential/token flow → `SpotifyProvider.kt`), and the audio-quality ladders from `model/quality.go` plus each platform's `quality.go` (`AudioQuality` / `AudioQualityOption` / `NormalizeAudioQuality`, the per-platform candidate ladders, and the "never silently downgrade a requested tier" rule → `AudioQuality.kt` and the per-provider `availableQualityOptions` / `downloadUrlWithQuality`). The Kotlin port is a derivative work distributed under AGPL-3.0. Modifications must retain this notice and the AGPL-3.0 terms.
+The vendored Go source is retained as the reference for the Kotlin native port in `app/src/main/java/com/github/mytv/music/data/native`. This includes the word-timing lyric conversions ported from `lyrics/lyrics.go` (`ParseLRC` / `ParseYRC` / `ParseQRC` / `ParseKRC` / `ConvertVerbatimLRC` → the verbatim-LRC output in `QQProvider.kt`, `KugouProvider.kt`, `NetEaseProvider.kt`), the `spotify/` package (anonymous Web Player search, the public-embed and chart-mirror fallbacks, the Web API credential/token flow → `SpotifyProvider.kt`), and the audio-quality ladders from `model/quality.go` plus each platform's `quality.go` (`AudioQuality` / `AudioQualityOption` / `NormalizeAudioQuality`, the per-platform candidate ladders, and the "never silently downgrade a requested tier" rule → `AudioQuality.kt` and the per-provider `availableQualityOptions` / `downloadUrlWithQuality`). The Kotlin port is a derivative work distributed under AGPL-3.0. Modifications must retain this notice and the AGPL-3.0 terms.
 
 ### QQ Music authenticated vkey requests
 
 `QQProvider.kt` sends the Web `musicu.fcg` / `music.vkey.GetVkey` request with the account `uin` in both `comm` and `param`, plus `g_tk` / `g_tk_new_20200303` derived from `qm_keyst` (or `qqmusic_key`). A request body with `uin=0` is kept only for anonymous access; sending it alongside a logged-in cookie makes QQ treat the request as anonymous and caps playback at 128 kbps. This request contract follows SPlayer-Next's QQ Music authentication fixes (`electron/main/apis/qqmusic/modules/song_url.ts`, commits `e417cd42c48fd0f76e1fd41834973bd977d34817` and `485b9918c4bf38e12df68213294e129eafe6499e`) and the credential fields documented by `L-1124/QQMusicApi`. No source code from those projects is bundled here.
+
+### QQ Music desktop search
+
+`QQProvider.kt` searches songs, albums and artists through `POST https://u.y.qq.com/cgi-bin/musicu.fcg` with `music.search.SearchCgiService` / `DoSearchForQQMusicDesktop`. The request field names, desktop `comm` values and 37-character `searchid` shape were cross-checked against LX Music Desktop's `src/renderer/utils/musicSdk/tx/musicSearch.js` and MergeMusic's `backend/search.py`; no source code from those projects is bundled here.
 
 ### Spotify additions beyond the vendored Go reference
 
@@ -159,6 +178,12 @@ Attribution: the license-exchange envelope, the `data:text/plain;base64,<PSSH>` 
 
 - Not verified on device: whether Apple's Widevine licence server accepts a generic Android device's CDM, and whether the resulting stream decrypts, could not be tested here. What *was* verified with a real signed-in account (2026-11-05): `/v1/me/account?meta=subscription` returns `active: true`; `/v1/play/assets?id=<adamId>&kind=song&includeLicenseUrls=true&hlsEncryption=CBC&hlsProfile=enhancedHls` returns `keyServerUrl` (matching the constant above), a `widevineKeyCertificateUrl` and a `url` pointing at a `…_lossy.m3u8` manifest that is structurally identical to the `enhancedHls` one; and the licence endpoint accepts the session — without a token it answers `failureType: 2002` ("Your session has ended"), with a valid token and a deliberately malformed challenge it answers `errorCode: -42585` / `status: -1021` instead, i.e. it gets past authentication and fails only on the challenge. The final step cannot be exercised here because the x86 emulator cannot instantiate a Widevine CDM at all (`MediaDrm` throws `UnsupportedSchemeException: NO_INIT`), so a physical device is required. The failure mode remains a playback error that falls back to the preview, i.e. no worse than before this was added.
 
+## Temari (Apple FairPlay sample decryption)
+
+- Upstream: https://github.com/SyngUp/Temari
+- License: MIT License
+- Usage: `app/src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libtemari.so` are built from Temari 0.3.1 plus a small JNI wrapper (`src/jni.rs` in that build). The Kotlin side (`data/native/TemariNative.kt`) only wraps template creation and per-sample decryption; no other Temari source is bundled. The wrapper adds no decryption logic of its own.
+
 ## YesPlayMusic (lyrics background rhythm)
 
 - Upstream: https://github.com/ijoji42/YesPlayMusic
@@ -195,12 +220,12 @@ SOFTWARE.
 - Upstream: https://github.com/chthollyphile/folia-major
 - Revision checked: f96c65b27f7ca351e8db781301cedfa0a52252e2 (upstream HEAD on 2026-10-29)
 - License: GNU Affero General Public License v3.0
-- Location: `app/src/main/java/com/mytv/mymusic/ui/poster` (the `Wall*.kt` layout core and the poster UI built on it)
+- Location: `app/src/main/java/com/github/mytv/music/ui/poster` (the `Wall*.kt` layout core and the poster UI built on it)
 - Usage: the queue / collection poster wall adapts the layout mechanism of folia-major's Lattice view: 12×8-unit blocks holding 12 poster slots; four hand-drawn block templates × four mirrors, with the template chosen by a linear step over the block coordinates and the mirror by a coordinate hash; infinite tiling of a repeat cell of ceil(N/12) blocks; growing a tapped poster in place to 6×6 and reflowing only its own block with the minimum-movement exact cover; following the current track with the camera to the nearest copy; and D-pad navigation scored as gap + 2·miss + pitch. myMusic redrew the four templates, precomputes the 192 reflows offline (`WallReflowTable.kt`) and replaces the visual layer with Material 3 Expressive components. The code is a Kotlin rewrite, not a copy of the upstream TypeScript, and no upstream assets are bundled. It is a derivative work distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
 
 ## Folia mods (full-screen lyric animations)
 
-Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage` (`modes/` holds one file per ported animation). Each mod was read from the package in the Folium mod catalog and rewritten as native Kotlin / Jetpack Compose drawing code: no upstream JavaScript, WebView, script engine or dynamic code loading is involved, and no upstream images, fonts or other assets are bundled. Visual parameters that were not exposed in the app keep the upstream defaults. Random motion is seeded per song instead of `Math.random`, and every port draws a static frame when "reduce motion" is on.
+Location: `app/src/main/java/com/github/mytv/music/ui/player/stage` (`modes/` holds one file per ported animation). Each mod was read from the package in the Folium mod catalog and rewritten as native Kotlin / Jetpack Compose drawing code: no upstream JavaScript, WebView, script engine or dynamic code loading is involved, and no upstream images, fonts or other assets are bundled. Visual parameters that were not exposed in the app keep the upstream defaults. Random motion is seeded per song instead of `Math.random`, and every port draws a static frame when "reduce motion" is on.
 
 ### folia-major official sample mods (AGPL-3.0)
 
@@ -264,21 +289,21 @@ These features were written from the mods' public descriptions only; none of the
 
 - Upstream: https://github.com/chthollyphile/folia-major, revision a82d000d077e4731427bff895db5dc6b3c3c8c7b (2026-11-28)
 - License: GNU Affero General Public License v3.0
-- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/LatentBackground.kt`
+- Location: `app/src/main/java/com/github/mytv/music/ui/player/stage/LatentBackground.kt`
 - Usage: under the seven Folia-derived lyric animations above, the player paints Folia's default host background "Latent" instead of myMusic's own flow backdrop, ported from `src/components/visualizer/backgrounds/latent/` (`LatentBackground.tsx`, `tuning.ts`, `entry.tsx`), `backgrounds/useBlendedColors.ts`, `src/utils/colorPalette.ts` (`extractRepresentativeColorsFromPixels`), `src/utils/colorExtractor.ts`, `src/utils/colorMix.ts`, the Midnight theme in `src/services/baseThemes.ts`, the defaults in `src/types.ts` and the colour blend timing in `styleTransition/softFocus.ts`. Both shader layers are evaluated on the CPU (the mesh on a coarse grid, the dither pattern per cell); the audio response maps myMusic's three bands onto Folia's five. This file is a derivative work distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
 
 ### Folia "Common" host background (AGPL-3.0)
 
 - Upstream: https://github.com/chthollyphile/folia-major, revision a82d000d077e4731427bff895db5dc6b3c3c8c7b (2026-11-28)
 - License: GNU Affero General Public License v3.0
-- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/StageBackdrops.kt`
+- Location: `app/src/main/java/com/github/mytv/music/ui/player/stage/StageBackdrops.kt`
 - Usage: the Folia lyric animations' host background option "封面渐变" and "几何" are ported from `src/components/visualizer/backgrounds/common/` (`entry.tsx`, `FluidBackground.tsx`, `GeometricBackground.tsx`, `GeometricBackground.css`): the cover-colour layer (blurred cover, diagonal primary/secondary gradient at 40% overlay, theme colour at 0.75) and the geometric layer (15 drifting/rotating shapes, 20 rising particles, vignette, per-band scale from myMusic's three bands). The blurred cover reuses myMusic's cached software-blurred cover sheet. This file is a derivative work distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
 
 ### Folia "Nomand" host background (AGPL-3.0)
 
 - Upstream: https://github.com/chthollyphile/folia-major, revision a82d000d077e4731427bff895db5dc6b3c3c8c7b (2026-11-28)
 - License: GNU Affero General Public License v3.0
-- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/NomandBackground.kt`
+- Location: `app/src/main/java/com/github/mytv/music/ui/player/stage/NomandBackground.kt`
 - Usage: the Folia lyric animations' host background option "漫游" is ported from `src/components/visualizer/backgrounds/nomand/` (`NomandBackgroundLayer.tsx`, `nomandShaderAdjustments.ts`, `tuning.ts`, `entry.tsx`): its five Paper image effects (image dithering, fluted glass, paper texture, halftone dots, lens distortion) and their tuning, with the shape parameters from `nomandShaderAdjustments.ts` and the defaults from Folia's `DEFAULT_NOMAND_BACKGROUND_TUNING`. The shaders are Paper Shaders' `imageDitheringFragmentShader`, `flutedGlassFragmentShader`, `paperTextureFragmentShader`, `halftoneDotsFragmentShader`, `lensDistortionFragmentShader` plus `shader-utils.js` and `shader-sizing.js`, evaluated on the CPU (`NomandBackground.kt`, `NomandEffects.kt`). The 128×128 noise texture at `app/src/main/assets/nomand/noise.png` is Paper Shaders' `getShaderNoiseTexture()` image. These files are derivative works distributed under AGPL-3.0; modifications must retain this notice and the AGPL-3.0 terms.
 
 ### Paper Shaders (Apache-2.0)
@@ -297,12 +322,12 @@ These features were written from the mods' public descriptions only; none of the
 
 - Upstream: https://github.com/shub39/Rush
 - Revision checked: 546e72fd3c2afe1fdaf6a934cc8a9471dc839cb4 (release 7.5.3, 2026-11-27) for the lyric animation; first ported from 9fa1391c4b4b472f7d03c9bfbd47612330574463 (master on 2026-11-09, app version 7.2.1)
-- Metadata fallback: the LRCLIB search sequence (cleaned title/artist/album, combined query, then original title) follows the 7.2.1 revision's `LrcLibApi`. Lyrics come from the public LRCLIB service. Rush uses Genius search artwork; myMusic instead uses tokenless Apple Search results so no upstream credential is bundled. Matching and candidate scoring use myMusic's existing `TrackMatcher`. Implementation: `app/src/main/java/com/mytv/mymusic/data/metadata/CommunityMetadata.kt`.
+- Metadata fallback: the LRCLIB search sequence (cleaned title/artist/album, combined query, then original title) follows the 7.2.1 revision's `LrcLibApi`. Lyrics come from the public LRCLIB service. Rush uses Genius search artwork; myMusic instead uses tokenless Apple Search results so no upstream credential is bundled. Matching and candidate scoring use myMusic's existing `TrackMatcher`. Implementation: `app/src/main/java/com/github/mytv/music/data/metadata/CommunityMetadata.kt`.
 - Share cards revision checked: 5a952bf6894df97b63819bdb372abad479c503f6 (master on 2026-11-18)
 - Copyright (C) 2026 Shubham Gorai
 - License: GNU General Public License v3.0 or (at your option) any later version
-- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/modes/Rush*.kt`,
-  `app/src/main/java/com/mytv/mymusic/ui/player/share/{ShareCards,ShareCardShapes,ShareLyricsScreen,ShareModel}.kt`
+- Location: `app/src/main/java/com/github/mytv/music/ui/player/stage/modes/Rush*.kt`,
+  `app/src/main/java/com/github/mytv/music/ui/player/share/{ShareCards,ShareCardShapes,ShareLyricsScreen,ShareModel}.kt`
 - Usage: the "Rush" lyric animation is a Kotlin rewrite of Rush's lyrics page:
   the synced lyric list (current line anchored at one third of the viewport,
   0.8 scale and distance blur for other lines, auto-scroll pause after dragging),
@@ -349,7 +374,7 @@ These features were written from the mods' public descriptions only; none of the
 - Revision checked: 4d8e0270e95c49cb061599de9d08ecf93c0147eb (2026-11-28)
 - Copyright (C) the AMLL contributors (amll-dev)
 - License: GNU Affero General Public License v3.0
-- Location: `app/src/main/java/com/mytv/mymusic/ui/player/stage/modes/Amll*.kt`
+- Location: `app/src/main/java/com/github/mytv/music/ui/player/stage/modes/Amll*.kt`
 - Usage: the "AMLL" lyric animation is a Kotlin / Jetpack Compose rewrite of
   AMLL's lyric player and mesh background: line grouping with background
   vocals and duet sides, the timeline that decides which lines are playing and
@@ -419,6 +444,14 @@ These features were written from the mods' public descriptions only; none of the
 - Usage: the Provider SDK publishes myMusic's current song, timed and word-by-word lyrics, translation and playback position to Lyricon; the Subscriber SDK receives the active player's corresponding state. Integration follows the official documentation at https://tomakino.github.io/lyricon/zh-cn/developer/provider/ and https://tomakino.github.io/lyricon/zh-cn/developer/subscriber/.
 - Distribution: the SDK AARs and their lyric model dependency are resolved from Maven Central and packaged by Gradle. No upstream source files, images or other assets are vendored in this repository. The Android 6.0–8.0 no-op behaviour is provided by the SDK; the Binder / SharedMemory bridge requires Android 8.1 or later.
 
+## SuperLyric / SuperLyricApi
+
+- Upstream: https://github.com/HChenX/SuperLyric and https://github.com/HChenX/SuperLyricApi
+- Version: SuperLyricApi 4.0
+- License: GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later in the source headers; the repository metadata lists LGPL-2.1), https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+- Usage: the official Publisher API sends myMusic's current song, full timed and word-by-word lyrics, translation and phonetic text to the locally installed SuperLyric service. Playback state and progress are read from the system MediaSession by SuperLyric.
+- Distribution: the AAR is resolved from JitPack and packaged by Gradle. No upstream source files, images or other assets are vendored in this repository. The AAR declares `minSdk 26`; myMusic keeps `minSdk 23`, allows the library only during manifest merge, and does not load the publisher on Android 6.0–7.x.
+
 ## Media3 FLAC decoder extension
 
 - Upstream: https://github.com/androidx/media (`libraries/decoder_flac`, tag 1.11.1)
@@ -433,6 +466,20 @@ These features were written from the mods' public descriptions only; none of the
 - License: Xiph BSD 3-Clause (`COPYING.Xiph` in the vendored tree). Headers under `src/share/` used by libFLAC are LGPL-2.1 (`COPYING.LGPL`); the full license texts are shipped alongside the source.
 - Location: `lib-decoder-flac/src/main/jni/libflac`
 - Usage: software FLAC decoder behind the Media3 extension above. Local changes: encoder sources are excluded from the CMake target (decoder only), and `_FILE_OFFSET_BITS=32` is defined because minSdk 23's 32-bit bionic only declares `fseeko64` from API 24.
+
+## ONNX Runtime
+
+- Upstream: https://github.com/microsoft/onnxruntime (Android package `com.microsoft.onnxruntime:onnxruntime-android` 1.22.0)
+- License: MIT License
+- Location: `lib-separation/src/main/jni/include/onnxruntime_c_api.h` (header taken from the AAR); the runtime library itself is not bundled.
+- Usage: K 歌「本机分离」. When the user downloads the component, the app fetches only `jni/<abi>/libonnxruntime.so` from the published AAR and loads it at runtime through `lib-separation`'s JNI bridge (`OrtGetApiBase`).
+
+## Spleeter (2stems model) / sherpa-onnx
+
+- Upstream model: https://github.com/deezer/spleeter (MIT License, © Deezer); ONNX conversion `sherpa-onnx-spleeter-2stems-fp16` by k2-fsa (https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-fp16).
+- Upstream code: https://github.com/k2-fsa/sherpa-onnx (`sherpa-onnx/csrc/offline-source-separation-spleeter-impl.h`), Apache License 2.0
+- Location: `app/src/main/java/com/github/mytv/music/playback/karaoke/SpleeterDsp.kt`
+- Usage: the two model files are downloaded on demand, not bundled. `SpleeterDsp` ports sherpa-onnx's pre/post-processing (44.1 kHz, n_fft 4096, hop 1024, 1024-bin magnitude input in 512-frame chunks, soft mask v²/(v²+a²), inverse STFT). Local changes: chunks are streamed instead of expanding the whole song's spectrum, and the two channels' vocals are summed to mono.
 
 ## Music platform brand marks
 
@@ -486,7 +533,7 @@ OF THE POSSIBILITY OF SUCH DAMAGE.
 
 - Upstream: https://github.com/nayuki/QR-Code-generator
 - License: MIT License
-- Location: `app/src/main/java/com/mytv/mymusic/ui/settings/QrCode.kt` (`QrEncoder`, `QrCodeImage`)
+- Location: `app/src/main/java/com/github/mytv/music/ui/settings/QrCode.kt` (`QrEncoder`, `QrCodeImage`)
 - Usage: reference implementation for the local QR encoder (byte mode, error-correction level M, versions 1–40, Reed–Solomon ECC, mask selection). The Kotlin port is a derivative work distributed under AGPL-3.0. It renders the login QR codes, the project / Telegram QR codes on the About screen, and the temporary TV sync-setup address, so no QR image has to be fetched from a third-party service.
 
 ## Roboto Flex

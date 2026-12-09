@@ -52,6 +52,17 @@
   不要拿快慢决定清单权威性。实现见 `data/update/UpdateManifestChecker.kt`，
   回归见 `UpdateManifestCheckTest.kt`。
 
+## 同步官方
+
+- 判断有没有官方更新只看提交，不看 Releases 页面：`git fetch origin main --tags`，
+  用 `git ls-remote --tags origin 'v*'` 按版本号取最高的正式发行标签，记下它指向的提交；
+  不要用 `gh release list` 或 Release 页面当依据。
+- 只同步到该正式发行标签的提交，不把尚未发版的 `origin/main` 新提交一起并进来。
+  合并前用 `git log --oneline <官方提交> ^fork/main` 确认待同步范围，用
+  `git merge-base --is-ancestor <官方提交> fork/main` 判断是否已同步。
+- 发版前确认 `.github/workflows/build.yml` 的共存 job 仍生成
+  `packages["com.mytv.mymusic.coexist"]` 并在发布前用 jq 校验；清单缺这一项时旧版收不到更新。
+
 ## 发版（GitHub Actions）
 
 - 官方包只在 `mytv-android/myMusic` 发布；fork 上的 `coexist-release` job 发共存包，

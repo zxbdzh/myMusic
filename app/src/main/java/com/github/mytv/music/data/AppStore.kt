@@ -120,6 +120,9 @@ enum class LyricAutoSwitch { Fixed, Random, Tempo }
  */
 enum class StageBackdropStyle { Latent, LatentStill, Cover, Nomand, Geometric, Solid }
 
+/** 全屏歌词底部的频谱画法：平滑面积、圆角光柱、双层丝带。 */
+enum class StageSpectrumStyle { Flow, Bars, Ribbon }
+
 /** Nomand 的图片效果，顺序照上游的设置卡。 */
 @Serializable
 enum class NomandEffect { Dithering, FlutedGlass, PaperTexture, HalftoneDots, LensDistortion }
@@ -236,6 +239,7 @@ data class LyricStagePrefs(
     val auto: LyricAutoSwitch = LyricAutoSwitch.Fixed,
     val tempoRules: List<TempoRule> = DefaultTempoRules,
     val spectrum: Boolean = false,
+    val spectrumStyle: StageSpectrumStyle = StageSpectrumStyle.Flow,
     /** Folia 歌词模组的宿主背景，见 [StageBackdropStyle]。 */
     val backdrop: StageBackdropStyle = StageBackdropStyle.Latent,
     /** 漫游背景的效果与调参，见 [NomandBackdropPrefs]。 */
@@ -281,9 +285,12 @@ internal fun decodePresets(raw: String?): List<StagePreset> {
 
 private val presetJson = Json { ignoreUnknownKeys = true }
 
-/** 每首歌记下的随机结果和速度（最近 [LYRIC_MEMORY_LIMIT] 首）。 */
+/**
+ * 每首歌记下的随机结果、速度和歌词延迟（最近 [LYRIC_MEMORY_LIMIT] 首）。
+ * [offsetMs] 正数让歌词晚出现、负数提前，只对这一首生效。
+ */
 @Serializable
-data class LyricMemoryEntry(val mode: String = "", val bpm: Float = 0f)
+data class LyricMemoryEntry(val mode: String = "", val bpm: Float = 0f, val offsetMs: Long = 0L)
 
 const val LYRIC_MEMORY_LIMIT = 2000
 
@@ -306,6 +313,24 @@ enum class CrossfadeMode(val label: String) {
     Fade("交叉淡化"),
     None("不过渡"),
 }
+
+/**
+ * 音频输出方式。
+ * - [Auto]：按电视 / 音响上报的能力决定，支持的压缩环绕声直接直通；
+ * - [Passthrough]：AC-3、E-AC-3、DTS 这类基础压缩音轨即使设备没上报也尝试直通，
+ *   高阶编码（JOC、DTS-HD、TrueHD）仍要求设备自己上报；
+ * - [Pcm]：全部在电视上解码成 PCM 再输出，能继续用电视的音效和均衡。
+ *
+ * 无损 FLAC 不在 IEC61937 里，任何档位都只能解码成 PCM 送出。
+ */
+enum class AudioOutputMode(val label: String) {
+    Auto("自动"),
+    Passthrough("直通"),
+    Pcm("PCM"),
+}
+
+private fun String?.toAudioOutputMode(): AudioOutputMode =
+    AudioOutputMode.entries.firstOrNull { it.name == this } ?: AudioOutputMode.Auto
 
 /**
  * GitHub 加速镜像；空串是源站直连。
@@ -448,6 +473,7 @@ class SettingsStore(private val context: Context) {
     private val playerVolumeKey = intPreferencesKey("player_volume")
     /** 是否申请系统音频焦点（独占播放）；关掉后其它应用出声时继续播放。 */
     private val exclusivePlaybackKey = booleanPreferencesKey("exclusive_playback")
+    private val audioOutputModeKey = stringPreferencesKey("audio_output_mode")
     private val audioQualityKey = stringPreferencesKey("audio_quality")
     /** 移动网络单独的音质偏好；空串表示跟随 Wi-Fi 偏好（兼容只有单一偏好的旧版本）。 */
     private val audioQualityMobileKey = stringPreferencesKey("audio_quality_mobile")
@@ -543,6 +569,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val lyricVisualizerMemoryKey = stringPreferencesKey("lyric_visualizer_memory")
     private val lyricPluginSettingsKey = stringPreferencesKey("lyric_plugin_settings")
     private val lyricSpectrumKey = booleanPreferencesKey("lyric_spectrum")
+    private val lyricSpectrumStyleKey = stringPreferencesKey("lyric_spectrum_style")
     private val lyricStageBackdropKey = stringPreferencesKey("lyric_stage_backdrop")
     private val lyricNomandKey = stringPreferencesKey("lyric_nomand")
     private val lyricSublineKey = stringPreferencesKey("lyric_subline")
@@ -595,6 +622,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             volumeNormalization = values[volumeNormalizationKey] ?: false,
             playerVolume = (values[playerVolumeKey] ?: 100).coerceIn(0, 100),
             exclusivePlayback = values[exclusivePlaybackKey] ?: true,
+            audioOutputMode = values[audioOutputModeKey].toAudioOutputMode(),
             audioQuality = values[audioQualityKey] ?: "auto",
             audioQualityMobile = values[audioQualityMobileKey] ?: "",
             showBottomNav = values[showBottomNavKey] ?: true,
@@ -698,6 +726,8 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun playerVolume(value: Int) =
         context.dataStore.edit { it[playerVolumeKey] = value.coerceIn(0, 100) }
     suspend fun exclusivePlayback(value: Boolean) = context.dataStore.edit { it[exclusivePlaybackKey] = value }
+    suspend fun audioOutputMode(value: AudioOutputMode) =
+        context.dataStore.edit { it[audioOutputModeKey] = value.name }
     suspend fun audioQuality(value: String) = context.dataStore.edit { it[audioQualityKey] = value }
     suspend fun audioQualityMobile(value: String) = context.dataStore.edit { it[audioQualityMobileKey] = value }
     suspend fun showBottomNav(value: Boolean) = context.dataStore.edit { it[showBottomNavKey] = value }
@@ -1053,6 +1083,7 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         tempoRules = runCatching { json.decodeFromString<List<TempoRule>>(values[lyricTempoRulesKey] ?: "") }
             .getOrNull()?.takeIf { it.size == DefaultTempoRules.size } ?: DefaultTempoRules,
         spectrum = values[lyricSpectrumKey] ?: false,
+        spectrumStyle = StageSpectrumStyle.entries.firstOrNull { it.name == values[lyricSpectrumStyleKey] } ?: StageSpectrumStyle.Flow,
         backdrop = StageBackdropStyle.entries.firstOrNull { it.name == values[lyricStageBackdropKey] } ?: StageBackdropStyle.Latent,
         nomand = runCatching { json.decodeFromString<NomandBackdropPrefs>(values[lyricNomandKey].orEmpty()) }
             .getOrNull()?.sanitized() ?: NomandBackdropPrefs(),
@@ -1075,6 +1106,7 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         it[lyricVisualizerAutoKey] = value.auto.name
         it[lyricTempoRulesKey] = json.encodeToString(value.tempoRules)
         it[lyricSpectrumKey] = value.spectrum
+        it[lyricSpectrumStyleKey] = value.spectrumStyle.name
         it[lyricStageBackdropKey] = value.backdrop.name
         it[lyricNomandKey] = json.encodeToString(value.nomand.sanitized())
         it[lyricSublineKey] = value.subline.name
@@ -1135,7 +1167,8 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
             val kept = LinkedHashMap<String, LyricMemoryEntry>()
             for ((key, entry) in memory) {
                 if (entry.mode.isNotEmpty()) forgotten[key] = entry.mode
-                if (entry.bpm > 0f) kept[key] = entry.copy(mode = "")
+                // 速度和歌词延迟不属于随机结果，留着
+                if (entry.bpm > 0f || entry.offsetMs != 0L) kept[key] = entry.copy(mode = "")
             }
             it[lyricVisualizerMemoryKey] = json.encodeToString<Map<String, LyricMemoryEntry>>(kept)
         }
@@ -1433,6 +1466,8 @@ data class AppSettings(
      * 会暂停本应用；关掉后不申请焦点，其它应用出声时继续播放，可能两边同时出声。
      */
     val exclusivePlayback: Boolean = true,
+    /** 音频输出方式：自动 / 直通 / PCM，见 [AudioOutputMode]。 */
+    val audioOutputMode: AudioOutputMode = AudioOutputMode.Auto,
     /**
      * 播放音质偏好：`auto` 或某个 `AudioQuality.id`。作为 Wi-Fi / 有线等不计费网络的偏好，
      * 也是移动网络没单独设置时的兜底。平台不支持所选档位时按 auto 处理。

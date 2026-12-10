@@ -257,6 +257,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import okhttp3.OkHttpClient
 import androidx.work.WorkInfo
 import com.github.mytv.music.BackgroundWork
 import com.github.mytv.music.data.share.PreparedShareAudio
@@ -575,6 +576,7 @@ data class BoundPlaylistAccess(
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MyMusicApp
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+    private val http = OkHttpClient()
     private val base = MutableStateFlow(MusicUiState())
     private val settingsState = app.settings.state.stateIn(
         viewModelScope,
@@ -9465,13 +9467,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 字号倍率，夹在 [FLOATING_LYRICS_FONT_SCALE_RANGE]：设置页的滑块和服务读数用它，两边永远一致。 */
+    fun setFloatingLyricsFontScale(value: Float) = viewModelScope.launch {
+        app.settings.floatingLyricsStyle { style -> style.copy(fontScale = clampFloatingLyricsFontScale(value)) }
+    }
+
     /** 当前句是否跟随封面取色（桌面歌词）。 */
     fun setFloatingLyricsFollowCoverColor(value: Boolean) = viewModelScope.launch {
         app.settings.floatingLyricsStyle { style -> style.copy(followCoverColor = value) }
-    }
-
-    fun setFloatingLyricsFontScale(value: Float) = viewModelScope.launch {
-        app.settings.floatingLyricsStyle { style -> style.copy(fontScale = clampFloatingLyricsFontScale(value)) }
     }
 
     fun setLyriconProviderEnabled(value: Boolean) = viewModelScope.launch { app.settings.lyriconProviderEnabled(value) }

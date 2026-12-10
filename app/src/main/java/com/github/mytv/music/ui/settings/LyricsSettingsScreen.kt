@@ -445,30 +445,122 @@ internal fun LyricsSettingsScreen(
                         }
                     },
                     index = 0,
-                    count = 1,
+                    count = 2,
                     summary = if (overlayGranted) {
                         "点歌词显示操作条，拖动可调整位置。"
                     } else {
                         "需要“显示在其他应用上层”权限；打开时会先跳转到系统授权页面。"
                     },
                 )
-            }
-            item(key = "floatingLock", contentType = "switch") {
                 SwitchRow(
                     title = "锁定桌面歌词",
                     checked = state.floatingLyricsStyle.locked,
                     onCheckedChange = actions::setFloatingLyricsLocked,
-                    index = 0,
-                    count = 1,
+                    index = 1,
+                    count = 2,
                     summary = "锁定后不能拖动，触摸由下方应用接收。可在这里、播放页菜单或支持的系统媒体卡片解锁。",
+                    enabled = state.floatingLyricsEnabled && overlayGranted,
                 )
             }
             item(key = "floatingNote", contentType = "note") {
                 SettingsNote("点一下歌词显示按钮，再点歌词返回 myMusic；按钮几秒后自动隐藏。拖动调整位置并自动记住，撤掉系统权限后歌词会隐藏。")
             }
-            item(key = "floatingSubline") {
+            // 颜色和字号只对手机、平板的悬浮窗有意义；电视上这一组整段不显示（上面 !television 里）
+            item(key = "floatingFollowCover", contentType = "switch") {
+                SwitchRow(
+                    title = "当前句跟随封面取色",
+                    checked = state.floatingLyricsStyle.followCoverColor,
+                    onCheckedChange = actions::setFloatingLyricsFollowCoverColor,
+                    index = 0,
+                    count = 1,
+                    summary = "根据当前封面调整当前句颜色；无封面或取色失败时使用固定色。",
+                )
+            }
+            item(key = "floatingStyle", contentType = "settingRow") {
                 SegmentedGroup {
-                    val floating = state.floatingLyricsStyle
+                    ListRow(
+                        title = "当前句颜色",
+                        index = 0,
+                        count = 2,
+                        onClick = { floatingColorTarget = FloatingLyricsColorTarget.Text },
+                        icon = Icons.Filled.Palette,
+                        summary = if (state.floatingLyricsStyle.followCoverColor) "跟随封面时作为兜底色" else "大字那一行的文字颜色",
+                        trailing = { FloatingColorSwatch(floatingCoverColor ?: state.floatingLyricsStyle.textColor) },
+                    )
+                    ListRow(
+                        title = "副行颜色",
+                        index = 1,
+                        count = 2,
+                        onClick = { floatingColorTarget = FloatingLyricsColorTarget.Secondary },
+                        icon = Icons.Filled.Palette,
+                        summary = "翻译、音译、下一句或歌手名的文字颜色",
+                        trailing = { FloatingColorSwatch(state.floatingLyricsStyle.secondaryColor) },
+                    )
+                }
+            }
+            val floating = state.floatingLyricsStyle
+            // 预览要跟着背景开关、宽度和对齐一起变，才看得出这些设置的实际效果
+            item(key = "floatingPreview", contentType = "floatingPreview") {
+                FloatingLyricsPreview(floating, floatingCoverColor)
+            }
+            item(key = "floatingWidth", contentType = "rhythmOffset") {
+                val width = floating.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE)
+                FloatingLyricsSizeRow("宽度 $width%", "宽度", 75 == width) { step ->
+                    actions.setFloatingLyricsStyle {
+                        it.copy(widthPercent = if (step == 0) 75 else
+                            (it.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE) + step * 5).coerceIn(FLOATING_LYRICS_WIDTH_RANGE))
+                    }
+                }
+            }
+            item(key = "floatingAlignment", contentType = "toggleGroup") {
+                ConnectedToggleGroup(
+                    options = FloatingLyricsAlignment.entries,
+                    selected = floating.alignment,
+                    onSelect = { alignment -> actions.setFloatingLyricsStyle { it.copy(alignment = alignment) } },
+                    label = { it.label },
+                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+                )
+            }
+            item(key = "floatingFont", contentType = "rhythmOffset") {
+                FloatingLyricsSizeRow("字号 ${floatingLyricsFontScaleLabel(floating.fontScale)}", "字号", floating.fontScale == 1f) { step ->
+                    actions.setFloatingLyricsFontScale(if (step == 0) 1f else floating.fontScale + step * 0.1f)
+                }
+            }
+            item(key = "floatingAlpha", contentType = "rhythmOffset") {
+                val alpha = clampFloatingLyricsTextAlpha(floating.textAlpha)
+                FloatingLyricsSizeRow("文字透明度 $alpha%", "透明度", alpha == 100) { step ->
+                    actions.setFloatingLyricsStyle {
+                        it.copy(
+                            textAlpha = if (step == 0) 100
+                            else clampFloatingLyricsTextAlpha(it.textAlpha + step * 10),
+                        )
+                    }
+                }
+            }
+            item(key = "floatingBackground", contentType = "settingRow") {
+                SwitchRow(
+                    title = "显示背景",
+                    checked = floating.background,
+                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(background = value) } },
+                    index = 0,
+                    count = 1,
+                    summary = "半透明壁纸或亮色画面上也能看清歌词。",
+                )
+            }
+            item(key = "floatingPrimaryLines", contentType = "settingRow") {
+                SwitchRow(
+                    title = "长句双行显示",
+                    checked = floating.primaryMaxLines >= 2,
+                    onCheckedChange = { value ->
+                        actions.setFloatingLyricsStyle { it.copy(primaryMaxLines = if (value) 2 else 1) }
+                    },
+                    index = 0,
+                    count = 1,
+                    summary = "只影响当前句；关闭时超长句末尾省略。",
+                )
+            }
+            item(key = "floatingSubline", contentType = "settingRow") {
+                SegmentedGroup {
                     SwitchRow(
                         title = "显示翻译",
                         checked = floating.showTranslation,
@@ -483,7 +575,7 @@ internal fun LyricsSettingsScreen(
                         onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(showRomanization = value) } },
                         index = 1,
                         count = 3,
-                        summary = "没有罗马音的歌曲自动跳过。",
+                        summary = "没有罗马音时自动跳过。",
                     )
                     SwitchRow(
                         title = "显示下一句",
@@ -491,134 +583,40 @@ internal fun LyricsSettingsScreen(
                         onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(showNextLine = value) } },
                         index = 2,
                         count = 3,
-                        summary = "副行最多两条，按翻译、罗马音、下一句的顺序取。",
+                        summary = "和翻译、音译按顺序取，受下方条数限制。",
                     )
                 }
             }
-            item(key = "floatingPrimaryLines") {
-                SwitchRow(
-                    title = "长句双行显示",
-                    checked = state.floatingLyricsStyle.primaryMaxLines >= 2,
-                    onCheckedChange = { value ->
-                        actions.setFloatingLyricsStyle { it.copy(primaryMaxLines = if (value) 2 else 1) }
-                    },
-                    index = 0,
-                    count = 1,
-                    summary = "只影响当前句；关闭时超长句末尾省略。",
-                )
-            }
-            item(key = "floatingAlpha") {
-                val alpha = clampFloatingLyricsTextAlpha(state.floatingLyricsStyle.textAlpha)
-                FloatingLyricsSizeRow("文字透明度 $alpha%", "透明度", alpha == 100) { step ->
-                    actions.setFloatingLyricsStyle {
-                        it.copy(
-                            textAlpha = if (step == 0) 100
-                            else clampFloatingLyricsTextAlpha(it.textAlpha + step * 10),
-                        )
-                    }
-                }
-            }
-            item(key = "floatingFade") {
-                SwitchRow(
-                    title = "切句动画",
-                    checked = state.floatingLyricsStyle.animateLines,
-                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(animateLines = value) } },
-                    index = 0,
-                    count = 1,
-                    summary = "切到下一句时淡入并轻微上移；关闭后直接切换。",
-                )
-            }
-            item(key = "floatingAlignment", contentType = "toggleGroup") {
-                ConnectedToggleGroup(
-                    options = FloatingLyricsAlignment.entries,
-                    selected = state.floatingLyricsStyle.alignment,
-                    onSelect = { value -> actions.setFloatingLyricsStyle { it.copy(alignment = value) } },
-                    label = { it.label },
-                    modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-                )
-            }
-            item(key = "floatingWidth", contentType = "rhythmOffset") {
-                val width = state.floatingLyricsStyle.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE)
-                FloatingLyricsSizeRow("宽度 $width%", "宽度", 75 == width) { step ->
-                    actions.setFloatingLyricsStyle {
-                        it.copy(widthPercent = if (step == 0) 75 else
-                            (it.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE) + step * 5).coerceIn(FLOATING_LYRICS_WIDTH_RANGE))
-                    }
-                }
-            }
-            item(key = "floatingBackground", contentType = "switch") {
-                SwitchRow(
-                    title = "半透明底板",
-                    checked = state.floatingLyricsStyle.background,
-                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(background = value) } },
-                    index = 0,
-                    count = 1,
-                    summary = "让歌词在较亮或复杂的背景上更清楚。",
-                )
-            }
-            item(key = "floatingCoverColor", contentType = "switch") {
-                SwitchRow(
-                    title = "当前句跟随封面取色",
-                    checked = state.floatingLyricsStyle.followCoverColor,
-                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(followCoverColor = value) } },
-                    index = 0,
-                    count = 1,
-                    summary = "自动取封面主色并调亮到看得清；没有封面或取色失败时用下面的固定色。只影响当前句。",
-                )
-            }
-            item(key = "floatingStyle", contentType = "settingRow") {
+            item(key = "floatingEffects", contentType = "settingRow") {
                 SegmentedGroup {
-                    ListRow(
-                        title = "当前句颜色",
+                    SwitchRow(
+                        title = "显示两条副行",
+                        checked = floating.twoSublines,
+                        onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(twoSublines = value) } },
                         index = 0,
-                        count = 2,
-                        onClick = { floatingColorTarget = FloatingLyricsColorTarget.Text },
-                        icon = Icons.Filled.Palette,
-                        summary = "大字那一行的文字颜色；跟随封面时作为兜底色",
-                        trailing = { FloatingColorSwatch(floatingCoverColor ?: state.floatingLyricsStyle.textColor) },
+                        count = 3,
+                        summary = "按翻译、音译、下一句的顺序显示，最多两条。",
                     )
-                    ListRow(
-                        title = "副行颜色",
+                    SwitchRow(
+                        title = "逐字高亮",
+                        checked = floating.karaoke,
+                        onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(karaoke = value) } },
                         index = 1,
-                        count = 2,
-                        onClick = { floatingColorTarget = FloatingLyricsColorTarget.Secondary },
-                        icon = Icons.Filled.Palette,
-                        summary = "翻译或下一句的文字颜色",
-                        trailing = { FloatingColorSwatch(state.floatingLyricsStyle.secondaryColor) },
+                        count = 3,
+                        summary = "只有整句时间时，按整句时长估算高亮进度。",
+                    )
+                    SwitchRow(
+                        title = "切句动画",
+                        checked = floating.animateLines,
+                        onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(animateLines = value) } },
+                        index = 2,
+                        count = 3,
+                        summary = "换句淡入并轻微上移。",
                     )
                 }
-            }
-            item(key = "floatingFont", contentType = "rhythmOffset") {
-                val scale = state.floatingLyricsStyle.fontScale
-                FloatingLyricsSizeRow("字号 ${floatingLyricsFontScaleLabel(scale)}", "字号", scale == 1f) { step ->
-                    actions.setFloatingLyricsFontScale(if (step == 0) 1f else scale + step * 0.1f)
-                }
-            }
-            item(key = "floatingPreview") {
-                FloatingLyricsPreview(state.floatingLyricsStyle, floatingCoverColor)
             }
             item(key = "floatingStyleNote", contentType = "note") {
                 SettingsNote("更改立即生效。拖动后会分别记住横屏和竖屏的位置。")
-            }
-            item(key = "floatingSublineCount", contentType = "settingRow") {
-                SwitchRow(
-                    title = "显示两条副行",
-                    checked = state.floatingLyricsStyle.twoSublines,
-                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(twoSublines = value) } },
-                    index = 0,
-                    count = 1,
-                    summary = "按翻译、音译、下一句的顺序显示，最多两条。",
-                )
-            }
-            item(key = "floatingKaraoke", contentType = "settingRow") {
-                SwitchRow(
-                    title = "逐字高亮",
-                    checked = state.floatingLyricsStyle.karaoke,
-                    onCheckedChange = { value -> actions.setFloatingLyricsStyle { it.copy(karaoke = value) } },
-                    index = 0,
-                    count = 1,
-                    summary = "只有整句时间时，按整句时长估算高亮进度。",
-                )
             }
         }
         item(key = "lyriconHead", contentType = "sectionHeader") { SectionLabel("词幕（Lyricon）") }

@@ -369,6 +369,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun setFloatingLyricsColor(textColor: Int? = null, secondaryColor: Int? = null) =
         model.setFloatingLyricsColor(textColor, secondaryColor)
     fun setFloatingLyricsFontScale(value: Float) = model.setFloatingLyricsFontScale(value)
+    fun setFloatingLyricsFollowCoverColor(value: Boolean) = model.setFloatingLyricsFollowCoverColor(value)
     fun setLyriconProviderEnabled(value: Boolean) = model.setLyriconProviderEnabled(value)
     fun setLyriconSubscriberEnabled(value: Boolean) = model.setLyriconSubscriberEnabled(value)
     fun setSuperLyricEnabled(value: Boolean) = model.setSuperLyricEnabled(value)

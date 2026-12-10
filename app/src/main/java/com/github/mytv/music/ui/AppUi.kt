@@ -126,6 +126,8 @@ import com.github.mytv.music.data.SearchKind
 import com.github.mytv.music.data.Playlist
 import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.data.Song
+import com.github.mytv.music.data.stats.StatsFormat
+import com.github.mytv.music.data.stats.StatsPeriod
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.sync.SyncStrategy
 import com.github.mytv.music.data.update.InstallResult
@@ -288,6 +290,8 @@ class MusicActions(private val model: MusicViewModel) {
     fun clearNotice() = model.clearNotice()
 
     fun createPlaylist(name: String) = model.createPlaylist(name)
+    fun setLibraryPlaylistSort(value: com.github.mytv.music.data.LibraryPlaylistSort) = model.setLibraryPlaylistSort(value)
+    fun toggleLibraryPlaylistReverse() = model.toggleLibraryPlaylistReverse()
     fun renamePlaylist(id: String, name: String) = model.renamePlaylist(id, name)
     fun deletePlaylist(id: String) = model.deletePlaylist(id)
     fun addSongToPlaylist(id: String, song: Song) = model.addSongToPlaylist(id, song)
@@ -328,6 +332,16 @@ class MusicActions(private val model: MusicViewModel) {
         model.insertPlaylistEntry(entry.playlistId, entry.position, entry.songKey, entry.payload)
     fun clearPlayHistory() = model.clearPlayHistory()
     fun removePlayHistory(key: String) = model.removePlayHistory(key)
+
+    // 听歌统计
+    val listeningStats get() = model.listeningStats
+    val statsBrief get() = model.statsBrief
+    fun loadListeningStats(period: StatsPeriod) = model.loadListeningStats(period)
+    fun playStatsSong(trackKey: String) = model.playStatsSong(trackKey)
+    fun setListeningStatsEnabled(value: Boolean) = model.setListeningStatsEnabled(value)
+    fun clearListeningStats() = model.clearListeningStats()
+    fun exportListeningStats(period: StatsPeriod, format: StatsFormat, onResult: (Result<String>) -> Unit) =
+        model.exportListeningStats(period, format, onResult)
     fun restoreSaved(songs: List<com.github.mytv.music.data.SavedSong>) = model.restoreSavedSongs(songs)
     fun importLink(link: String) = model.openLink(link)
 
@@ -434,6 +448,7 @@ class MusicActions(private val model: MusicViewModel) {
     fun setVolumeNormalization(value: Boolean) = model.setVolumeNormalization(value)
     fun setPlayerVolume(value: Int) = model.setPlayerVolume(value)
     fun setExclusivePlayback(value: Boolean) = model.setExclusivePlayback(value)
+    fun setAutoPlayLast(value: Boolean) = model.setAutoPlayLast(value)
     fun setAudioOutputMode(value: AudioOutputMode) = model.setAudioOutputMode(value)
     fun setAudioQuality(network: AudioQualityNetwork, value: String) = model.setAudioQuality(network, value)
     fun toggleAggregateProvider(id: String) = model.toggleAggregateProvider(id)

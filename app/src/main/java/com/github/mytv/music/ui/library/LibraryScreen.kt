@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,19 +46,23 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.outlined.Cloud
 import com.github.mytv.music.ui.components.AppAlertDialog
@@ -115,11 +120,14 @@ import com.github.mytv.music.data.DOWNLOAD_DONE
 import com.github.mytv.music.data.DOWNLOAD_FAILED
 import com.github.mytv.music.data.DownloadRecord
 import com.github.mytv.music.data.ListenTaskState
+import com.github.mytv.music.data.LibraryPlaylistSort
 import com.github.mytv.music.ui.KugouWelfareUi
 import com.github.mytv.music.ui.SodaWelfareUi
 import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.data.SavedSong
 import com.github.mytv.music.data.Song
+import com.github.mytv.music.data.stats.StatsBrief
+import com.github.mytv.music.data.stats.formatListenDuration
 import com.github.mytv.music.data.sync.SyncStatus
 import com.github.mytv.music.data.sync.SyncUiState
 import com.github.mytv.music.ui.Cover
@@ -176,6 +184,7 @@ class LibraryNav(
     val openKugouWelfare: () -> Unit = {},
     val openLocalMusic: () -> Unit = {},
     val openKaraokeTakes: () -> Unit = {},
+    val openStats: () -> Unit = {},
 )
 
 /**
@@ -191,6 +200,7 @@ private class NewMenu(
 
 private class LibraryPlaylists(
     val groups: Map<String, List<LocalPlaylistSummary>>,
+    val order: LibraryPlaylistOrder,
     source: String?,
     val listState: LazyListState,
     val selectSource: (String?) -> Unit,
@@ -207,6 +217,7 @@ fun LibraryScreen(
     history: List<SavedSong>,
     downloads: List<DownloadRecord>,
     playlists: List<LocalPlaylistSummary>,
+    order: LibraryPlaylistOrder = LibraryPlaylistOrder(),
     covers: Map<String, List<String>>,
     sync: SyncUiState,
     listen: ListenTaskState,
@@ -215,14 +226,15 @@ fun LibraryScreen(
     actions: MusicActions,
     nav: LibraryNav,
     detailPane: @Composable (playlistId: String, onClosed: () -> Unit) -> Unit,
+    statsBrief: StatsBrief = StatsBrief(),
 ) {
     val window = LocalAppWindow.current
     var createOpen by remember { mutableStateOf(false) }
     var linkOpen by remember { mutableStateOf(false) }
     var playlistSource by rememberSaveable { mutableStateOf<String?>(null) }
-    val groups = remember(playlists) { libraryPlaylistGroups(playlists) }
+    val groups = remember(playlists, order) { libraryPlaylistGroups(sortLibraryPlaylists(playlists, order)) }
     val listState = rememberLazyListState()
-    val libraryPlaylists = LibraryPlaylists(groups, playlistSource, listState) { source ->
+    val libraryPlaylists = LibraryPlaylists(groups, order, playlistSource, listState) { source ->
         playlistSource = source
         // tab 只管下面的歌单：已经滚过 tab 时回到 tab 这一项（钉在顶上，下面紧接新分组的第一张），
         // 没滚过就不动，磁贴和入口留在原处
@@ -245,9 +257,9 @@ fun LibraryScreen(
     }
 
     when {
-        window.isTv -> TvLibrary(state, history, libraryPlaylists, covers, sync, stats, listen, soda, kugou, actions, nav, menu)
-        window.isTablet && window.twoPane -> TabletLibrary(libraryPlaylists, covers, sync, stats, favorites, listen, soda, kugou, actions, nav, menu, detailPane, state.providers)
-        else -> PhoneLibrary(libraryPlaylists, covers, sync, stats, favorites, listen, soda, kugou, actions, nav, menu, state.providers)
+        window.isTv -> TvLibrary(state, history, libraryPlaylists, covers, sync, stats, listen, soda, kugou, actions, nav, menu, statsBrief)
+        window.isTablet && window.twoPane -> TabletLibrary(libraryPlaylists, covers, sync, stats, favorites, listen, soda, kugou, actions, nav, menu, detailPane, state.providers, statsBrief)
+        else -> PhoneLibrary(libraryPlaylists, covers, sync, stats, favorites, listen, soda, kugou, actions, nav, menu, state.providers, statsBrief)
     }
 
     if (createOpen) {
@@ -288,6 +300,7 @@ private fun PhoneLibrary(
     nav: LibraryNav,
     menu: NewMenu,
     providers: List<ProviderInfo> = emptyList(),
+    statsBrief: StatsBrief = StatsBrief(),
 ) {
     val karaokeTakes = TakeStore.takes.collectAsState().value.size
     val window = LocalAppWindow.current
@@ -329,8 +342,8 @@ private fun PhoneLibrary(
                     tileHeight = if (window.isPhone) 100.dp else 112.dp,
                 )
             }
-            libraryEntryItems(soda, kugou, listen, sync, nav, karaokeTakes)
-            item(key = "plHead", contentType = "section") { PlaylistsHead(playlists, menu) }
+            libraryEntryItems(soda, kugou, listen, sync, nav, karaokeTakes, statsBrief)
+            item(key = "plHead", contentType = "section") { PlaylistsHead(playlists, menu, actions) }
             playlistSourcesHeader(playlists, providers)
             playlistItems(playlists, covers, sync, conflictIds, settled, null, onOpen = nav.openPlaylist, onCreate = menu.onCreate, providers = providers)
         }
@@ -354,19 +367,98 @@ internal fun libraryPlaylistTabCounts(
 private fun playlistGroupName(providerId: String, providers: List<ProviderInfo>): String =
     if (providerId.isBlank()) "本地歌单" else providerName(providers, providerId)
 
-/** 「歌单」标题：右边是新建（各形态同一个 Split button）；有分组 tab 时数量写在 tab 上，没有时这里挂总数。 */
+/** 「歌单」标题：右边是新建；排序单独一行，窄屏和大字体也不会把新建按钮挤没。 */
 @Composable
-private fun PlaylistsHead(playlists: LibraryPlaylists, menu: NewMenu) {
-    SectionLabel(
-        "歌单",
-        trailing = {
-            if (!playlists.hasPlatformSources) {
-                CountTag("${playlists.visible.values.sumOf { it.size }} 个")
-                Spacer(Modifier.width(8.dp))
+private fun PlaylistsHead(playlists: LibraryPlaylists, menu: NewMenu, actions: MusicActions) {
+    Column {
+        SectionLabel(
+            "歌单",
+            trailing = {
+                if (!playlists.hasPlatformSources) {
+                    CountTag("${playlists.visible.values.sumOf { it.size }} 个")
+                    Spacer(Modifier.width(8.dp))
+                }
+                NewPlaylistSplitButton(menu)
+            },
+        )
+        PlaylistSortControls(
+            order = playlists.order,
+            onSort = actions::setLibraryPlaylistSort,
+            onReverse = actions::toggleLibraryPlaylistReverse,
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
+        )
+    }
+}
+
+/** 两个独立控制：排序方式菜单，以及可长按的整体反序。两者都写入本机偏好。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PlaylistSortControls(
+    order: LibraryPlaylistOrder,
+    onSort: (LibraryPlaylistSort) -> Unit,
+    onReverse: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+    ) {
+        Box {
+            TextButton(
+                onClick = { expanded = true },
+                modifier = Modifier.tvFocusRing(RoundedCornerShape(50)),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(order.sort.label, maxLines = 1)
+                Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp))
             }
-            NewPlaylistSplitButton(menu)
-        },
-    )
+            AppDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                shape = RoundedCornerShape(20.dp),
+            ) {
+                LibraryPlaylistSort.entries.forEach { sort ->
+                    DropdownMenuItem(
+                        text = { Text(sort.label) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Sort, null) },
+                        trailingIcon = if (sort == order.sort) ({ Icon(Icons.Filled.Check, "当前排序") }) else null,
+                        onClick = { expanded = false; onSort(sort) },
+                        modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
+                    )
+                }
+            }
+        }
+        val reverseLabel = if (order.reversed) "取消歌单反序" else "歌单反序"
+        Surface(
+            modifier = Modifier
+                .size(48.dp)
+                .tvFocusRing(CircleShape)
+                .combinedClickable(
+                    onClickLabel = reverseLabel,
+                    onLongClickLabel = reverseLabel,
+                    onClick = onReverse,
+                    onLongClick = onReverse,
+                )
+                .semantics {
+                    contentDescription = reverseLabel
+                    stateDescription = if (order.reversed) "已反序" else "正序"
+                },
+            shape = CircleShape,
+            color = if (order.reversed) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.SwapVert,
+                    null,
+                    tint = if (order.reversed) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
 }
 
 /** 分组 tab 那一项的 key：切换分组时按它找回 tab 的位置。 */
@@ -417,7 +509,25 @@ private fun LazyListScope.libraryEntryItems(
     sync: SyncUiState,
     nav: LibraryNav,
     karaokeTakes: Int,
+    statsBrief: StatsBrief,
 ) {
+    item(key = "listeningStats", contentType = "card") {
+        ListRow(
+            title = "听歌统计",
+            index = 0,
+            count = 1,
+            onClick = nav.openStats,
+            icon = Icons.Filled.Insights,
+            iconTone = IconTone.Primary,
+            summary = if (statsBrief.todayMs > 0) {
+                "今天 ${formatListenDuration(statsBrief.todayMs)} · 本周 ${formatListenDuration(statsBrief.weekMs)}"
+            } else {
+                "今天还没听 · 本周 ${formatListenDuration(statsBrief.weekMs)}"
+            },
+            value = if (statsBrief.weekMs > 0) formatListenDuration(statsBrief.weekMs) else "查看",
+            modifier = Modifier.padding(top = 12.dp),
+        )
+    }
     // 本地音乐是音乐库，单独一行（有 K 歌录音时和它一组）；两个会员入口另成一组
     val localCount = if (karaokeTakes > 0) 2 else 1
     item(key = "localMusic", contentType = "card") {
@@ -528,13 +638,14 @@ private fun TabletLibrary(
     menu: NewMenu,
     detailPane: @Composable (playlistId: String, onClosed: () -> Unit) -> Unit,
     providers: List<ProviderInfo> = emptyList(),
+    statsBrief: StatsBrief = StatsBrief(),
 ) {
     val karaokeTakes = TakeStore.takes.collectAsState().value.size
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     val visible = playlists.visible.values
     val selected = selectedId?.takeIf { id -> visible.any { group -> group.any { it.id == id } } }
         ?: visible.firstOrNull()?.firstOrNull()?.id
-    // 默认选中的第一项要记住：歌单按修改时间排序，同步改动别的歌单时右栏不该跟着跳。
+    // 默认选中的第一项要记住：排序或播放时间变化时，右栏不该跟着跳到另一张歌单。
     // 这只是同步的状态修正，没有挂起或绘制时序依赖，用带 key 的 SideEffect。
     SideEffect(selected) { if (selected != null && selected != selectedId) selectedId = selected }
     val settled = rememberSettled()
@@ -594,8 +705,8 @@ private fun TabletLibrary(
                         }
                     }
                 }
-                libraryEntryItems(soda, kugou, listen, sync, nav, karaokeTakes)
-                item(key = "plHead", contentType = "section") { PlaylistsHead(playlists, menu) }
+                libraryEntryItems(soda, kugou, listen, sync, nav, karaokeTakes, statsBrief)
+                item(key = "plHead", contentType = "section") { PlaylistsHead(playlists, menu, actions) }
                 playlistSourcesHeader(playlists, providers)
                 playlistItems(playlists, covers, sync, conflictIds, settled, selected, onOpen = { selectedId = it }, onCreate = menu.onCreate, providers = providers)
             }
@@ -647,6 +758,7 @@ private fun TvLibrary(
     actions: MusicActions,
     nav: LibraryNav,
     menu: NewMenu,
+    statsBrief: StatsBrief = StatsBrief(),
 ) {
     val karaokeTakes = TakeStore.takes.collectAsState().value.size
     val window = LocalAppWindow.current
@@ -715,6 +827,19 @@ private fun TvLibrary(
                     }
                     TvTile(
                         modifier = Modifier.width(190.dp),
+                        container = MaterialTheme.colorScheme.primaryContainer,
+                        content = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = nav.openStats,
+                    ) {
+                        Text("听歌统计", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (statsBrief.weekMs > 0) "本周 ${formatListenDuration(statsBrief.weekMs)}" else "看看听了什么",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                        )
+                    }
+                    TvTile(
+                        modifier = Modifier.width(190.dp),
                         container = MaterialTheme.colorScheme.secondaryContainer,
                         content = MaterialTheme.colorScheme.onSecondaryContainer,
                         onClick = nav.openLocalMusic,
@@ -753,16 +878,28 @@ private fun TvLibrary(
                     }
                 }
             }
-            // 分组 tab 跟在「歌单」下面，只筛下面的歌单行；默认焦点在「喜欢」
-            if (playlists.hasPlatformSources) item(key = PlaylistSourcesKey, contentType = PlaylistSourcesKey) {
+            // 排序控制只影响下面的歌单；分组 tab 仍只负责筛选，默认焦点留在「喜欢」。
+            item(key = PlaylistSourcesKey, contentType = PlaylistSourcesKey) {
                 Column {
-                    Text(
-                        "歌单",
-                        Modifier.padding(start = window.gutter, bottom = 4.dp).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    PlaylistSourceTabs(playlists, state.providers, Modifier.padding(horizontal = window.gutter))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = window.gutter),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "歌单",
+                            Modifier.weight(1f).padding(bottom = 4.dp).semantics { heading() },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        PlaylistSortControls(
+                            order = playlists.order,
+                            onSort = actions::setLibraryPlaylistSort,
+                            onReverse = actions::toggleLibraryPlaylistReverse,
+                        )
+                    }
+                    if (playlists.hasPlatformSources) {
+                        PlaylistSourceTabs(playlists, state.providers, Modifier.padding(horizontal = window.gutter))
+                    }
                 }
             }
             val sources = if (playlists.source == null) listOf("") + playlists.visible.keys.filter { it.isNotEmpty() }

@@ -5,7 +5,6 @@ import androidx.media3.common.PlaybackParameters
 import com.github.mytv.music.AppLog
 import com.github.mytv.music.data.AudioOutputMode
 import com.github.mytv.music.data.native.MHubTls
-import com.github.mytv.music.data.subsonic.SubsonicRoutingDataSourceFactory
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -145,15 +144,8 @@ class PlaybackService : MediaSessionService() {
         // 主机的地址交给 OkHttp，别的源照旧走系统默认那套。见 MHubTls。
         // 最外面再包一层 B 站 CDN 的防盗链：ExoPlayer 默认那把 UA 会被 *.bilivideo.com 403，
         // 取流拿到的地址自己放不出来。见 BilibiliCdnFactory。
-        val upstream = BilibiliCdnFactory(
-            fallback = MHubTls.RoutingFactory(
-                fallback = SubsonicRoutingDataSourceFactory(
-                    clients = { app?.subsonic?.routingClients().orEmpty() },
-                    fallback = app?.cloud?.routing(playbackDefaultDataSourceFactory(this))
-                        ?: playbackDefaultDataSourceFactory(this),
-                ),
-            )
-        )
+        val upstream = app?.streamDataSourceFactory
+            ?: BilibiliCdnFactory(fallback = MHubTls.RoutingFactory(fallback = playbackDefaultDataSourceFactory(this)))
         val baseFactory = DefaultMediaSourceFactory(
                 cache?.let {
                     val direct = upstream
@@ -503,11 +495,9 @@ class PlaybackService : MediaSessionService() {
 
     private fun ensureForegroundOrStop() {
         if (isPlaybackOngoing()) return
-        val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(GUARD_CHANNEL) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(GUARD_CHANNEL, getString(R.string.playback_resume_channel), NotificationManager.IMPORTANCE_LOW)
-            )
+        val manager = getSystemService(NotificationManager::class.java) ?: run {
+            stopSelf()
+            return
         }
         val notification = NotificationCompat.Builder(this, GUARD_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_mymusic)
@@ -515,14 +505,21 @@ class PlaybackService : MediaSessionService() {
             .setSilent(true)
             .build()
         runCatching {
+            if (Build.VERSION.SDK_INT >= 26 && manager.getNotificationChannel(GUARD_CHANNEL) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(GUARD_CHANNEL, getString(R.string.playback_resume_channel), NotificationManager.IMPORTANCE_LOW)
+                )
+            }
             ServiceCompat.startForeground(
                 this,
                 GUARD_NOTIFICATION_ID,
                 notification,
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else 0,
             )
+        }.onFailure {
+            AppLog.w("PlaybackService", "续播失败提示不可用，停止服务：${it.message}")
         }
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
@@ -687,12 +684,18 @@ class ResumeButtonReceiver : MediaButtonReceiver() {
  * 把它单独写成一份清单，这里把两段拼成一个媒体项：播放位置、歌词、进度条仍然是一首歌。
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-private class AppleIntroMediaSourceFactory(
+internal class AppleIntroMediaSourceFactory(
     private val base: MediaSource.Factory,
 ) : MediaSource.Factory {
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val main = base.createMediaSource(mediaItem)
+        // 队列里还没解析的整曲（最近播放存的是清空过的地址）主源是空地址的 Progressive 源：
+        // ConcatenatingMediaSource2 不接受没有占位时长的 Progressive 源，抛异常会让
+        // ExoPlayer.setMediaItems 整份队列都装不进去（点了没反应，播放器 0 首）。
+        // 等这首轮到、地址解析成 HLS 后播放侧会重建媒体项，那时再拼开头段。
+        val mainUri = mediaItem.localConfiguration?.uri?.toString().orEmpty()
+        if (!mainUri.contains(".m3u8", ignoreCase = true)) return main
         val introUrl = mediaItem.mediaMetadata.extras
             ?.getString(AppleWidevineDrmCallback.EXTRA_DRM_INTRO_URL)
             ?.takeIf { it.isNotBlank() } ?: return main

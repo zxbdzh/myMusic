@@ -718,7 +718,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             crossfadeSeconds = (values[crossfadeSecondsKey] ?: 6).coerceIn(1, 12),
             crossfadeAnimation = values[crossfadeAnimationKey] ?: CrossfadeAnimation.Ring.name,
             crossfadeMode = values[crossfadeModeKey] ?: CrossfadeMode.Automix.name,
-            cacheLimitMb = values[cacheLimitKey] ?: 0,
+            cacheLimitMb = values[cacheLimitKey] ?: CACHE_LIMIT_DEFAULT,
             // 同步文件上限夹在 4–32 MB：低于 4 连默认大小都放不下；高于 32 交给导出备份。
             syncSizeLimitMb = (values[syncSizeLimitKey] ?: 4).coerceIn(4, 32),
             githubMirror = GithubMirror.fromName(values[githubMirrorKey]),
@@ -1444,6 +1444,9 @@ data class NeteaseIdentitySnapshot(
     val updatedAt: Long = 0L,
 )
 
+/** 播放缓存上限没设置过时的取值：按设备默认（电视 256 MB，其他 512 MB）。 */
+const val CACHE_LIMIT_DEFAULT: Int = -1
+
 data class AppSettings(
     val provider: String = "netease",
     val chartsSource: String = "",
@@ -1618,8 +1621,11 @@ data class AppSettings(
     val crossfadeAnimation: String = "Ring",
     /** 交叉淡化还是智能过渡，见 [CrossfadeMode]。 */
     val crossfadeMode: String = "Automix",
-    /** 播放缓存上限（MB），0 表示按设备默认：电视 256，其他 512。 */
-    val cacheLimitMb: Int = 0,
+    /**
+     * 播放缓存上限（MB）：[CACHE_LIMIT_DEFAULT] 表示没设置过、按设备默认（电视 256，其他 512）；
+     * 0 表示关闭缓存、只在线播放；大于 0 就是上限。
+     */
+    val cacheLimitMb: Int = CACHE_LIMIT_DEFAULT,
     /** WebDAV 同步文件上限（MB）；默认 4，可在同步页调大，Gist/Gitee 仍固定 900 KB。 */
     val syncSizeLimitMb: Int = 4,
     /** 更新检查与下载用哪条 GitHub 线路。 */

@@ -984,7 +984,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             crossfadeMode = com.github.mytv.music.data.CrossfadeMode.entries
                 .firstOrNull { it.name == settings.crossfadeMode }
                 ?: com.github.mytv.music.data.CrossfadeMode.Automix,
-            cacheLimitMb = settings.cacheLimitMb.takeIf { it > 0 } ?: app.defaultCacheLimitMb(),
+            // -1 是没设置过、用设备默认；0 是用户关掉了缓存，原样带到界面上
+            cacheLimitMb = settings.cacheLimitMb.let { if (it < 0) app.defaultCacheLimitMb() else it },
             githubMirror = settings.githubMirror,
             reduceMotion = settings.reduceMotion,
             volumeNormalization = settings.volumeNormalization,
@@ -11018,7 +11019,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun openInstallPermission() {
         viewModelScope.launch {
             if (installPermissionAttempts++ < MAX_INSTALL_PERMISSION_ATTEMPTS) {
-                // 回来时要再试一次安装；设置页打不开时 openInstallPermissionSettings 已转手动安装提示
+                // 回来时要再试一次安装；设置页打不开时 openInstallPermissionSettings 已转交系统安装器或手动安装提示
                 pendingUpdateInstall = app.update.openInstallPermissionSettings()
             } else {
                 app.update.exportForManualInstall()

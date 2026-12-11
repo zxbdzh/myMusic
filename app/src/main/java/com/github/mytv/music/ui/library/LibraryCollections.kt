@@ -195,6 +195,7 @@ fun FavoritesScreen(
                     },
                     onPlayNext = { actions.playSongsNext(selectedSongs()) },
                     onAddTo = { pickerOpen = true },
+                    onSaveCovers = { actions.saveCovers(selectedSongs()) },
                     onRemove = {
                         val pairs = selectedPairs()
                         pairs.forEach { (_, song) -> actions.favorite(song) }
@@ -464,6 +465,7 @@ fun HistoryScreen(
                     },
                     onPlayNext = { actions.playSongsNext(selectedSongs()) },
                     onAddTo = { pickerOpen = true },
+                    onSaveCovers = { actions.saveCovers(selectedSongs()) },
                     onRemove = {
                         val saved = selectedSaved()
                         saved.forEach { actions.removePlayHistory(it.key) }
@@ -732,6 +734,7 @@ fun DownloadsScreen(
                     onPlay = { actions.playDownloads(selectedItems().map { it.record }) },
                     onPlayNext = { actions.playSongsNext(selectedItems().map { it.song }) },
                     onAddTo = { pickerOpen = true },
+                    onSaveCovers = { actions.saveCovers(selectedItems().map { it.song }) },
                     onRemove = { bulkDeleting = selectedItems().map { it.record } },
                     removeLabel = "删除",
                     onExport = {

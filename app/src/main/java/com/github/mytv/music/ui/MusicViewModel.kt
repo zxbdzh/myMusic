@@ -298,6 +298,7 @@ import com.github.mytv.music.ui.theme.FontScale
 import com.github.mytv.music.ui.theme.LayoutMode
 import com.github.mytv.music.ui.theme.SchemeStyle
 import com.github.mytv.music.ui.theme.isTelevision
+import com.github.mytv.music.ui.poster.coverUrlAt
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -5482,7 +5483,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         LocalLrc.writeSidecar(file, lyric)
         // 封面和歌词一样存在音频旁边：别的播放器按同名文件找得到；取不到就静默，下载本身已经成功
-        DownloadCover.save(file, song.cover)
+        DownloadCover.save(file, coverUrlAt(song.cover, COVER_DOWNLOAD_PX))
     }
 
     /**
@@ -5583,7 +5584,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             message("先下载「${song.title}」，封面会跟着音频一起存", error = true)
             return@launch
         }
-        val saved = DownloadCover.save(file, song.cover)
+        val saved = DownloadCover.save(file, coverUrlAt(song.cover, COVER_DOWNLOAD_PX))
         message(if (saved) "已保存「${song.title}」的封面" else "没有取到「${song.title}」的封面", error = !saved)
     }
 
@@ -11450,6 +11451,9 @@ internal fun AppSettings.toAppearance() = Appearance(
 
 /** 分享临时音频的保留时间：只需要跨过一次发布，超过一天的一定是进程被杀留下的残片。 */
 private const val SHARE_TEMP_KEEP_MS = 24 * 3600_000L
+
+/** 下载封面按最高档取地址（现成档位最大 800）：列表里的缩略图只有 240，存下来别的播放器看会糊。 */
+private const val COVER_DOWNLOAD_PX = 800
 
 /** 从分享链接的域名猜所属平台，返回 provider id，猜不出返回空串。 */
 internal fun linkProviderId(link: String): String {

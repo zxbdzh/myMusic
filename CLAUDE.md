@@ -22,10 +22,11 @@
 
 ## 构建
 
-- 仓库没有 `local.properties`，Gradle 需要环境变量：
-  `JAVA_HOME="C:\Program Files\Android\Android Studio\jbr"`、
-  `ANDROID_HOME="%LOCALAPPDATA%\Android\Sdk"`。
+- 本机有 `local.properties`（被 `.gitignore` 忽略、未入库），`sdk.dir` 指向 `C:\Users\1\AppData\Local\Android\Sdk`，不用再设 `ANDROID_HOME`。
+- Gradle 用 JDK 21：`JAVA_HOME=D:\env\.jdks\jdk-21.0.13.1+2`。Android Studio 自带的 `jbr`
+  在这台机器上不存在，别照旧文档抄那个路径；没有 `JAVA_HOME` 时 gradlew 会直接报 invalid directory。
 - 常用命令：`./gradlew :app:assembleDebug`、`./gradlew test`。
+- 只验证编译改动用 `./gradlew :app:compileFullDebugKotlin`（变体是 `fullDebug` / `splitDebug`；共存包要设 `APP_ID_SUFFIX` 才有），比整包构建快得多。
 
 ## 共存包
 

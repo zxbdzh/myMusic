@@ -5578,17 +5578,44 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 自动下载时也走 [DownloadCover.save]，取不到封面不影响歌曲本身。
      */
     fun saveCover(song: Song) = viewModelScope.launch {
-        // 存相册跟音频下载无关：没下过歌也能只把封面存走
-        val bytes = DownloadCover.fetchBytes(coverUrlAt(song.cover, COVER_DOWNLOAD_PX))
-        val extension = bytes?.let { DownloadCover.extensionOf(it) }
-        if (bytes == null || extension == null) {
-            message("没有取到「${song.title}」的封面", error = true)
+        val saved = saveCoverToGallery(song.name, song.artist, song.cover)
+        message(if (saved) "已保存「${song.title}」的封面到相册" else "没有取到「${song.title}」的封面", error = !saved)
+    }
+
+    fun saveCovers(songs: List<Song>) = saveCoverBatch(songs.map { Triple(it.name, it.artist, it.cover) })
+
+    /** 搜索结果批量存封面：聚合结果不是 Song，直接按标题、歌手和封面地址取。 */
+    fun saveTrackCovers(tracks: List<CanonicalTrack>) =
+        saveCoverBatch(tracks.map { Triple(it.title, it.artists.joinToString("/"), it.cover) })
+
+    /** 批量实现：没封面的跳过，每批 3 首并发，逐批报进度。 */
+    private fun saveCoverBatch(targets: List<Triple<String, String, String>>) = viewModelScope.launch {
+        val picked = targets.filter { it.third.isNotBlank() }.distinctBy { it.first to it.second }
+        if (picked.isEmpty()) {
+            message("选中的歌没有可存的封面", error = true)
             return@launch
         }
+        val total = picked.size
+        var saved = 0
+        var done = 0
+        message("正在保存封面 0/$total")
+        picked.chunked(COVER_BATCH).forEach { chunk ->
+            saved += chunk.map { (name, artist, cover) -> async(Dispatchers.IO) { saveCoverToGallery(name, artist, cover) } }
+                .map { it.await() }
+                .count { it }
+            done = (done + chunk.size).coerceAtMost(total)
+            message("正在保存封面 $done/$total")
+        }
+        message(if (saved > 0) "已保存 $saved 张封面到相册" else "没有取到封面", error = saved == 0)
+    }
+
+    /** 取封面原图写进相册；没地址、取不到或格式认不出都返回 false。 */
+    private suspend fun saveCoverToGallery(name: String, artist: String, cover: String): Boolean {
+        val bytes = DownloadCover.fetchBytes(coverUrlAt(cover, COVER_DOWNLOAD_PX)) ?: return false
+        val extension = DownloadCover.extensionOf(bytes) ?: return false
         // 相册里按「歌名-歌手」命名，不带下载来源后缀
-        val name = "${song.name}-${song.artist}.$extension".replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        val saved = runCatching { DownloadExport.exportImage(getApplication(), name, bytes) }.isSuccess
-        message(if (saved) "已保存「${song.title}」的封面到相册" else "封面保存失败", error = !saved)
+        val fileName = "$name-$artist.$extension".replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        return runCatching { DownloadExport.exportImage(getApplication(), fileName, bytes) }.isSuccess
     }
 
     fun deleteDownload(record: DownloadRecord) = viewModelScope.launch {
@@ -11457,6 +11484,9 @@ private const val SHARE_TEMP_KEEP_MS = 24 * 3600_000L
 
 /** 下载封面按最高档取地址（现成档位最大 800）：列表里的缩略图只有 240，存下来别的播放器看会糊。 */
 private const val COVER_DOWNLOAD_PX = 800
+
+/** 批量存封面时每批并发的歌数：太多会把图床打成限流。 */
+private const val COVER_BATCH = 3
 
 /** 从分享链接的域名猜所属平台，返回 provider id，猜不出返回空串。 */
 internal fun linkProviderId(link: String): String {

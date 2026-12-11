@@ -280,6 +280,10 @@ class MusicActions(private val model: MusicViewModel) {
         model.aiSuggestPlaylist(song)
     fun download(song: Song) = model.download(song)
     fun saveCover(song: Song) = model.saveCover(song)
+    /** 多选批量：把选中歌曲的封面都存进相册。 */
+    fun saveCovers(songs: List<Song>) = model.saveCovers(songs)
+    /** 搜索结果批量存封面。 */
+    fun saveTrackCovers(tracks: List<CanonicalTrack>) = model.saveTrackCovers(tracks)
     /** 收藏到平台账号（汽水的「我喜欢的音乐」）；平台没实现或没登录时由界面提示。 */
     fun collectOnPlatform(song: Song) = model.collectOnPlatform(song)
     fun openDeepLink() = model.openDeepLink()

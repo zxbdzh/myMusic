@@ -35,7 +35,7 @@ object DownloadExport {
             putFile(context, cover.name, mimeOf(cover.name)) { output -> cover.inputStream().use { it.copyTo(output, 256 * 1024) } }
         }
         LocalLrc.readSidecar(audio)?.let { lyric ->
-            putFile(context, LocalLrc.sidecarName(audio.name), "text/plain") { output -> output.write(lyric.toByteArray(Charsets.UTF_8)) }
+            putFile(context, LocalLrc.sidecarName(audio.name), "application/octet-stream") { output -> output.write(lyric.toByteArray(Charsets.UTF_8)) }
         }
     }
 

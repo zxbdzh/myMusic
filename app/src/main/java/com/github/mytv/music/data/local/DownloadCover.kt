@@ -50,6 +50,10 @@ object DownloadCover {
     }
 
     /** 直接取原始字节：平台返回什么就存什么，避免解码再编码。 */
+    /** 取封面原始字节：单独存相册时用，失败返回 null，调用方自己提示。 */
+    internal suspend fun fetchBytes(coverUrl: String): ByteArray? =
+        if (coverUrl.isBlank()) null else runCatching { fetch(coverUrl) }.getOrNull()
+
     private suspend fun fetch(url: String): ByteArray {
         val request = Request.Builder()
             .url(url)

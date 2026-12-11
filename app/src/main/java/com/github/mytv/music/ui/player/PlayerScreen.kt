@@ -971,7 +971,7 @@ internal fun MoreMenu(
             // 补封面：只给有封面地址的歌显示，没下载时点了会提示先下载
             com.github.mytv.music.ui.CoverExportUi.save?.takeIf { song.cover.isNotBlank() }?.let { save ->
                 DropdownMenuItem(
-                    text = { Text("下载封面") },
+                    text = { Text("保存封面到相册") },
                     leadingIcon = { Icon(Icons.Filled.Image, null) },
                     onClick = { open = false; save(song) },
                 )

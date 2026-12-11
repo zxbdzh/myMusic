@@ -5578,14 +5578,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 自动下载时也走 [DownloadCover.save]，取不到封面不影响歌曲本身。
      */
     fun saveCover(song: Song) = viewModelScope.launch {
-        val record = downloads.value.firstOrNull { it.key == song.key && it.state == DOWNLOAD_DONE }
-        val file = record?.let { File(it.path) }
-        if (file == null || !file.isFile) {
-            message("先下载「${song.title}」，封面会跟着音频一起存", error = true)
+        // 存相册跟音频下载无关：没下过歌也能只把封面存走
+        val bytes = DownloadCover.fetchBytes(coverUrlAt(song.cover, COVER_DOWNLOAD_PX))
+        val extension = bytes?.let { DownloadCover.extensionOf(it) }
+        if (bytes == null || extension == null) {
+            message("没有取到「${song.title}」的封面", error = true)
             return@launch
         }
-        val saved = DownloadCover.save(file, coverUrlAt(song.cover, COVER_DOWNLOAD_PX))
-        message(if (saved) "已保存「${song.title}」的封面" else "没有取到「${song.title}」的封面", error = !saved)
+        // 相册里按「歌名-歌手」命名，不带下载来源后缀
+        val name = "${song.name}-${song.artist}.$extension".replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val saved = runCatching { DownloadExport.exportImage(getApplication(), name, bytes) }.isSuccess
+        message(if (saved) "已保存「${song.title}」的封面到相册" else "封面保存失败", error = !saved)
     }
 
     fun deleteDownload(record: DownloadRecord) = viewModelScope.launch {

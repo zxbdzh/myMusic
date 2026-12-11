@@ -5,6 +5,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -39,9 +40,26 @@ object DownloadExport {
         }
     }
 
+    /**
+     * 封面单独存进相册 Pictures/myMusic：跟音频下载完全无关，没下过的歌也能只存封面。
+     * Android 10 起走 MediaStore，不要权限；更早的系统写公共目录，调用方先申请 WRITE_EXTERNAL_STORAGE。
+     */
+    fun exportImage(context: Context, name: String, bytes: ByteArray) {
+        val mime = mimeOf(name)
+        if (Build.VERSION.SDK_INT >= 29) {
+            putMedia(context, MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), "${Environment.DIRECTORY_PICTURES}/$FOLDER", name, mime) { it.write(bytes) }
+            return
+        }
+        @Suppress("DEPRECATION")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), FOLDER).apply { mkdirs() }
+        val file = File(dir, name)
+        file.outputStream().use { it.write(bytes) }
+        MediaScannerConnection.scanFile(context, arrayOf(file.path), arrayOf(mime), null)
+    }
+
     private fun putFile(context: Context, name: String, mime: String, write: (OutputStream) -> Unit) {
         if (Build.VERSION.SDK_INT >= 29) {
-            putFileModern(context, name, mime, write)
+            putMedia(context, MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER", name, mime, write)
             return
         }
         @Suppress("DEPRECATION")
@@ -52,16 +70,14 @@ object DownloadExport {
     }
 
     @TargetApi(29)
-    private fun putFileModern(context: Context, name: String, mime: String, write: (OutputStream) -> Unit) {
+    private fun putMedia(context: Context, collection: Uri, relative: String, name: String, mime: String, write: (OutputStream) -> Unit) {
         val resolver = context.contentResolver
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val relative = "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER"
         // 先删同名旧文件：只删得掉自己导出过的，删不掉（换过设备/重装后归属丢失）就让系统另起名字
         runCatching {
             resolver.query(
                 collection,
-                arrayOf(MediaStore.Downloads._ID),
-                "${MediaStore.Downloads.RELATIVE_PATH} = ? AND ${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
                 arrayOf("$relative/", name),
                 null,
             )?.use { cursor ->
@@ -71,19 +87,19 @@ object DownloadExport {
             }
         }
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, name)
-            put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.RELATIVE_PATH, relative)
-            put(MediaStore.Downloads.IS_PENDING, 1)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(collection, values) ?: error("无法写入 Download/$FOLDER")
+        val uri = resolver.insert(collection, values) ?: error("无法写入 $relative")
         try {
-            resolver.openOutputStream(uri)?.use(write) ?: error("无法写入 Download/$FOLDER")
+            resolver.openOutputStream(uri)?.use(write) ?: error("无法写入 $relative")
         } catch (error: Exception) {
             runCatching { resolver.delete(uri, null, null) }
             throw error
         }
-        resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     }
 
     private fun mimeOf(name: String): String {

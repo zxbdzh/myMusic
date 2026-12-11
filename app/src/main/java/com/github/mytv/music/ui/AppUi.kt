@@ -849,7 +849,7 @@ class WallMenuItem(val icon: ImageVector, val label: String, val onClick: () -> 
 class WallPageActions(val menu: () -> WallMenu?, val fromMenuKey: Boolean)
 
 /**
- * 单曲菜单「下载封面」：导航层挂上，没挂时菜单里不出这一行。
+ * 单曲菜单「保存封面到相册」：导航层挂上，没挂时菜单里不出这一行。
  * 和 K 歌入口一样走全局动作，省得给每个 TrackActionsSheet 调用点各加一个参数。
  */
 object CoverExportUi {
@@ -944,7 +944,7 @@ fun TrackActionsSheet(
                     onRematch?.let { SheetRow(Icons.Filled.FindReplace, "换一个匹配", false, it) },
                     onOpenSource?.let { SheetRow(Icons.Filled.SwapHoriz, "选择音源 / 查看其他版本", false, it) },
                     CoverExportUi.save?.takeIf { song.cover.isNotBlank() }?.let { save ->
-                        SheetRow(Icons.Filled.Image, "下载封面", false, action = { save(song) })
+                        SheetRow(Icons.Filled.Image, "保存封面到相册", false, action = { save(song) })
                     },
                     onOpenComments?.let { SheetRow(Icons.AutoMirrored.Filled.Comment, "查看评论", false, keepOpen = true, action = it) },
                     onMerge?.let { SheetRow(Icons.AutoMirrored.Filled.CallMerge, "合并到…", false, it) },

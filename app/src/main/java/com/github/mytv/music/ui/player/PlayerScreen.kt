@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
@@ -967,6 +968,14 @@ internal fun MoreMenu(
                 }
             }
             DropdownMenuItem(text = { Text("下载到本机") }, leadingIcon = { Icon(Icons.Filled.Download, null) }, onClick = { open = false; actions.download(song) })
+            // 补封面：只给有封面地址的歌显示，没下载时点了会提示先下载
+            com.github.mytv.music.ui.CoverExportUi.save?.takeIf { song.cover.isNotBlank() }?.let { save ->
+                DropdownMenuItem(
+                    text = { Text("下载封面") },
+                    leadingIcon = { Icon(Icons.Filled.Image, null) },
+                    onClick = { open = false; save(song) },
+                )
+            }
             if (deepLink.isNotBlank()) {
                 DropdownMenuItem(text = { Text("在平台打开") }, onClick = { open = false; actions.openDeepLink() })
             }

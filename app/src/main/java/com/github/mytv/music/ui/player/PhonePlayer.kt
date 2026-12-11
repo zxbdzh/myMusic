@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -632,6 +633,10 @@ private fun PhoneControls(
                     ToolbarSleepButton(sleep, onOpenTimer)
                     com.github.mytv.music.ui.karaoke.ToolbarVocalButton()
                     ToolbarSourceButton(onOpenSource)
+                    // 补封面：跟菜单里那项同一个动作，没下载时点了会提示先下载
+                    if (song.cover.isNotBlank()) {
+                        ToolbarIconButton(Icons.Filled.Image, "下载封面", onClick = { actions.saveCover(song) })
+                    }
                 }
             }
         }

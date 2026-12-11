@@ -30,9 +30,13 @@ object DownloadExport {
     fun export(context: Context, audio: File) {
         if (!audio.isFile) error("本地文件已不存在")
         putFile(context, audio.name, mimeOf(audio.name)) { output -> audio.inputStream().use { it.copyTo(output, 256 * 1024) } }
-        val lyric = LocalLrc.readSidecar(audio) ?: return
-        val name = LocalLrc.sidecarName(audio.name)
-        putFile(context, name, "text/plain") { output -> output.write(lyric.toByteArray(Charsets.UTF_8)) }
+        // 封面和歌词各存各的：缺哪一样都不拦着另一样，封面文件名跟音频基础名一致
+        DownloadCover.sidecarOf(audio)?.let { cover ->
+            putFile(context, cover.name, mimeOf(cover.name)) { output -> cover.inputStream().use { it.copyTo(output, 256 * 1024) } }
+        }
+        LocalLrc.readSidecar(audio)?.let { lyric ->
+            putFile(context, LocalLrc.sidecarName(audio.name), "text/plain") { output -> output.write(lyric.toByteArray(Charsets.UTF_8)) }
+        }
     }
 
     private fun putFile(context: Context, name: String, mime: String, write: (OutputStream) -> Unit) {

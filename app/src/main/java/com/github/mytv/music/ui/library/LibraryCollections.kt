@@ -916,7 +916,7 @@ fun DownloadsScreen(
             message = if (record.state == DOWNLOAD_FAILED) {
                 "只移除这条失败记录，不影响收藏和歌单。"
             } else {
-                "会删除本机上的音频文件，不影响收藏和歌单。"
+                "会删除本机上的音频、歌词和封面，不影响收藏和歌单。"
             },
             confirmLabel = "删除",
             danger = true,
@@ -942,7 +942,7 @@ fun DownloadsScreen(
         ConfirmDialog(
             title = "导出到公共下载目录",
             message = "把这 ${exportable.size} 首（${formatBytes(doneBytes)}）复制一份到 Download/${DownloadExport.FOLDER}，" +
-                "方便别的播放器或电脑取用。会多占一份存储空间，应用内的下载保留。",
+                "连同歌词和封面一起，方便别的播放器或电脑取用。会多占一份存储空间，应用内的下载保留。",
             confirmLabel = "导出",
             onConfirm = {
                 export(exportable)

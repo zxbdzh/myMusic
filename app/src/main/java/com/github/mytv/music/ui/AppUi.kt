@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LibraryAdd
@@ -278,6 +279,7 @@ class MusicActions(private val model: MusicViewModel) {
     internal suspend fun aiSuggestPlaylist(song: Song): com.github.mytv.music.data.ai.AiSuggestion =
         model.aiSuggestPlaylist(song)
     fun download(song: Song) = model.download(song)
+    fun saveCover(song: Song) = model.saveCover(song)
     /** 收藏到平台账号（汽水的「我喜欢的音乐」）；平台没实现或没登录时由界面提示。 */
     fun collectOnPlatform(song: Song) = model.collectOnPlatform(song)
     fun openDeepLink() = model.openDeepLink()
@@ -843,7 +845,16 @@ class WallMenuItem(val icon: ImageVector, val label: String, val onClick: () -> 
  * 直接存菜单会让页面每次重组都写一遍状态），[fromMenuKey] 是菜单键打开的——面板滚到这一组、焦点落在第一行。
  */
 @androidx.compose.runtime.Immutable
+
 class WallPageActions(val menu: () -> WallMenu?, val fromMenuKey: Boolean)
+
+/**
+ * 单曲菜单「下载封面」：导航层挂上，没挂时菜单里不出这一行。
+ * 和 K 歌入口一样走全局动作，省得给每个 TrackActionsSheet 调用点各加一个参数。
+ */
+object CoverExportUi {
+    var save: ((Song) -> Unit)? = null
+}
 
 /**
  * 歌曲操作：手机是底部面板，平板是侧边面板，电视是右侧面板。
@@ -932,6 +943,9 @@ fun TrackActionsSheet(
                     onCollect?.let { SheetRow(Icons.Filled.FavoriteBorder, "收藏到账号", false, it) },
                     onRematch?.let { SheetRow(Icons.Filled.FindReplace, "换一个匹配", false, it) },
                     onOpenSource?.let { SheetRow(Icons.Filled.SwapHoriz, "选择音源 / 查看其他版本", false, it) },
+                    CoverExportUi.save?.takeIf { song.cover.isNotBlank() }?.let { save ->
+                        SheetRow(Icons.Filled.Image, "下载封面", false, action = { save(song) })
+                    },
                     onOpenComments?.let { SheetRow(Icons.AutoMirrored.Filled.Comment, "查看评论", false, keepOpen = true, action = it) },
                     onMerge?.let { SheetRow(Icons.AutoMirrored.Filled.CallMerge, "合并到…", false, it) },
                     onRemoveFromQueue?.let { SheetRow(Icons.Filled.Delete, "从播放队列移出", true, it) },

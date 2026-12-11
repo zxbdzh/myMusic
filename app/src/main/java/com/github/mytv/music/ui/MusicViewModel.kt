@@ -30,6 +30,7 @@ import androidx.media3.session.SessionToken
 import androidx.room.withTransaction
 import com.google.common.util.concurrent.ListenableFuture
 import com.github.mytv.music.data.local.DownloadExport
+import com.github.mytv.music.data.local.DownloadCover
 import com.github.mytv.music.data.local.LocalUploadRules
 import com.github.mytv.music.AppLog
 import com.github.mytv.music.ForegroundActivity
@@ -5468,6 +5469,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (previous != null && previous.path != file.absolutePath) {
             File(previous.path).delete()
             LocalLrc.writeSidecar(File(previous.path), "")
+            DownloadCover.deleteSidecar(File(previous.path))
         }
         message("已下载「${song.title}」（${extensionOf(streamUrl).uppercase(Locale.ROOT)}）")
         // 歌词跟着一起存到音频旁边：断网时从本机文件放也能出词
@@ -5479,6 +5481,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ""
         }
         LocalLrc.writeSidecar(file, lyric)
+        // 封面和歌词一样存在音频旁边：别的播放器按同名文件找得到；取不到就静默，下载本身已经成功
+        DownloadCover.save(file, song.cover)
     }
 
     /**
@@ -5568,10 +5572,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 单曲菜单「下载封面」：只给已经下好文件的歌补侧车封面。
+     * 自动下载时也走 [DownloadCover.save]，取不到封面不影响歌曲本身。
+     */
+    fun saveCover(song: Song) = viewModelScope.launch {
+        val record = downloads.value.firstOrNull { it.key == song.key && it.state == DOWNLOAD_DONE }
+        val file = record?.let { File(it.path) }
+        if (file == null || !file.isFile) {
+            message("先下载「${song.title}」，封面会跟着音频一起存", error = true)
+            return@launch
+        }
+        val saved = DownloadCover.save(file, song.cover)
+        message(if (saved) "已保存「${song.title}」的封面" else "没有取到「${song.title}」的封面", error = !saved)
+    }
+
     fun deleteDownload(record: DownloadRecord) = viewModelScope.launch {
         if (record.path.isNotBlank()) {
             File(record.path).delete()
             LocalLrc.writeSidecar(File(record.path), "")
+            DownloadCover.deleteSidecar(File(record.path))
         }
         app.database.dao().deleteDownload(record.key)
     }

@@ -115,7 +115,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         if (trackId.isNotEmpty()) {
             val info = if (quality == AudioQuality.Auto) {
                 try {
-                    resolveDownloadInfo(cookie, trackId, null)
+                    resolveDownloadInfo(cookie, trackId, null, vipHint = song.isVip)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -161,7 +161,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
                 "cookie=${describeCookie(cookie)}",
         )
         val info = if (quality == AudioQuality.Auto) {
-            resolveDownloadInfo(cookie, trackId, null)
+            resolveDownloadInfo(cookie, trackId, null, vipHint = song.isVip)
         } else {
             resolveDownloadInfoWithQuality(cookie, trackId, song, quality)
         }
@@ -169,7 +169,29 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         val url = if (info.playAuth.trim().isEmpty()) {
             downloadInfoUrl(info)
         } else {
-            try {
+            val streamed = if (!SodaStreaming.isFailed(trackId)) {
+                try {
+                    SodaStreaming.start(
+                        url = info.url,
+                        playAuth = info.playAuth,
+                        trackId = trackId,
+                        format = info.format,
+                        bitrate = info.bitrate,
+                        sizeHint = info.size,
+                        preview = info.preview,
+                        workDir = workDir,
+                        userAgent = SODA_USER_AGENT,
+                    )
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    AppLog.w(TAG, "在线解密准备失败，改整首下载 track=$trackId：${error.message}")
+                    null
+                }
+            } else {
+                null
+            }
+            streamed ?: try {
                 decryptToCache(trackId, info, workDir)
             } catch (error: CancellationException) {
                 throw error
@@ -208,7 +230,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         val trackId = songTrackId(song)
         if (trackId.isEmpty()) throw IllegalStateException("track id is empty")
         val info = if (quality == AudioQuality.Auto) {
-            resolveDownloadInfo(cookie, trackId, null)
+            resolveDownloadInfo(cookie, trackId, null, vipHint = song.isVip)
         } else {
             resolveDownloadInfoWithQuality(cookie, trackId, song, quality)
         }
@@ -242,6 +264,12 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
             // HTTP 401/403 那条路 NativeHttp 只给文案，这里补一个类型化异常。
             val detail = error.message.orEmpty()
             if (error is SodaLoginExpiredException) throw error
+            // 账号私有读带 Cookie 还被 1000006 拒绝：这份登录态不被 PC 接口接受
+            // （网页会话失效 / 不适用于 PC 端）。继续挂着「已登录」只会让用户以为
+            // 会员没生效，直接引导重新扫码。
+            if (detail.contains("status_code=1000006")) {
+                throw SodaLoginExpiredException("${SODA_LOGIN_EXPIRED_MARK}（$detail）")
+            }
             if (sodaLoginExpiredHttp(detail)) {
                 throw SodaLoginExpiredException("${SODA_LOGIN_EXPIRED_MARK}（$detail）")
             }
@@ -365,9 +393,21 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         return dir.listFiles()?.firstOrNull {
             it.isFile &&
                 it.length() > 0 &&
-                it.name.startsWith("soda-$trackId-") &&
-                !it.name.contains("-preview-")
+                (it.name.startsWith("soda-$trackId-") || it.name.startsWith("soda-stream-$trackId-")) &&
+                !it.name.contains("-preview-") &&
+                !it.name.endsWith(".tmp") &&
+                !it.name.endsWith(".part") &&
+                !it.name.endsWith(".part.meta") &&
+                sodaCacheFileComplete(it)
         }?.also { it.setLastModified(System.currentTimeMillis()) }
+    }
+
+    /** 文件名里带着原始字节数；边下边解的中间文件长度对不上，不能当成完整明文播放。 */
+    private fun sodaCacheFileComplete(file: File): Boolean {
+        val parts = file.nameWithoutExtension.split('-')
+        if (parts.size < 3) return true
+        val expected = parts[parts.size - 2].toLongOrNull() ?: return true
+        return expected <= 0 || file.length() == expected
     }
 
     override suspend fun lyrics(cookie: String, song: Song): String {
@@ -872,12 +912,12 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
     }
 
     private fun pcAppParams(): MutableMap<String, String> {
-        // 设备身份必须跨请求、跨启动稳定：签名器配了用它回传的那份，否则用落盘的上报设备号。
-        // 曾经这里每次调用都取当前时间戳，等于**每个请求都是服务端眼里的一台新设备**
-        // （对齐 sodam config.rs 的口径：服务端按 device_id 做风控，身份一直换就攒不起信任，
-        // 会话也短命）。带签名的读写链路（pcGet / businessPost）下面还会用同一份覆盖一遍。
-        val deviceId = signerCredentials?.deviceId
-            ?: fallbackDeviceId.ifEmpty { System.currentTimeMillis().toString() }
+        // 设备身份必须跨请求、跨启动稳定：签名器配了用它回传的那份，否则用落盘的登录设备
+        // / 上报设备号。曾经这里每次调用都取当前时间戳，等于**每个请求都是服务端眼里的一台
+        // 新设备**（对齐 sodam config.rs 的口径：服务端按 device_id 做风控，身份一直换就
+        // 攒不起信任，会话也短命）。带签名的读写链路（pcGet / businessPost）下面还会用
+        // 同一份覆盖一遍。
+        val deviceId = signerCredentials?.deviceId ?: businessFallbackDeviceId()
         return mutableMapOf(
             "aid" to "386088",
             "app_name" to "luna_pc",
@@ -963,9 +1003,19 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
     }
 
     private suspend fun fetchWebTrackV2(cookie: String, trackId: String): SodaTrackV2Response {
+        // 上游 web track_v2 最近经常 200 + 空 body；这时每次都先打一发再回 SEO 是白费一跳。
+        // 冷却期直接走 SEO，等它恢复后第一次成功会自动解除。
+        if (System.currentTimeMillis() < webTrackV2CooldownUntil) {
+            AppLog.d(TAG, "web track_v2 冷却中，直接 SEO track=$trackId")
+            return fetchSeoTrackData(cookie, trackId)
+        }
         val body = try {
             val response = NativeHttp.getResponse(webTrackV2Url(trackId), cookie = cookie, userAgent = SODA_USER_AGENT)
             persistRotatedCookies(cookie, response)
+            if (response.body.isBlank()) {
+                markWebTrackV2EndpointBroken("空响应")
+                throw IllegalStateException("soda web track_v2 empty body")
+            }
             response.body
         } catch (error: Exception) {
             if (error is SodaLoginExpiredException) throw error
@@ -981,9 +1031,13 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
             }
         }
         return try {
-            parseTrackV2Response(body)
+            parseTrackV2Response(body).also { webTrackV2CooldownUntil = 0L }
         } catch (parseError: Exception) {
             if (parseError is SodaLoginExpiredException) throw parseError
+            val message = parseError.message.orEmpty()
+            if (message.contains("json parse") || message.contains("EOF")) {
+                markWebTrackV2EndpointBroken("解析失败")
+            }
             AppLog.w(TAG, "web track_v2 解析失败，试 SEO 兜底: ${parseError.message}")
             try {
                 fetchSeoTrackData(cookie, trackId)
@@ -994,6 +1048,17 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
                     parseError,
                 )
             }
+        }
+    }
+
+    private fun markWebTrackV2EndpointBroken(reason: String) {
+        val now = System.currentTimeMillis()
+        if (now >= webTrackV2CooldownUntil) {
+            webTrackV2CooldownUntil = now + WEB_TRACK_V2_COOLDOWN_MS
+            AppLog.w(
+                TAG,
+                "web track_v2 $reason，${WEB_TRACK_V2_COOLDOWN_MS / 60_000} 分钟内直接走 SEO",
+            )
         }
     }
 
@@ -1040,19 +1105,92 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         cookie: String,
         trackId: String,
         webResp: SodaTrackV2Response?,
+        vipHint: Boolean = false,
     ): DownloadInfo {
         val id = trackId.trim()
         if (id.isEmpty()) throw IllegalArgumentException("track id is empty")
-        val response = webResp ?: fetchWebTrackV2(cookie, id)
+
+        var fullDuration = 0
+        var isVipTrack = vipHint
+        var lastError: Exception? = null
+        var pcAttempted = false
+
+        suspend fun tryPcStream(): DownloadInfo? {
+            pcAttempted = true
+            val pcResp = try {
+                fetchPcTrackV2Signed(cookie, id)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: SodaLoginExpiredException) {
+                throw error
+            } catch (error: Exception) {
+                AppLog.w(TAG, "pc track_v2 失败: ${error.message}")
+                lastError = error
+                return null
+            }
+            val pcTrack = pcResp.primaryTrack()
+            if (fullDuration == 0) fullDuration = trackDurationSeconds(pcTrack)
+            if (pcTrack.labelInfo.isVip()) isVipTrack = true
+            AppLog.d(
+                TAG,
+                "pc track_v2 vip=$isVipTrack 时长=${fullDuration}s label=${describeLabel(pcTrack.labelInfo)}",
+            )
+
+            val pcVideo = bestFromVideoModel(pcResp.trackPlayer.videoModel)
+            if (pcVideo != null && !downloadInfoIsPreview(pcVideo, fullDuration)) {
+                AppLog.i(TAG, "pc videoModel 拿到整曲 ${describeDownloadInfo(pcVideo)}")
+                return pcVideo.copy(preview = false)
+            }
+            if (pcResp.trackPlayer.urlPlayerInfo.isNotEmpty()) {
+                val pcInfo = try {
+                    fetchPlayerInfo(cookie, pcResp.trackPlayer.urlPlayerInfo)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: SodaLoginExpiredException) {
+                    throw error
+                } catch (error: Exception) {
+                    AppLog.w(TAG, "pc 播放信息失败: ${error.message}")
+                    lastError = error
+                    return null
+                }
+                if (!downloadInfoIsPreview(pcInfo, fullDuration)) {
+                    AppLog.i(TAG, "pc 播放信息拿到整曲 ${describeDownloadInfo(pcInfo)}")
+                    return pcInfo.copy(preview = false)
+                }
+                AppLog.w(TAG, "pc 只返回了试听 ${describeDownloadInfo(pcInfo)}")
+                lastError = IllegalStateException("soda pc track_v2 returned preview stream")
+            } else {
+                AppLog.w(TAG, "pc track_v2 没有 player info url")
+                lastError = IllegalStateException("soda pc track_v2 missing player info url")
+            }
+            return null
+        }
+
+        // 列表里已标明会员曲（is_vip）时直接走签名 PC 整曲：省掉 web + SEO 两跳，
+        // 也不用先拿一份注定是 60 秒试听的公开流。PC 不通再退回原来的 web 路径。
+        if (webResp == null && vipHint && isSignerConfigured() && cookie.isNotBlank()) {
+            AppLog.d(TAG, "已知会员曲，先走签名 PC 取流 track=$id")
+            tryPcStream()?.let { return it }
+        }
+
+        val response = webResp ?: try {
+            fetchWebTrackV2(cookie, id)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: SodaLoginExpiredException) {
+            throw error
+        } catch (error: Exception) {
+            // PC 已经失败过时，它的原因比 web/SEO 的失败更能说明会员曲为什么拿不到整曲
+            throw lastError ?: error
+        }
         val track = response.primaryTrack()
-        var fullDuration = trackDurationSeconds(track)
-        var isVipTrack = track.labelInfo.isVip()
+        if (fullDuration == 0) fullDuration = trackDurationSeconds(track)
+        if (!isVipTrack) isVipTrack = track.labelInfo.isVip()
         AppLog.d(
             TAG,
             "track_v2 track=$id vip=$isVipTrack 时长=${fullDuration}s label=${describeLabel(track.labelInfo)}",
         )
 
-        var lastError: Exception? = null
         var webInfo = bestFromVideoModel(response.trackPlayer.videoModel)
         if ((webInfo == null || downloadInfoIsPreview(webInfo, fullDuration)) &&
             response.trackPlayer.urlPlayerInfo.isNotEmpty()
@@ -1075,43 +1213,11 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         // 由外部签名器生成；默认连 SodaM 的公共签名服务，关闭签名器时保持只走公开 web/SEO 端点。
         if (isSignerConfigured() && cookie.isNotBlank()) {
             val skipPc = webInfo != null && !isVipTrack && !webIsPreview && webQuality >= 60
-            val shouldTryPc = !skipPc && (isVipTrack || webIsPreview || webQuality < 100)
+            // 已知会员曲在开头已经问过 PC 了，不再重试第二遍（减负优先，失败原因保留给兜底提示）
+            val shouldTryPc = !pcAttempted && !skipPc && (isVipTrack || webIsPreview || webQuality < 100)
             AppLog.d(TAG, "签名整曲路径 skip=$skipPc shouldTry=$shouldTryPc webQuality=$webQuality")
             if (shouldTryPc) {
-                try {
-                    val pcResp = fetchPcTrackV2Signed(cookie, id)
-                    val pcTrack = pcResp.primaryTrack()
-                    if (fullDuration == 0) fullDuration = trackDurationSeconds(pcTrack)
-                    if (pcTrack.labelInfo.isVip()) isVipTrack = true
-                    AppLog.d(
-                        TAG,
-                        "pc track_v2 vip=$isVipTrack 时长=${fullDuration}s label=${describeLabel(pcTrack.labelInfo)}",
-                    )
-
-                    val pcVideo = bestFromVideoModel(pcResp.trackPlayer.videoModel)
-                    if (pcVideo != null && !downloadInfoIsPreview(pcVideo, fullDuration)) {
-                        AppLog.i(TAG, "pc videoModel 拿到整曲 ${describeDownloadInfo(pcVideo)}")
-                        return pcVideo.copy(preview = false)
-                    }
-                    if (pcResp.trackPlayer.urlPlayerInfo.isNotEmpty()) {
-                        val pcInfo = fetchPlayerInfo(cookie, pcResp.trackPlayer.urlPlayerInfo)
-                        if (!downloadInfoIsPreview(pcInfo, fullDuration)) {
-                            AppLog.i(TAG, "pc 播放信息拿到整曲 ${describeDownloadInfo(pcInfo)}")
-                            return pcInfo.copy(preview = false)
-                        }
-                        AppLog.w(TAG, "pc 只返回了试听 ${describeDownloadInfo(pcInfo)}")
-                        lastError = IllegalStateException("soda pc track_v2 returned preview stream")
-                    } else {
-                        AppLog.w(TAG, "pc track_v2 没有 player info url")
-                        lastError = IllegalStateException("soda pc track_v2 missing player info url")
-                    }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    if (error is SodaLoginExpiredException) throw error
-                    AppLog.w(TAG, "pc track_v2 失败: ${error.message}")
-                    lastError = error
-                }
+                tryPcStream()?.let { return it }
             }
         } else {
             AppLog.d(
@@ -1127,6 +1233,11 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
                     "最终退回公开试听流 track=$id vip=$isVipTrack ${describeDownloadInfo(webInfo)} " +
                         "pc原因=${lastError?.message ?: "未尝试"}",
                 )
+                // 会员曲 + 私有取流被拒（1000006）：这不是「只能试听」，是这份登录态
+                // 没被接受。退回 60 秒片段会让用户以为会员没生效，直接抛原因让人重登。
+                if (isVipTrack && lastError?.message?.contains("1000006") == true) {
+                    throw IllegalStateException(lastError?.message.orEmpty())
+                }
             }
             return webInfo.copy(preview = webIsPreview)
         }
@@ -1154,7 +1265,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
             throw IllegalArgumentException("unsupported soda audio quality: $quality")
         }
         val streams = try {
-            collectAvailableStreams(cookie, trackId)
+            collectAvailableStreams(cookie, trackId, vipHint = song.isVip)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -1187,40 +1298,68 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
     }
 
     /** 两段式第一段：把 web track_v2 与签名 pc track_v2 里的全部流汇总、去重。 */
-    private suspend fun collectAvailableStreams(cookie: String, trackId: String): List<DownloadInfo> {
+    private suspend fun collectAvailableStreams(
+        cookie: String,
+        trackId: String,
+        vipHint: Boolean = false,
+    ): List<DownloadInfo> {
         val id = trackId.trim()
         if (id.isEmpty()) throw IllegalArgumentException("track id is empty")
-        val webResp = fetchWebTrackV2(cookie, id)
-        var fullDuration = trackDurationSeconds(webResp.primaryTrack())
         val streams = mutableListOf<DownloadInfo>()
-        streams += downloadInfosFromVideoModel(webResp.trackPlayer.videoModel)
-        val webPlayerUrl = webResp.trackPlayer.urlPlayerInfo
-        if (webPlayerUrl.isNotEmpty()) {
-            val playerResult = runCatching { fetchPlayerInfoList(cookie, webPlayerUrl) }
-            playerResult.onFailure { if (it is SodaLoginExpiredException) throw it }
-            playerResult.getOrNull()?.let { streams += it }
-            // videoModel 也没有流时才让播放信息这一步的错误上抛
-            if (playerResult.isFailure && streams.isEmpty()) throw playerResult.exceptionOrNull()!!
-        }
+        var fullDuration = 0
+        var pcAttempted = false
+        var pcError: Exception? = null
 
-        if (isSignerConfigured() && cookie.isNotBlank() && webResp.primaryTrack().labelInfo.isVip()) {
+        suspend fun addPcStreams() {
+            pcAttempted = true
             val pcResp = try {
                 fetchPcTrackV2Signed(cookie, id)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 if (error is SodaLoginExpiredException) throw error
-                null
+                pcError = error
+                return
             }
-            if (pcResp != null) {
-                val pcDuration = trackDurationSeconds(pcResp.primaryTrack())
-                if (pcDuration > 0) fullDuration = pcDuration
-                streams += downloadInfosFromVideoModel(pcResp.trackPlayer.videoModel)
-                if (pcResp.trackPlayer.urlPlayerInfo.isNotEmpty()) {
-                    val playerResult = runCatching { fetchPlayerInfoList(cookie, pcResp.trackPlayer.urlPlayerInfo) }
-                    playerResult.onFailure { if (it is SodaLoginExpiredException) throw it }
-                    playerResult.getOrNull()?.let { streams += it }
-                }
+            val pcDuration = trackDurationSeconds(pcResp.primaryTrack())
+            if (pcDuration > 0) fullDuration = pcDuration
+            streams += downloadInfosFromVideoModel(pcResp.trackPlayer.videoModel)
+            if (pcResp.trackPlayer.urlPlayerInfo.isNotEmpty()) {
+                val playerResult = runCatching { fetchPlayerInfoList(cookie, pcResp.trackPlayer.urlPlayerInfo) }
+                playerResult.onFailure { if (it is SodaLoginExpiredException) throw it }
+                playerResult.getOrNull()?.let { streams += it }
+            }
+        }
+
+        // 已知会员曲直接从签名 PC 拿整曲流，跳过 web/SEO；PC 没给流再补 web（失败原因保留给最终报错）
+        val pcFirst = vipHint && isSignerConfigured() && cookie.isNotBlank()
+        if (pcFirst) addPcStreams()
+
+        if (!pcFirst || streams.isEmpty()) {
+            val webResp = try {
+                fetchWebTrackV2(cookie, id)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: SodaLoginExpiredException) {
+                throw error
+            } catch (error: Exception) {
+                throw pcError ?: error
+            }
+            if (fullDuration == 0) fullDuration = trackDurationSeconds(webResp.primaryTrack())
+            streams += downloadInfosFromVideoModel(webResp.trackPlayer.videoModel)
+            val webPlayerUrl = webResp.trackPlayer.urlPlayerInfo
+            if (webPlayerUrl.isNotEmpty()) {
+                val playerResult = runCatching { fetchPlayerInfoList(cookie, webPlayerUrl) }
+                playerResult.onFailure { if (it is SodaLoginExpiredException) throw it }
+                playerResult.getOrNull()?.let { streams += it }
+                // videoModel 也没有流时才让播放信息这一步的错误上抛
+                if (playerResult.isFailure && streams.isEmpty()) throw playerResult.exceptionOrNull()!!
+            }
+
+            if (!pcAttempted && isSignerConfigured() && cookie.isNotBlank() &&
+                webResp.primaryTrack().labelInfo.isVip()
+            ) {
+                addPcStreams()
             }
         }
 
@@ -1490,11 +1629,11 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
 
     /** 把签名器实际使用的设备号写回缓存，后续 URL 里的 device_id / fp 与签名保持一致。 */
     private fun adoptSignerDeviceId(deviceId: String) {
-        val current = signerCredentials
-        if (current?.deviceId == deviceId) return
+        signerDeviceId = deviceId
+        if (signerCredentials?.deviceId == deviceId) return
         signerCredentials = SodaAppCredentials(
             deviceId = deviceId,
-            iid = current?.iid ?: deviceId,
+            iid = deviceId,
             fp = deviceId,
         )
         AppLog.d(TAG, "采用签名器设备号 deviceId=${maskId(deviceId)}（后续 URL 与之对齐）")
@@ -1518,16 +1657,77 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
     }
 
     /**
-     * 设备身份。libmssdk 新版已删除 `GET /config`（它会明文返回完整设备号与安装号），
-     * 这里先用落盘的设备号发第一份签名；签名器实际使用的那份会随 `/sign` 回包的
-     * `device_id` 回来，[adoptSignerDeviceId] 对齐后后续 URL 与签名就是同一份。
+     * 签名器自己那份 device_id：不点名设备号地调一次 `/sign`，回包里的 `device_id`
+     * 就是它（libmssdk 删掉 `/config` 后约定的取法）。
+     *
+     * 为什么不能用本地指纹凑：bdms 用 URL / headers 里的 device_id 初始化签名身份，
+     * libmssdk 明确要求「device_id 必须与签名器同设备」。拿本地编的 32 位十六进制冒充
+     * 设备号，签名头照样算得出来，但服务端会把设备指纹与签名一起校验，结果就是私有
+     * 取流被拒（1.log 里签名成功之后仍回 1000006）——之前一直没发现，是因为实现总把
+     * 本地指纹塞进 URL，签名器根本没机会返回自己那份。
      */
-    private fun ensureSignerCredentials(): SodaAppCredentials {
+    private suspend fun discoverSignerDeviceId(): String {
+        val endpoint = effectiveSignerUrl()
+        if (endpoint.isEmpty()) return ""
+        val headers = linkedMapOf(
+            "User-Agent" to PC_APP_USER_AGENT,
+            "Content-Type" to "application/json; charset=utf-8",
+            "Accept" to "application/json",
+            "x-luna-background-type" to "foreground",
+            "x-luna-is-background-req" to "0",
+            "x-luna-is-local-user" to "0",
+        )
+        val payload = buildJsonObject {
+            // 探测用的 URL 只求签名器能算出一对头；关键是里面不点名设备号
+            put("url", "https://api.qishui.com/luna/pc/track_v2?aid=386088&app_name=luna_pc&device_platform=windows")
+            put("method", "POST")
+            put("body", "")
+            put("ts_ms", System.currentTimeMillis())
+            putJsonObject("headers") { headers.forEach { (key, value) -> put(key, value) } }
+        }.toString()
+        val signerHeaders = linkedMapOf(
+            "Content-Type" to "application/json; charset=utf-8",
+            "Accept" to "application/json",
+        )
+        effectiveSignerToken().takeIf { it.isNotBlank() }?.let {
+            signerHeaders["Authorization"] = "Bearer $it"
+        }
+        return try {
+            val response = postSignerWithRetry(endpoint, payload, signerHeaders)
+            val root = runCatching { SODA_JSON.parseToJsonElement(response.body) as? JsonObject }.getOrNull()
+            val deviceId = jsonString(root ?: JsonObject(emptyMap()), "device_id")
+            if (deviceId.isEmpty()) {
+                AppLog.w(TAG, "签名器没有回传 device_id，先用本地兜底（旧版签名服务）")
+            }
+            deviceId
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            AppLog.w(TAG, "签名器设备身份探测失败，先用本地兜底：${error.message}")
+            ""
+        }
+    }
+
+    /**
+     * 当前签名器实际使用的设备号（internal 供离线用例用 MockWebServer 钉住探测请求）。
+     * 发现一次就缓存；签名器配置或本地兜底指纹变化时由 [configureSigner] /
+     * [configureFallbackDeviceId] 清掉。
+     */
+    internal suspend fun resolveSignerDeviceId(): String {
+        signerCredentials?.let { return it.deviceId }
+        val discovered = signerDeviceId.ifBlank { discoverSignerDeviceId() }
+        if (discovered.isNotBlank()) signerDeviceId = discovered
+        // 落盘身份只作旧版签名服务 / 探测失败时的兜底：跨启动稳定，上报才攒得起历史
+        return discovered.ifBlank { businessFallbackDeviceId() }
+    }
+
+    /**
+     * 设备身份。libmssdk 新版已删除 `GET /config`（它会明文返回完整设备号与安装号），
+     * 设备号改为不点名地调一次 `/sign` 由回包给出，见 [discoverSignerDeviceId]。
+     */
+    private suspend fun ensureSignerCredentials(): SodaAppCredentials {
         signerCredentials?.let { return it }
-        // 用落盘的那份：每次启动重新生成的话，服务端（埋点、播放计数、推荐口味的
-        // played_media）永远攒不起同一个人的历史；安装号跟设备号同一条口径
-        // （和 localAppCredentials 一致），不再每次重建都换一个新的
-        val deviceId = fallbackDeviceId.ifEmpty { System.currentTimeMillis().toString() }
+        val deviceId = resolveSignerDeviceId()
         val credentials = SodaAppCredentials(
             deviceId = deviceId,
             iid = deviceId,
@@ -1536,8 +1736,8 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         signerCredentials = credentials
         AppLog.d(
             TAG,
-            "设备指纹 来源=本地 deviceId=${maskId(deviceId)} iid=${maskId(credentials.iid)} " +
-                "（/config 已被签名服务删除，/sign 回包会带实际使用的那份）",
+            "设备指纹 来源=${if (signerDeviceId.isNotBlank()) "签名器" else "本地兜底"} " +
+                "deviceId=${maskId(deviceId)} iid=${maskId(credentials.iid)}",
         )
         return credentials
     }
@@ -1551,6 +1751,41 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
      * 和取流共用同一套签名器与设备指纹，请求头也必须和送进签名器的那份一致。
      * 签名器没配或签名失败时按原样发出——播放计数不带签名服务端也收。
      */
+    /**
+     * 天天送 / commerce 接口的公共参数：设备号与签名取流同一份（签名器优先），
+     * 不再每次现生成时间戳（带 Cookie 的私有读会被服务端按陌生设备拒绝）。
+     */
+    internal suspend fun welfareQueryParams(): String {
+        if (isSignerConfigured()) ensureSignerCredentials()
+        val deviceId = signerCredentials?.deviceId ?: businessFallbackDeviceId()
+        AppLog.d(TAG, "福利接口参数 deviceId=${maskId(deviceId)} region=cn tz=Asia/Shanghai")
+        return welfareQuery(
+            mapOf(
+                "aid" to "386088",
+                "app_name" to "luna_pc",
+                "region" to "cn",
+                "geo_region" to "cn",
+                "os_region" to "cn",
+                "sim_region" to "",
+                "device_id" to deviceId,
+                "cdid" to "",
+                "iid" to deviceId,
+                "version_name" to "3.3.0",
+                "version_code" to "30030000",
+                "channel" to "official",
+                "build_mode" to "master",
+                "network_carrier" to "",
+                "ac" to "wifi",
+                "tz_name" to "Asia/Shanghai",
+                "resolution" to "",
+                "device_platform" to "windows",
+                "device_type" to "Windows",
+                "os_version" to "Windows 11",
+                "fp" to deviceId,
+            ),
+        )
+    }
+
     internal suspend fun businessPost(
         path: String,
         body: String,
@@ -1620,7 +1855,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
 
     /** 签名器不可用时本地生成的一份设备身份，仅供播放上报这类不强制签名的接口用。 */
     private fun localAppCredentials(): SodaAppCredentials {
-        val deviceId = fallbackDeviceId.ifEmpty { System.currentTimeMillis().toString() }
+        val deviceId = businessFallbackDeviceId()
         return SodaAppCredentials(deviceId = deviceId, iid = deviceId, fp = deviceId)
     }
 
@@ -2497,7 +2732,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         val marker = if (info.preview) "preview-" else ""
         val name = "soda-$trackId-$marker${info.size}-${info.bitrate}.$extension"
         val file = File(dir, name)
-        if (file.isFile && file.length() > 0) {
+        if (file.isFile && file.length() > 0 && sodaCacheFileComplete(file)) {
             file.setLastModified(System.currentTimeMillis())
             return@withContext Uri.fromFile(file).toString()
         }
@@ -3432,6 +3667,9 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
     // ---------------------------------------------------------------------
 
     private suspend fun fetchPcMe(cookie: String): SodaPcMeResponse {
+        // 账号资料是带 Cookie 的 PC 私有读：设备号必须和签名器同一份，否则会被
+        // 当成陌生设备的请求回 1000006；签名器没开时保持原来的本地指纹
+        if (isSignerConfigured()) ensureSignerCredentials()
         val response = NativeHttp.getResponse(
             "https://api.qishui.com/luna/pc/me?${buildQuery(pcAppParams())}",
             pcHeaders(),
@@ -4045,8 +4283,11 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         /**
          * 内置的 SodaM 公共签名服务：[SodaM](https://github.com/sodahub-org/sodam) 作者提供的默认实例，
          * 桌面版默认就连这一个。用户自己填了地址和 Token 就以填的为准。
+         *
+         * 2026-11 起上游默认改成 Cloudflare Tunnel + HTTPS，旧的明文 HTTP 源站不再对公网
+         * 开放；老地址除了随时断掉，还会把带 Cookie 的签名请求暴露在明文链路上。
          */
-        const val DEFAULT_SIGNER_URL = "http://103.236.75.83:8899/sign"
+        const val DEFAULT_SIGNER_URL = "https://signer.lingchuanbio.com/sign"
         const val DEFAULT_SIGNER_TOKEN = "b356ad402bc31ee9e5a99cfdbf41eaa39961a562251c3359"
 
         /**
@@ -4054,6 +4295,14 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
          * 这两个接口（commerce_info / apply_free_vip）不要求应用级签名。
          */
         const val WELFARE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+
+        /**
+         * 业务请求的兜底设备号：优先护照登录设备（16 位、官方格式，服务端认识），
+         * 没有再用落盘的上报指纹（32 位十六进制）。带 Cookie 的私有接口会校验设备
+         * 指纹，拿上报指纹冒充设备号会被回 1000006。
+         */
+        internal fun businessFallbackDeviceId(): String =
+            loginDeviceId.ifEmpty { fallbackDeviceId }.ifEmpty { System.currentTimeMillis().toString() }
 
         /** 天天送会员接口的公共查询参数；device_id / iid / fp 每次现生成，接口不校验唯一性。 */
         fun welfareAppParams(): String {
@@ -4104,6 +4353,8 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         @Volatile private var signerUrl = ""
         @Volatile private var signerToken = ""
         @Volatile private var signerCredentials: SodaAppCredentials? = null
+        /** 签名器通过 `/sign` 回包告诉我们的那份设备号；空表示还没探测或旧版签名服务不给。 */
+        @Volatile private var signerDeviceId = ""
 
         /** 由应用注入：只轮换当前会话的 Cookie 值，不改变用户主动登录/退出时的同步时间戳。 */
         @Volatile private var cookieWriter: (suspend (String, Map<String, String>) -> Boolean)? = null
@@ -4124,6 +4375,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
             signerToken = nextToken
             signerEnabled = enabled
             signerCredentials = null
+            signerDeviceId = ""
             AppLog.i(
                 TAG,
                 "签名器配置更新 enabled=$enabled url=${nextUrl.ifBlank { DEFAULT_SIGNER_URL }} " +
@@ -4164,8 +4416,9 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
             val next = deviceId.trim()
             if (next == fallbackDeviceId) return
             fallbackDeviceId = next
-            // 指纹变了，签名器缓存的那份作废
+            // 兜底指纹变了，签名器缓存的那份作废（真实设备号下一次 /sign 会重新带回）
             signerCredentials = null
+            signerDeviceId = ""
         }
 
         /**
@@ -4265,6 +4518,11 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
         const val SODA_CACHE_DIR = "soda"
         const val SODA_CACHE_FILE_LIMIT = 24
 
+        /** web `track_v2` 空响应/解析失败后的冷却截止；期间直接走 SEO，省掉一次必败请求。 */
+        @Volatile
+        private var webTrackV2CooldownUntil = 0L
+        private const val WEB_TRACK_V2_COOLDOWN_MS = 10 * 60_000L
+
         /** 解密写盘的缓冲：256KB，逐样本明文不整份驻留内存。 */
         private const val DECRYPT_BUFFER_BYTES = 256 * 1024
     }
@@ -4310,10 +4568,15 @@ internal fun sodaLoginExpiredHttp(message: String): Boolean {
  */
 private fun sodaApiError(tag: String, statusCode: Long, statusMsg: String): IllegalStateException {
     val detail = "soda $tag api error: status_code=$statusCode status_msg=$statusMsg"
-    return if (sodaLoginExpiredCode(statusCode)) {
-        SodaLoginExpiredException("${SodaProvider.SODA_LOGIN_EXPIRED_MARK}（$detail）")
-    } else {
-        IllegalStateException(detail)
+    return when {
+        sodaLoginExpiredCode(statusCode) ->
+            SodaLoginExpiredException("${SodaProvider.SODA_LOGIN_EXPIRED_MARK}（$detail）")
+        // 1000006 是汽水的「私有请求被拒」：带 Cookie 取会员曲时出现，说明请求里的
+        // 身份（登录态 / 设备指纹）没被接受，不是「这首歌要会员」。把它说清楚，
+        // 上层才有机会提示重新扫码，而不是笼统一句「需要会员」。
+        statusCode == 1000006L ->
+            IllegalStateException("汽水接口拒绝了这次请求（1000006 ERR_REQUEST_FORBIDDEN）：登录态或设备指纹不被接受，请重新扫码登录汽水后再试")
+        else -> IllegalStateException(detail)
     }
 }
 

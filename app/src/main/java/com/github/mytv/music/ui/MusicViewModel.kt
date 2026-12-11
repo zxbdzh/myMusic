@@ -108,6 +108,7 @@ import com.github.mytv.music.data.native.SodaApplyFreeVipResult
 import com.github.mytv.music.data.native.SodaLoginExpiredException
 import com.github.mytv.music.data.native.SodaWelfareInfo
 import com.github.mytv.music.data.native.SodaProvider
+import com.github.mytv.music.data.native.SodaStreaming
 import com.github.mytv.music.data.native.SodaWelfare
 import com.github.mytv.music.data.bindingTarget
 import com.github.mytv.music.data.platformImportMarks
@@ -193,6 +194,7 @@ import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.TrackOverrideEntity
 import com.github.mytv.music.data.native.AppleLyricsConfig
 import com.github.mytv.music.data.native.AudioQuality
+import com.github.mytv.music.data.native.HttpStreamMeter
 import com.github.mytv.music.data.native.KugouProvider
 import com.github.mytv.music.data.native.KugouClaimOutcome
 import com.github.mytv.music.data.native.KugouRewardResult
@@ -1033,6 +1035,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         repository = app.repository,
         cookies = { settingsState.value.cookies },
         workDir = { app.cacheDir },
+        meter = HttpStreamMeter,
     )
     private val matchJob = MatchJob(
         repository = app.repository,
@@ -7490,9 +7493,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             reasons.any { it.contains("登录已过期") } ->
                 reasons.first { it.contains("登录已过期") }.substringBefore("（")
             reasons.any { it.contains("签名器") } -> reasons.first { it.contains("签名器") }
+            // 汽水 1000006 = 私有请求被拒，不是「这首歌要会员」；把具体原因摆出来
+            reasons.any { it.contains("1000006") } -> reasons.first { it.contains("1000006") }
             reasons.any { it.contains("登录") || it.contains("会员") } -> "这首歌需要登录或会员后才能播放"
             reasons.any { it.contains("试听") } -> "只有试听片段可用，请在设置中允许试听"
-            track.sources.any { it.song.isVip } -> "这首歌需要会员或登录后才能播放"
+            // 会员曲的兜底不再拿「需要会员」盖住真实原因（签名/网络/接口拒绝都可能走到这里）
+            track.sources.any { it.song.isVip } ->
+                reasons.firstOrNull { it.isNotBlank() }?.let { "这首歌需要会员或登录后才能播放（$it）" }
+                    ?: "这首歌需要会员或登录后才能播放"
             track.sources.any { it.isPreview } -> "只有试听片段可用，请在设置中允许试听"
             tried.isNotEmpty() -> "已尝试${tried.joinToString("、")}，都没有返回可播放地址"
             else -> "暂无可用播放源"
@@ -7514,6 +7522,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return listOfNotNull(fallback.takeIf { it.isNotBlank() }, "当前为试听片段".takeIf { ready.isPreview })
             .joinToString(" · ")
     }
+
+    /** 「按顺序」逐个平台试播的结果：可能试成了，也可能只补配了候选、留给正常解析。 */
+    private data class OrderedResolution(val track: CanonicalTrack, val resolution: AutoResolution? = null)
 
     /**
      * 洛雪要的平台变体轨道里没有时，按歌曲信息并发补配（只补缺失的平台）；
@@ -7550,6 +7561,71 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         return current
+    }
+
+    /**
+     * 「按顺序」播放：来源平台可以插队（用户从哪个平台点开的就先放哪个），其余平台严格按
+     * 「音乐源」页的顺序。从某个平台的歌单（尤其是洛雪）起播时，轨道里往往只有来源平台那一个
+     * 变体，来源没会员或放不了就直接落到洛雪——酷我虽然排在洛雪前面，却因为没有对应歌曲
+     * 从来没被尝试过。这里按顺序逐个补配并单独取流，第一个能放的直接用；
+     * 排在后面的平台不白检索，全都不行再交给正常解析的兜底。
+     */
+    private suspend fun resolveInUserOrder(
+        track: CanonicalTrack,
+        excludeProviders: Set<String>,
+        forDownload: Boolean,
+    ): OrderedResolution? {
+        val aggregation = settingsState.value.aggregation
+        val original = track.sources.firstOrNull()?.song ?: return null
+        val order = aggregation.orderedAttempts(track.sources.firstOrNull()?.providerId)
+            .filterNot { it in excludeProviders }
+        if (order.isEmpty()) return null
+        val searchable = base.value.providers.asSequence().filter { it.search }.map { it.id }.toSet()
+        var current = track
+        var lxExpanded = false
+        return withTimeoutOrNull(PRIORITY_ORDER_TIMEOUT_MS) {
+            for (providerId in order) {
+                if (providerId == LxPlatform.PROVIDER_ID) {
+                    if (!lxExpanded) {
+                        // 洛雪没有自己的歌：先把脚本能用的平台变体补出来，伪源才有候选
+                        lxExpanded = true
+                        current = expandTrackForLx(current)
+                    }
+                } else if (current.sources.none { it.providerId == providerId }) {
+                    if (providerId !in searchable) continue
+                    val match = withTimeoutOrNull(AUTO_MATCH_TIMEOUT_MS) {
+                        runCatching { matchJob.matchOne(original, providerId) }.getOrElse { error ->
+                            if (error is CancellationException) throw error
+                            null
+                        }
+                    } ?: continue
+                    val song = match.song ?: continue
+                    current = TrackMatcher.withSource(
+                        current,
+                        TrackSource(providerId, providerName(providerId), song, match.score, match.method),
+                    )
+                }
+                val resolution = resolver.resolve(
+                    current,
+                    null,
+                    excludeProviders,
+                    SourcePolicy(
+                        mode = PlaybackMode.Priority,
+                        priority = listOf(providerId),
+                        pinnedProvider = null,
+                        allowPreview = aggregation.allowPreview && !forDownload,
+                        allowedProviders = setOf(providerId, LOCAL_SOURCE),
+                    ),
+                )
+                if (resolution is Resolution.Ready) {
+                    return@withTimeoutOrNull OrderedResolution(
+                        current,
+                        AutoResolution(current, resolution, autoMatched = false),
+                    )
+                }
+            }
+            OrderedResolution(current)
+        }
     }
 
     /**
@@ -7629,11 +7705,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         fun buildPolicy(item: CanonicalTrack): SourcePolicy =
             // 下载只接受能落盘的音频文件，不走聆澜卡密的加密流
             resolver.buildPolicy(item, pinnedProvider, useAppleCard = !forDownload)
-        val effective = if (lxPinned) expandTrackForLx(track) else track
+        val pinnedExpanded = if (lxPinned) expandTrackForLx(track) else track
         // 下载只要整曲：试听片段和无损档位一样会被平台降级，回退时也优先能下整曲的源
         fun policyFor(item: CanonicalTrack) = buildPolicy(item).let {
             if (forDownload) it.copy(allowPreview = false, pinnedProvider = null) else it
         }
+        // 「按顺序」：来源平台先插队，其余按「音乐源」顺序逐个补配试流；
+        // 手动指定过平台的（pinnedProvider）不插队，点谁放谁
+        val ordered = if (aggregation.playbackMode == PlaybackMode.Priority && pinnedProvider == null) {
+            resolveInUserOrder(pinnedExpanded, excludeProviders, forDownload)
+        } else {
+            null
+        }
+        ordered?.resolution?.let { return it }
+        val effective = ordered?.track ?: pinnedExpanded
         val initial = resolver.resolve(
             effective,
             pinnedProvider,
@@ -8205,6 +8290,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // isLive 依赖 Song.extra；队列被重建过、extra 掉了时按云听的 m3u8 兜底认出来
             val live = queued?.isLive == true ||
                 (failedSource?.providerId == YUNTING_SOURCE && queued?.ext == "m3u8")
+            // 汽水在线解密（边下边解）失败：不要换源，标记后让汽水自己改走整首下载重试。
+            // 整首下载再失败就会走下面的正常换源（那时地址已变成 soda-* 明文缓存，不再是 soda-stream-*）。
+            val sodaStreamFailed = queued?.url?.contains("/soda/soda-stream-") == true &&
+                (failedSource?.providerId == SODA_SOURCE || track.sources.any { it.providerId == SODA_SOURCE })
+            if (sodaStreamFailed) {
+                val trackId = queued?.extra?.get("track_id").orEmpty().ifBlank { queued?.id.orEmpty() }
+                SodaStreaming.markFailed(trackId)
+                AppLog.w("Player", "汽水在线解密失败，改整首下载重试 track=$trackId")
+            }
             AppLog.i(
                 "Player",
                 "错误分流：live=$live provider=${failedSource?.providerId ?: "无"} ext=${queued?.ext.orEmpty()}",
@@ -8248,7 +8342,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 if (customFailed) LxSources.reportPlaybackFailure(failedSource.song)
                 // 排除集要跨重试累积：只排除上一次失败的那个源，两个源会互相顶替、来回切个不停
                 // （真机上 DRM 每轮都失败，就一直在「排除 apple」「排除 netease」之间打转）。
-                val excluded = if (live) {
+                val excluded = if (live || sodaStreamFailed) {
                     emptySet()
                 } else {
                     failoverExcluded.getOrPut(track.id) { mutableSetOf() }
@@ -8260,8 +8354,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     if (live) "直播断流，重连《${track.title}》"
                     else "换源重试《${track.title}》：排除 ${excluded.joinToString(",").ifBlank { failedSource?.providerId ?: "无" }}",
                 )
-                val result = if (live) {
-                    resolvePlayable(track, pinnedProvider = failedSource?.providerId)
+                val result = if (live || sodaStreamFailed) {
+                    resolvePlayable(track, pinnedProvider = failedSource?.providerId ?: SODA_SOURCE)
                 } else {
                     resolvePlayable(track, null, excluded)
                 }
@@ -8441,19 +8535,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * 交叉淡化要提前把下一首的地址解析出来：队列里除当前这首以外通常还是空地址，等切过去才解析就来不及叠了。
+     * 打开「切歌过渡」就提前把下一首的地址解析出来：队列里除当前这首以外通常还是空地址，
+     * 等切过去才解析就来不及了，播放器也没法把下一首预载进缓冲。
+     * 选了「不过渡」也照样解析、预载，只是不叠——整首放完由播放器直接切。
      * 只补地址、不动播放器状态；解析失败就这一首放弃，下一首再试。
      */
     private fun maybePrefetchNextForCrossfade(player: Player, position: Long, duration: Long) {
         if (!settingsState.value.crossfadeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) return
-        // 选了不过渡：不用提前解析地址，也不用分析
-        if (settingsState.value.crossfadeMode == com.github.mytv.music.data.CrossfadeMode.None.name) return
         if (duration == C.TIME_UNSET || duration <= 0) return
         if (duration - position <= 0) return
         val queue = base.value.queue
+        // 「不过渡」不用挑接法，节拍分析省掉；地址和歌词照样提前准备
+        val analyzing = settingsState.value.crossfadeMode != com.github.mytv.music.data.CrossfadeMode.None.name
         // 当前这首也要分析：接法是两首歌一起挑的，只有下一首的结果挑不出切拍。队列里的那份才有地址。
         val current = queue.getOrNull(player.currentMediaItemIndex)
-        if (current != null && current.url.isNotBlank() && current.key != analysisCurrentRequested) {
+        if (analyzing && current != null && current.url.isNotBlank() && current.key != analysisCurrentRequested) {
             analysisCurrentRequested = current.key
             app.automixAnalyzer.request(current)
         }
@@ -8462,7 +8558,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val song = queue.getOrNull(nextIndex) ?: return
         if (song.url.isNotBlank()) {
             // 切歌前先分析：下一首整个开头放的时候就能拿到，不用等歌尾
-            if (analysisRequested != song.key) {
+            if (analyzing && analysisRequested != song.key) {
                 analysisRequested = song.key
                 app.automixAnalyzer.request(song)
             }
@@ -8527,8 +8623,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 queue = base.value.queue.mapIndexed { i, queued -> if (i == nextIndex) resolved else queued },
                 canonicalQueue = base.value.canonicalQueue.mapIndexed { i, queued -> if (i == nextIndex) resolvedTrack else queued },
             )
-            analysisRequested = resolved.key
-            app.automixAnalyzer.request(resolved)
+            if (analyzing) {
+                analysisRequested = resolved.key
+                app.automixAnalyzer.request(resolved)
+            }
             prefetchLyrics(resolved)
         }
     }
@@ -11293,6 +11391,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
          * 播放、换源、续播、下载都只许走它，不自动匹配、不洛雪兜底。
          */
         const val YUNTING_SOURCE = "yunting"
+        const val SODA_SOURCE = "soda"
 
         /** 授权页最多打开两次还装不上，就认定这台设备走不通那条路，转手动安装。 */
         const val MAX_INSTALL_PERMISSION_ATTEMPTS = 2
@@ -11385,6 +11484,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 private const val AUTO_MATCH_TIMEOUT_MS = 8_000L
 /** 洛雪补配平台变体的总时限：并发跑各平台，宁可少配两个也别让换源卡太久。 */
 private const val LX_EXPAND_TIMEOUT_MS = 10_000L
+/** 「按顺序」逐个平台补配试流的总时限；超时就用正常解析，别让起播卡住。 */
+private const val PRIORITY_ORDER_TIMEOUT_MS = 15_000L
 /** 洛雪脚本认识的平台（本地除外），补配变体时按这个顺序试。 */
 private val LX_SCRIPT_PROVIDERS = LxPlatform.labels.keys.mapNotNull(LxPlatform::providerId).filter { it != LOCAL_SOURCE }
 private const val MAX_UNPLAYABLE_SKIPS = 10

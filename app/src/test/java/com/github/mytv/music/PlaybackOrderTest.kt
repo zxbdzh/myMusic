@@ -46,4 +46,14 @@ class PlaybackOrderTest {
         val order = settings.playbackOrder(listOf("apple"), null)
         assertEquals(emptyList<String>(), order)
     }
+
+    @Test
+    fun orderedAttemptsPutTheOriginFirstAndKeepEnabledOrder() {
+        val settings = AggregationSettings(enabledProviders = listOf("kuwo", "lx", "soda", "apple"))
+        // 来源平台插队，其余按启用顺序；没有对应歌曲的平台也在列表里，由调用方补配
+        assertEquals(listOf("soda", "kuwo", "lx", "apple"), settings.orderedAttempts("soda"))
+        assertEquals(listOf("kuwo", "lx", "soda", "apple"), settings.orderedAttempts("kuwo"))
+        // 来源平台没启用：不参与，启用顺序原样
+        assertEquals(listOf("kuwo", "lx", "soda", "apple"), settings.orderedAttempts("netease"))
+    }
 }

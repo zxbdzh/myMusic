@@ -62,7 +62,7 @@ class SourceResolver(
         val allowed = (available.filter { it in current.enabledProviders } + listOfNotNull(pinned) + LOCAL_SOURCE).toSet()
         return SourcePolicy(
             mode = current.playbackMode,
-            priority = current.playbackOrder(available, pinned),
+            priority = current.playbackOrder(available, pinned, track.sources.firstOrNull()?.providerId),
             pinnedProvider = pinned,
             allowPreview = current.allowPreview,
             allowedProviders = allowed,

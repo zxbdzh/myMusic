@@ -208,17 +208,30 @@ data class AggregationSettings(
     }
 
     /**
-     * 自动播放的候选顺序：pinned（用户显式指定）在最前，其余严格按 [enabledProviders] 的启用顺序。
-     * 歌曲从哪个平台点进来的不参与排序：那样用户排的顺序只在「不是来源平台」的那几个之间生效，
-     * 从酷狗列表点的歌永远先试酷狗，和「音乐源」里排的顺序对不上。
+     * 自动播放的候选顺序：pinned（用户显式指定）在最前，其余按 [enabledProviders] 的启用顺序。
+     * 「按顺序」模式下来源平台紧随 pinned 之后先试一次（和 [orderedAttempts] 的插队一致）；
+     * 「按音质」模式不插队——那里按实测码率挑平台，来源平台参与排序只会让用户排的顺序失效。
      * 未启用的平台不会出现在结果里——这里不能再拿 [providerPriority] 或 available 的剩余 id 兜底，
      * 否则关掉的来源平台又会被排回来。
-     * 注意「按音质」模式按码率挑平台，这份顺序只在码率相同时起作用；「按顺序」模式才完全按它走。
      */
-    fun playbackOrder(available: List<String>, pinned: String?): List<String> {
+    fun playbackOrder(available: List<String>, pinned: String?, origin: String? = null): List<String> {
         val enabled = enabledProviders.distinct().filter { it in available }
         return buildList {
             pinned?.takeIf { it.isNotBlank() }?.let { add(it) }
+            origin?.takeIf { playbackMode == PlaybackMode.Priority && it in enabled }?.let { add(it) }
+            addAll(enabled)
+        }.distinct()
+    }
+
+    /**
+     * 「按顺序」播放的完整尝试顺序：来源平台已启用时先插队，其余按 [enabledProviders]。
+     * 和 [playbackOrder] 不同，这里不按轨道里有没有对应歌曲过滤——没有的平台要按歌名歌手
+     * 补配后再试，否则从某个平台的列表起播永远只有来源平台一个候选，用户排的顺序不生效。
+     */
+    fun orderedAttempts(origin: String?): List<String> {
+        val enabled = enabledProviders.distinct()
+        return buildList {
+            origin?.takeIf { it in enabled }?.let { add(it) }
             addAll(enabled)
         }.distinct()
     }

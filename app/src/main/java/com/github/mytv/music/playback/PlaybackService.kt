@@ -87,6 +87,10 @@ class PlaybackService : MediaSessionService() {
     private var audioFocusJob: Job? = null
     private var audioOutputJob: Job? = null
     private var karaokeJob: Job? = null
+    private var playbackSpeedJob: Job? = null
+    /** 当前倍速；换主播放器时按这个值补写（预载那一路是按旧设置起的）。 */
+    @Volatile
+    private var playbackSpeed = PlaybackSpeed.DEFAULT
     /** 音频输出方式；每次格式协商（换歌、换源、换解码器）现读，见 [RhythmAudioSink.getFormatSupport]。 */
     @Volatile
     private var audioOutputMode = AudioOutputMode.Auto
@@ -153,7 +157,11 @@ class PlaybackService : MediaSessionService() {
                 cache?.let {
                     val direct = upstream
                     LiveBypassDataSourceFactory(
-                        cached = CacheDataSource.Factory().setCache(it).setUpstreamDataSourceFactory(direct),
+                        // 磁盘满/缓存写失败时丢掉缓存直接在线读，不能让播放跟着报错
+                        cached = CacheDataSource.Factory()
+                            .setCache(it)
+                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                            .setUpstreamDataSourceFactory(direct),
                         direct = direct,
                         isLive = { uri ->
                             val host = uri.host.orEmpty()
@@ -241,6 +249,23 @@ class PlaybackService : MediaSessionService() {
         observeExclusivePlayback(app)
         observeAudioOutputMode(app)
         observeKaraokeKey(app)
+        observePlaybackSpeed(app)
+    }
+
+    /** 倍速：改完下一帧就生效。伴唱的升降调是同一组参数，写回时一起带上，不能把调子抹掉。 */
+    private fun observePlaybackSpeed(app: MyMusicApp?) {
+        if (app == null) return
+        playbackSpeedJob = app.appScope.launch {
+            app.settings.state.map { it.playbackSpeed }.distinctUntilChanged().collect { speed ->
+                playbackSpeed = speed
+                player?.let { applyPlaybackSpeed(it, speed) }
+            }
+        }
+    }
+
+    private fun applyPlaybackSpeed(exo: ExoPlayer, speed: Float) {
+        if (exo.playbackParameters.speed == speed) return
+        exo.playbackParameters = PlaybackParameters(speed, exo.playbackParameters.pitch)
     }
 
     /** 伴唱的升降调：Sonic 变音高不变速；只管当前这首，换歌时 [Karaoke] 自己归零。 */
@@ -398,6 +423,8 @@ class PlaybackService : MediaSessionService() {
         (application as? MyMusicApp)?.sleepTimer?.attach(next)
         // 这一路的格式事件发生在它还不是会话播放器的时候，换主时补报一次
         publishActualAudio(next, next.audioFormat)
+        // 预载那一路是按上一首的倍速起的，换主后按当前设置补写一次
+        applyPlaybackSpeed(next, playbackSpeed)
         next.addListener(mediaButtonStateListener)
         refreshMediaButtonPreferences()
     }
@@ -544,6 +571,7 @@ class PlaybackService : MediaSessionService() {
         audioFocusJob?.cancel()
         audioOutputJob?.cancel()
         karaokeJob?.cancel()
+        playbackSpeedJob?.cancel()
         PlaybackIslandService.stop(this)
         AudioFormatStatus.publish(null)
         handler.removeCallbacks(foregroundGuard)

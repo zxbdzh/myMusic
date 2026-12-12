@@ -68,6 +68,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -87,6 +89,7 @@ import com.github.mytv.music.data.Song
 import kotlin.coroutines.cancellation.CancellationException
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.update.UpdatePrompt
+import com.github.mytv.music.playback.PlaybackOrigin
 import com.github.mytv.music.ui.adaptive.BottomPlayerBar
 import com.github.mytv.music.ui.adaptive.BottomPlayerBarHeight
 import com.github.mytv.music.ui.adaptive.NowPlayingPane
@@ -469,6 +472,16 @@ fun MyMusicApp(model: MusicViewModel) {
     val karaokeStage by com.github.mytv.music.playback.karaoke.Karaoke.state.collectAsState()
     val karaokeVisible = karaokeStage.stage && state.current != null
     val covered = playerVisible || posterVisible || karaokeVisible
+    // 这三页都没有输入框，盖上来时把底下还聚焦着的搜索框收掉：输入法留着会把窗口压到约 500dp，
+    // 播放页仍按满屏排（最小约 640dp），封面、歌名、歌词和按钮组会叠在一起。
+    // 电视的遥控焦点由各页自己请求，这里不动。
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(covered) {
+        if (!covered || window.isTv) return@LaunchedEffect
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
+    }
     // 更新胶囊要让开的那一截：播放页上报的控件区（测量里量的，已含它自己的底边让位）加系统导航栏——
     // 电视播放页不套 safeDrawing、量到的就是整屏坐标，不用再加；底部播放条不铺在内容上，多出来的是整条高度；
     // 海报墙让开右下角的按钮；其余就是普通底栏
@@ -635,7 +648,18 @@ fun MyMusicApp(model: MusicViewModel) {
                         favorites = favorites,
                         sleep = sleep,
                         actions = actions,
-                        onClose = actions::closePlayer,
+                        // 电视在榜单 / 歌单首页用「播放全部」直接开播时，队列的来源详情页从没入过栈：
+                        // 收起播放页就回到那一页并定位当前歌曲（手机迷你播放器右滑的同一套），
+                        // 不然只能回首页，还得重新选一次榜单 / 歌单。详情页已经在栈顶时照常原地收起。
+                        onClose = {
+                            // 只有这两个首页有「直接起播整张榜单 / 歌单」的入口
+                            val atTabRoot = route == TopTab.Charts.route || route == TopTab.Playlists.route
+                            if (tvPlayerBackToOrigin(window.isTv, atTabRoot, state.playbackOrigin, state.current != null)) {
+                                model.openPlaybackOrigin()
+                            } else {
+                                actions.closePlayer()
+                            }
+                        },
                         onOpenQueue = { queueOpen = true },
                         onOpenTimer = { timerOpen = true },
                         // K 歌整页盖在上面时播放页也算被挡住：不进环境模式、不抢焦点，否则遥控器的上键落到底下切了歌
@@ -762,6 +786,18 @@ fun MyMusicApp(model: MusicViewModel) {
         }
     }
 }
+
+/**
+ * 电视收起播放页时是否回到队列所属的详情页：只在榜单 / 歌单首页直接起播（详情页从没入过栈）时成立。
+ * 队列来自听歌模式、单首播放或自建歌单时没有平台详情页可回，照常原地收起。
+ */
+internal fun tvPlayerBackToOrigin(
+    isTv: Boolean,
+    atTabRoot: Boolean,
+    origin: PlaybackOrigin?,
+    hasSong: Boolean,
+): Boolean = isTv && atTabRoot && hasSong &&
+    origin != null && origin.kind == "collection" && origin.key.isNotBlank()
 
 /**
  * 电视顶层入口的返回键：第一次提示，2 秒内再按退出。

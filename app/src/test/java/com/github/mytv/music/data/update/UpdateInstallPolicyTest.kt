@@ -37,4 +37,16 @@ class UpdateInstallPolicyTest {
         assertFalse(UpdateInstallPolicy.signaturesMismatch(listOf("a"), listOf("a")))
         assertTrue(UpdateInstallPolicy.signaturesMismatch(listOf("a"), listOf("b")))
     }
+
+    @Test
+    fun sessionFailuresFallBackToSystemInstallerButFileFailuresDoNot() {
+        assertTrue(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_FAILURE_ABORTED))
+        assertTrue(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_FAILURE_BLOCKED))
+        assertTrue(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_FAILURE))
+        assertFalse(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_FAILURE_INVALID))
+        assertFalse(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_FAILURE_CONFLICT))
+        assertFalse(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_FAILURE_STORAGE))
+        assertFalse(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE))
+        assertFalse(UpdateInstallPolicy.worthSystemInstallerFallback(PackageInstaller.STATUS_SUCCESS))
+    }
 }

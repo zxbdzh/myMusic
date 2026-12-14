@@ -29,6 +29,20 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
+      # Robolectric 跑 @Config(sdk=…) 时要自己下载 android-all，走裸 HttpURLConnection，
+      # runner 上偶发断连/404 会让整批测试挂掉；先落到本地仓库，命中后它不再联网
+      - name: Prefetch Robolectric android-all
+        run: |
+          for v in 6.0.1_r3-robolectric-r1-i7 12-robolectric-7732740-i7 14-robolectric-10818077-i7; do
+            d="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$v"
+            mkdir -p "$d"
+            base="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/$v"
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+              -o "$d/android-all-instrumented-$v.jar" "$base/android-all-instrumented-$v.jar"
+            # 有 sha512 时 Robolectric 会拿它校验，缺了会再联网
+            curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+              -o "$d/android-all-instrumented-$v.jar.sha512" "$base/android-all-instrumented-$v.jar.sha512"
+          done
       - run: chmod +x ./gradlew && ./gradlew test --no-daemon --max-workers=1 -Porg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process
 
   release:

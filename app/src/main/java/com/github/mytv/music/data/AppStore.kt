@@ -526,7 +526,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val hapticStrengthKey = stringPreferencesKey("haptic_strength")
     private val coverShapeKey = stringPreferencesKey("cover_shape")
     private val tvAmbientClockKey = booleanPreferencesKey("tv_ambient_clock")
-    private val tvPlayerLongPressShortcutsKey = booleanPreferencesKey("tv_player_long_press_shortcuts")
+    private val tvPlayerDigitShortcutsKey = booleanPreferencesKey("tv_player_digit_shortcuts")
     private val tvProgressStyleKey = stringPreferencesKey("tv_progress_style")
     private val tvNowPlayingKey = stringPreferencesKey("tv_now_playing")
     private val tabletopTopKey = stringPreferencesKey("tabletop_top")
@@ -659,11 +659,11 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             hapticStrength = values[hapticStrengthKey].toHapticStrength(),
             coverShape = values[coverShapeKey].toCoverShapeChoice(),
             tvAmbientClock = values[tvAmbientClockKey] ?: true,
-            tvPlayerLongPressShortcuts = values[tvPlayerLongPressShortcutsKey] ?: true,
+            tvPlayerDigitShortcuts = values[tvPlayerDigitShortcutsKey] ?: true,
             tvProgressStyle = values[tvProgressStyleKey].toTvProgressStyle(),
             tvNowPlaying = values[tvNowPlayingKey].toTvNowPlaying(),
             tabletopTop = values[tabletopTopKey].toTabletopTop(),
-            keepScreenOn = values[keepScreenOnKey] ?: false,
+            keepScreenOn = values[keepScreenOnKey] ?: true,
             tvBackgroundPlay = values[tvBackgroundPlayKey] ?: false,
             rhythmOffsetMs = (values[rhythmOffsetKey] ?: 0).coerceIn(-RHYTHM_OFFSET_MAX_MS, RHYTHM_OFFSET_MAX_MS),
             rhythmDebug = values[rhythmDebugKey] ?: false,
@@ -801,7 +801,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun hapticStrength(value: HapticStrength) = context.dataStore.edit { it[hapticStrengthKey] = value.name }
     suspend fun coverShape(value: CoverShapeChoice) = context.dataStore.edit { it[coverShapeKey] = value.name }
     suspend fun tvAmbientClock(value: Boolean) = context.dataStore.edit { it[tvAmbientClockKey] = value }
-    suspend fun tvPlayerLongPressShortcuts(value: Boolean) = context.dataStore.edit { it[tvPlayerLongPressShortcutsKey] = value }
+    suspend fun tvPlayerDigitShortcuts(value: Boolean) = context.dataStore.edit { it[tvPlayerDigitShortcutsKey] = value }
     suspend fun tvProgressStyle(value: TvProgressStyle) = context.dataStore.edit { it[tvProgressStyleKey] = value.name }
     suspend fun tvNowPlaying(value: TvNowPlaying) = context.dataStore.edit { it[tvNowPlayingKey] = value.name }
     suspend fun tabletopTop(value: TabletopTop) = context.dataStore.edit { it[tabletopTopKey] = value.name }
@@ -1546,17 +1546,17 @@ data class AppSettings(
     val coverShape: CoverShapeChoice = CoverShapeChoice.Random,
     /** 电视环境模式右上角是否显示时钟。 */
     val tvAmbientClock: Boolean = true,
-    /** 电视播放页长按方向键打开队列、音质、评论、音源；默认开。 */
-    val tvPlayerLongPressShortcuts: Boolean = true,
+    /** 电视播放页数字键 1–4 打开队列、音质、评论、音源右侧面板；默认开。 */
+    val tvPlayerDigitShortcuts: Boolean = true,
     val tvProgressStyle: TvProgressStyle = TvProgressStyle.Flush,
     val tvNowPlaying: TvNowPlaying = TvNowPlaying.Always,
     /** 折叠屏桌面姿态播放页的上半屏：默认歌词。 */
     val tabletopTop: TabletopTop = TabletopTop.Lyrics,
     /**
      * 电视播放时给窗口挂 FLAG_KEEP_SCREEN_ON：屏幕不超时，系统屏保就不会启动。
-     * 默认关：屏幕会一直亮着，OLED 有烧屏风险；息屏听歌、离开应用都不受影响。
+     * 默认开：电视上放歌屏幕不该自己熄。OLED 有烧屏顾虑的可关掉；息屏听歌、离开应用都不受影响。
      */
-    val keepScreenOn: Boolean = false,
+    val keepScreenOn: Boolean = true,
     /**
      * 电视上离开应用后继续播放（后台播放）。默认关：按 Home、切到别的应用、退出应用都会暂停，
      * 和手机、平板相反——那边一直是后台播放。

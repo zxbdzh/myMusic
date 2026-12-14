@@ -780,15 +780,15 @@ internal fun LyricsSettingsScreen(
                     summary = "空闲 4 秒进入环境模式后，右上角显示时间（跟随系统 12/24 小时制）",
                 )
             }
-            item(key = "tvLongPressHead", contentType = "sectionHeader") { SectionLabel("遥控器快捷操作") }
-            item(key = "tvLongPress", contentType = "switch") {
+            item(key = "tvShortcutHead", contentType = "sectionHeader") { SectionLabel("遥控器快捷操作") }
+            item(key = "tvShortcut", contentType = "switch") {
                 SwitchRow(
-                    title = "长按方向键快捷操作",
-                    checked = state.tvPlayerLongPressShortcuts,
-                    onCheckedChange = actions::setTvPlayerLongPressShortcuts,
+                    title = "数字键快捷操作",
+                    checked = state.tvPlayerDigitShortcuts,
+                    onCheckedChange = actions::setTvPlayerDigitShortcuts,
                     index = 0,
                     count = 1,
-                    summary = "上：播放列表 / 海报墙；下：音质；左：评论；右：音源。短按仍切歌或快进快退，焦点在按钮上时方向键优先导航",
+                    summary = "按数字键触发控制条右侧按钮：从月亮开始从左到右依次是 1–9、0（第 10 个）、* 和 #（第 11、12 个）。方向键照旧切歌、快进快退和移动焦点",
                 )
             }
             item(key = "tvProgressHead", contentType = "sectionHeader") { SectionLabel("环境模式进度条") }
@@ -818,7 +818,7 @@ internal fun LyricsSettingsScreen(
                     onCheckedChange = actions::setKeepScreenOn,
                     index = 0,
                     count = 1,
-                    summary = "播放期间屏幕保持常亮，系统屏保不再启动；OLED 屏幕有烧屏风险，息屏听歌、离开应用都不受影响",
+                    summary = "默认开启：播放期间屏幕保持常亮，系统屏保不再启动；OLED 屏幕有烧屏风险，息屏听歌、离开应用都不受影响",
                 )
             }
             item(key = "keepScreenOnNote", contentType = "note") {

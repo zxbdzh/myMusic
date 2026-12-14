@@ -397,12 +397,12 @@ data class MusicUiState(
     val rhythmIntensity: RhythmIntensity = RhythmIntensity.Standard,
     val coverShape: CoverShapeChoice = CoverShapeChoice.Random,
     val tvAmbientClock: Boolean = true,
-    /** 电视播放页长按方向键打开队列、音质、评论、音源；默认开。 */
-    val tvPlayerLongPressShortcuts: Boolean = true,
+    /** 电视播放页数字键 1–4 打开队列、音质、评论、音源右侧面板；默认开。 */
+    val tvPlayerDigitShortcuts: Boolean = true,
     val tabletopTop: TabletopTop = TabletopTop.Lyrics,
     val tvProgressStyle: TvProgressStyle = TvProgressStyle.Flush,
     val tvNowPlaying: TvNowPlaying = TvNowPlaying.Always,
-    /** 电视播放时保持屏幕常亮，阻止系统屏保；默认关，见 AppSettings.keepScreenOn。 */
+    /** 电视播放时保持屏幕常亮，阻止系统屏保；默认开，见 AppSettings.keepScreenOn。 */
     val keepScreenOn: Boolean = false,
     /** 电视上离开应用后继续播放（后台播放）；默认关，见 AppSettings.tvBackgroundPlay。 */
     val tvBackgroundPlay: Boolean = false,
@@ -963,7 +963,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             rhythmIntensity = settings.rhythmIntensity,
             coverShape = settings.coverShape,
             tvAmbientClock = settings.tvAmbientClock,
-            tvPlayerLongPressShortcuts = settings.tvPlayerLongPressShortcuts,
+            tvPlayerDigitShortcuts = settings.tvPlayerDigitShortcuts,
             tabletopTop = settings.tabletopTop,
             tvProgressStyle = settings.tvProgressStyle,
             tvNowPlaying = settings.tvNowPlaying,
@@ -9652,7 +9652,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setRhythmIntensity(value: RhythmIntensity) = viewModelScope.launch { app.settings.rhythmIntensity(value) }
     fun setCoverShape(value: CoverShapeChoice) = viewModelScope.launch { app.settings.coverShape(value) }
     fun setTvAmbientClock(value: Boolean) = viewModelScope.launch { app.settings.tvAmbientClock(value) }
-    fun setTvPlayerLongPressShortcuts(value: Boolean) = viewModelScope.launch { app.settings.tvPlayerLongPressShortcuts(value) }
+    fun setTvPlayerDigitShortcuts(value: Boolean) = viewModelScope.launch { app.settings.tvPlayerDigitShortcuts(value) }
     fun setTabletopTop(value: TabletopTop) = viewModelScope.launch { app.settings.tabletopTop(value) }
     fun setTvProgressStyle(value: TvProgressStyle) = viewModelScope.launch { app.settings.tvProgressStyle(value) }
     fun setTvNowPlaying(value: TvNowPlaying) = viewModelScope.launch { app.settings.tvNowPlaying(value) }

@@ -85,6 +85,17 @@ android {
         }
     }
 
+    // 自用组件是独立进程，需要系统把它解包进只读的 nativeLibraryDir。
+    if (file(".fanqie/assets/fanqie.js").isFile) {
+        sourceSets.getByName("full") {
+            assets.srcDir(".fanqie/assets")
+            jniLibs.srcDir(".fanqie/jniLibs")
+        }
+        packaging.jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/libfanqie.so"
+        }
+    }
     signingConfigs {
         create("release") {
             storeFile = if (userKeystore.exists()) userKeystore else localKeystore
@@ -96,6 +107,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // 设备测试不覆盖已安装的正式包。
+            if (providers.gradleProperty("fanqieProbe").isPresent) applicationIdSuffix = ".listeningtest"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

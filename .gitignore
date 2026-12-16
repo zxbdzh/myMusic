@@ -34,3 +34,6 @@ Thumbs.db
 
 # Pi agent 会话缓存
 .pi/
+
+# 自用版听书组件（本地构建）
+/app/.fanqie/

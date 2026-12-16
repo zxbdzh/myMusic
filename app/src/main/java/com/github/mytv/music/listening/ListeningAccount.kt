@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.github.mytv.music.BuildConfig
 import com.github.mytv.music.ui.MusicViewModel
 import com.github.mytv.music.ui.components.tvFocusRing
 import kotlinx.coroutines.CancellationException
@@ -79,25 +80,49 @@ internal fun ListeningAccount(model: MusicViewModel, close: () -> Unit) {
                 }
                 // 登录网页绝不注入插件的本地接口。
                 AndroidView(modifier = Modifier.fillMaxSize(), factory = { context ->
+                    // 调试构建允许 devtools 连进来排查登录页，正式包不暴露。
+                    if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
                     WebView(context).apply {
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             allowFileAccess = false
                             allowContentAccess = false
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
+                            // 不开 useWideViewPort：开了页面按 980px 宽排版，手机官网页头会退成没有头像的
+                            // 平板样式，登录面板根本没有入口。
+                            useWideViewPort = false
+                            loadWithOverviewMode = false
                             builtInZoomControls = true
                             displayZoomControls = false
-                            userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+                            // 桌面 UA 下番茄给的是固定 1240px 宽的头栏，手机宽度里「登录」落在视口外，
+                            // 而且桌面登录页在 WebView 里渲染成白屏。改用手机官网：登录面板是原生宽度，
+                            // 页面加载完自动点开头像，别指望用户自己在首页找到入口。
+                            userAgentString = "Mozilla/5.0 (Linux; Android 13; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/149.0.0.0 Mobile Safari/537.36"
                         }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                                 request.url.scheme != "https" || request.url.host != "fanqienovel.com"
+
+                            // 手机官网的登录面板是页头头像弹出来的浮层：载入后自动点开，用户直接看到登录框。
+                            // WebView（Chrome 110）里这个浮层的 swiper 高度算成 0，面板看不见，所以量到塌陷时补一条高度。
+                            override fun onPageFinished(view: WebView, url: String) {
+                                view.evaluateJavascript(
+                                    "(function(){if(window.__fyLogin)return;window.__fyLogin=1;" +
+                                        // 登录浮层在 WebView 里高度算成 0，先补一条高度规则，否则点开头像也是空白。
+                                        "var st=document.createElement('style');" +
+                                        "st.textContent='.slogin-swiper-page .swiper,.slogin-swiper-page .swiper-wrapper,.slogin-swiper-page .swiper-slide,.slogin-swiper-page__main,.slogin-swiper-page form{height:100% !important}';" +
+                                        "document.head.appendChild(st);" +
+                                        "var n=0,t=setInterval(function(){" +
+                                        "var s=document.querySelector('.slogin-swiper-page .swiper');" +
+                                        "if(s&&s.getBoundingClientRect().height>10){window.__fyLogin=0;clearInterval(t);return}" +
+                                        "var a=document.querySelector('.slogin-mobile-avatar__avatar');" +
+                                        "if(a)a.click();" +
+                                        "if(++n>30){window.__fyLogin=0;clearInterval(t)}},1000)})()",
+                                    null
+                                )
+                            }
                         }
-                        // 桌面 UA 下番茄给的是固定 1240px 宽的头栏，手机宽度里「登录」落在视口外且滚不到，
-                        // 所以直接开桌面站自己的登录页，别指望用户在首页找到入口。
-                        loadUrl(SITE + "main/writer/login")
+                        loadUrl(SITE + "?force_mobile=1")
                     }
                 }, onRelease = { it.destroy(); forgetWebSession() })
             }

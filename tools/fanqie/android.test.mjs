@@ -6,6 +6,7 @@ import vm from 'node:vm';
 
 const bundle = await readFile(new URL('../../app/.fanqie/assets/fanqie.js', import.meta.url), 'utf8');
 const book = '9876543210987654321';
+const chapter = '8765432109876543210';
 const review = '1234567890123456789';
 
 function fixture(signedIn = true, status = 200) {
@@ -13,25 +14,35 @@ function fixture(signedIn = true, status = 200) {
   let result;
   const Android = {
     ready() {},
+    set() {},
     get(key) {
       return JSON.stringify(signedIn && key === 'fanqie.web.cookie' ? 'sessionid=test' : null);
     },
     request(id, url, method, headers, data) {
       const path = new URL(url).pathname;
-      const body = data ? JSON.parse(Buffer.from(data, 'base64').toString()) : null;
+      // 匿名设备注册发送二进制数据，书架和书评才使用 JSON 请求体。
+      const register = path === '/service/2/device_register/';
+      const body = data && !register ? JSON.parse(Buffer.from(data, 'base64').toString()) : null;
       calls.push({path, method, body});
       const payload = {
+        '/reading/bookapi/directory/all_items/v': {
+          book_info: {book_id: book, book_name: '测试录音', book_type: '1',
+            related_novel_bookid: '[1111111111111111111, 2222222222222222222]'},
+          item_data_list: [{item_id: chapter, title: '第一集'}],
+        },
         '/api/user/info/v2': {user_id: '12345', name: '测试'},
         '/reading/bookapi/bookshelf/info/v:version/': {book_shelf_info: [{book_id: book}]},
         '/reading/ugc/novel_comment/book/v1': {comment: [{comment_id: review, text: '书评', digg_count: 8}]},
         '/reading/ugc/novel_comment/add/v:version/': {comment_id: review},
       }[path] || {};
-      const response = Buffer.from(JSON.stringify({code: 0, data: payload})).toString('base64');
+      const result = register ? {device_id_str: '1001', install_id_str: '2002'} : {code: 0, data: payload};
+      const response = Buffer.from(JSON.stringify(result)).toString('base64');
       env.finishRequest(id, {data: response, status, cookies: []});
     },
     finish(id, value, error) { result = error ? {error} : JSON.parse(value); },
   };
-  const env = {Android, crypto, URL, URLSearchParams, Response, TextEncoder, TextDecoder, atob, btoa};
+  const env = {Android, crypto, URL, URLSearchParams, Response, TextEncoder, TextDecoder, atob, btoa,
+    AbortController, setTimeout, clearTimeout};
   env.window = env;
   vm.runInNewContext(bundle, env);
   return {calls, async call(method, args = {}) {
@@ -52,6 +63,15 @@ test('游客书架提示和网络故障能区分，书评成功允许空响应',
   const empty = fixture(true, 204);
   assert.ok(!(await empty.call('likeComment', {commentId: review, on: true})).error);
   assert.equal(empty.calls.length, 1);
+});
+
+test('续听保留录音版和分集的长编号，多本原书时不猜书架目标', async () => {
+  const {call} = fixture(false);
+  const detail = await call('detail');
+  assert.equal(detail.recorded, true);
+  assert.equal(detail.id, book);
+  assert.equal(detail.chapters[0].id, chapter);
+  assert.equal(detail.plain, '');
 });
 
 test('只读请求保留长编号，登录和读取书架不会上传进度', async () => {

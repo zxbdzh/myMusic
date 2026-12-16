@@ -101,7 +101,7 @@ fun TabletNavRail(selected: String, onSelect: (String) -> Unit, onSettings: () -
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
         Spacer(Modifier.height(20.dp))
-        TopTab.entries.forEach { tab ->
+        com.github.mytv.music.ui.visibleTabs().forEach { tab ->
             val on = selected == tab.route
             NavigationRailItem(
                 selected = on,
@@ -220,6 +220,7 @@ fun BottomPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (compact) 0.dp else BottomPlayerBarGap),
             ) {
+                com.github.mytv.music.listening.SwitchQueueButton(actions.model, song.source == "fanqie")
                 IconButton(onClick = onOpenQueue) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "播放队列") }
                 IconButton(onClick = actions::openPlayer) { Icon(Icons.Filled.OpenInFull, "打开播放页") }
             }
@@ -389,7 +390,9 @@ fun NowPlayingPane(
                         Text(song.displayArtist, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                     // 收藏：实心 / 空心图标加主色区分，不铺色底（和手机播放页一致）
-                    IconToggleButton(
+                    if (song.source == "fanqie") {
+                        com.github.mytv.music.listening.ShelfButton(actions.model, song.extra["plain"].orEmpty())
+                    } else IconToggleButton(
                         checked = favorite,
                         onCheckedChange = { actions.favorite(song) },
                         modifier = Modifier.tvFocusRing(CircleShape),
@@ -403,7 +406,7 @@ fun NowPlayingPane(
                         Icon(if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (favorite) "取消收藏" else "收藏")
                     }
                 }
-                state.currentSource?.let { source ->
+                if (song.source != "fanqie") state.currentSource?.let { source ->
                     SourceChip(
                         providerName = source.providerName,
                         providerId = source.providerId,
@@ -428,6 +431,7 @@ fun NowPlayingPane(
                     IconButton(onClick = onOpenTimer) {
                         Icon(Icons.Filled.Bedtime, if (sleep.active) "定时关闭：${sleepLabel(sleep)}" else "定时关闭", tint = if (sleep.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    com.github.mytv.music.listening.SwitchQueueButton(actions.model, song.source == "fanqie")
                     IconButton(onClick = onOpenQueue) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                     IconButton(onClick = actions::openPlayer) { Icon(Icons.Filled.OpenInFull, "全屏播放", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }

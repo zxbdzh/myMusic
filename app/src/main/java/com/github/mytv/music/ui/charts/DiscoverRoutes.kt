@@ -20,6 +20,9 @@ import kotlinx.coroutines.withContext
 
 /** 发现：榜单、歌单，以及两者共用的榜单 / 歌单 / 专辑详情页。 */
 fun NavGraphBuilder.discoverRoutes(app: AppNav) {
+    if (app.model.fanqie.available) {
+        composable("listening") { com.github.mytv.music.listening.ListeningScreen(app.model) }
+    }
     composable("charts") {
         TvExitBackHandler()
         val state by app.model.state.collectAsState()

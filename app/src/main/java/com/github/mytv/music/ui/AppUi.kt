@@ -136,7 +136,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class MusicActions(private val model: MusicViewModel) {
+class MusicActions(internal val model: MusicViewModel) {
     fun selectChartSource(id: String) = model.selectChartSource(id)
     fun refreshCharts() = model.refreshCharts()
     fun retryCharts() = model.retryCharts()

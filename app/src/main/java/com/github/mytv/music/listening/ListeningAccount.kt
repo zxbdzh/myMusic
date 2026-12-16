@@ -1,0 +1,211 @@
+package com.github.mytv.music.listening
+
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.github.mytv.music.ui.MusicViewModel
+import com.github.mytv.music.ui.components.tvFocusRing
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+private const val SITE = "https://fanqienovel.com/"
+
+// 全局 CookieManager 还承载其他音乐平台的登录，只清理番茄站点。
+private fun forgetWebSession() {
+    val manager = CookieManager.getInstance()
+    manager.getCookie(SITE).orEmpty().split(';').forEach {
+        val key = it.substringBefore('=').trim()
+        if (key.isNotEmpty()) {
+            val expired = "$key=; Max-Age=0; Path=/; Secure"
+            manager.setCookie(SITE, expired)
+            manager.setCookie(SITE, "$expired; Domain=fanqienovel.com")
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun ListeningAccount(model: MusicViewModel, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var warning by remember { mutableStateOf("") }
+    fun change(cookie: String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                model.changeListeningAccount(cookie)
+                forgetWebSession()
+                close()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { warning = "无法确认账号，请重试" }
+            finally { busy = false }
+        }
+    }
+    if (model.listeningHistory.signedIn) {
+        AlertDialog(onDismissRequest = close, title = { Text(model.listeningHistory.name) },
+            text = { Text(warning.ifBlank { "退出后切回游客，保留此账号的收听记录。" }) },
+            confirmButton = { TextButton({ change("") }, enabled = !busy) { Text("退出登录") } },
+            dismissButton = { TextButton(close) { Text("取消") } })
+        return
+    }
+    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding()) {
+                Row {
+                    TextButton(close) { Text("取消") }
+                    Text(warning.ifBlank { "在番茄官网登录，完成后点右侧按钮" }, Modifier.weight(1f).padding(12.dp))
+                    Button(onClick = {
+                        val cookie = CookieManager.getInstance().getCookie(SITE).orEmpty()
+                        if (cookie.split(';').any { it.trim().startsWith("sessionid=") }) change(cookie)
+                        else warning = "请先完成网页登录"
+                    }, enabled = !busy) { Text(if (busy) "验证中" else "完成登录") }
+                }
+                // 登录网页绝不注入插件的本地接口。
+                AndroidView(modifier = Modifier.fillMaxSize(), factory = { context ->
+                    WebView(context).apply {
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            builtInZoomControls = true
+                            displayZoomControls = false
+                            userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                                request.url.scheme != "https" || request.url.host != "fanqienovel.com"
+                        }
+                        loadUrl(SITE)
+                    }
+                }, onRelease = { it.destroy(); forgetWebSession() })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ShelfButton(model: MusicViewModel, id: String) {
+    if (!model.listeningHistory.signedIn || id.length !in 4..24 || !id.all(Char::isDigit)) return
+    val version by model.fanqie.shelfRevision.collectAsState()
+    val snackbar = com.github.mytv.music.ui.components.LocalAppSnackbar.current
+    val api = model.fanqie
+    val scope = rememberCoroutineScope()
+    Box(Modifier.widthIn(max = 160.dp)) {
+        RequestPanel(id, version, load = { api.call("shelf", "id" to id) }) {
+            val on = it.optBoolean("on")
+            var busy by remember { mutableStateOf(false) }
+            TextButton(onClick = {
+                busy = true
+                scope.launch {
+                    try {
+                        api.call("favorite", "id" to id, "on" to !on)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { scope.launch { snackbar.showSnackbar("书架操作结果未知，正在重新核对") } }
+                    finally {
+                        api.shelfRevision.value++
+                        busy = false
+                    }
+                }
+            }, modifier = Modifier.tvFocusRing(), enabled = !busy) {
+                Icon(if (on) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (on) "移出书架" else "加入书架")
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReviewDialog(model: MusicViewModel, id: String, dismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val api = model.fanqie
+    var draft by remember { mutableStateOf("") }
+    var rows by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var more by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var uncertain by remember { mutableStateOf(false) }
+    var verifying by remember { mutableStateOf(false) }
+    var offset by remember { mutableIntStateOf(0) }
+    val signedIn = model.listeningHistory.signedIn
+    fun write(command: suspend () -> Unit) {
+        if (busy || uncertain) return
+        busy = true
+        scope.launch {
+            try { command() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { uncertain = true }
+            finally { busy = false }
+        }
+    }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("书评") },
+        confirmButton = { TextButton(dismiss) { Text("关闭") } },
+        text = {
+            Column {
+                if (signedIn) {
+                    OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), enabled = !busy, maxLines = 3,
+                        placeholder = { Text("写书评") })
+                    TextButton(onClick = { write {
+                        val posted = api.call("postComment", "id" to id, "text" to draft.trim())
+                        rows = listOf(posted) + rows
+                        draft = ""
+                    } }, modifier = Modifier.tvFocusRing(), enabled = !busy && !uncertain && draft.isNotBlank()) { Text("发送书评") }
+                }
+                if (uncertain) TextButton(onClick = {
+                    offset = 0
+                    rows = emptyList()
+                    more = true
+                    verifying = true
+                }, enabled = !verifying, modifier = Modifier.tvFocusRing()) {
+                    Text(if (verifying) "正在重新核对" else "结果未知，刷新核对后再操作")
+                }
+                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    items(rows) { row ->
+                        var liked by remember(row) { mutableStateOf(row.optBoolean("liked")) }
+                        var count by remember(row) { mutableIntStateOf(row.optInt("likes")) }
+                        Text(row.optString("author"), style = MaterialTheme.typography.labelLarge)
+                        Text(row.optString("text"))
+                        TextButton(onClick = { write {
+                            api.call("likeComment", "id" to id, "commentId" to row.getString("id"), "on" to !liked)
+                            count += if (liked) -1 else 1
+                            liked = !liked
+                            row.put("liked", liked).put("likes", count)
+                        } }, modifier = Modifier.tvFocusRing(), enabled = signedIn && !busy && !uncertain) { Text(if (liked) "已赞 · $count" else "点赞 · $count") }
+                    }
+                    if (more) item {
+                        RequestPanel(offset, verifying, load = { api.call("comments", "id" to id, "offset" to offset) }) { response ->
+                            LaunchedEffect(response) {
+                                val page = response.objects("comments")
+                                rows = (rows + page).distinctBy { it.optString("id") }
+                                more = page.isNotEmpty() && response.optBoolean("more")
+                                offset += page.size
+                                if (verifying) {
+                                    uncertain = false
+                                    verifying = false
+                                }
+                            }
+                        }
+                    } else if (rows.isEmpty()) item { Text("还没有书评") }
+                }
+            }
+        })
+}

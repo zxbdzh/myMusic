@@ -72,7 +72,8 @@ fun TvNavRail(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val width = animateDpAsState(if (expanded) Expanded else Collapsed, MaterialTheme.motionScheme.fastSpatialSpec(), label = "tvRail")
-    val order = listOf(TopTab.Search, TopTab.Charts, TopTab.Playlists, TopTab.Library)
+    val order = listOf(TopTab.Search, TopTab.Charts, TopTab.Playlists, TopTab.Listening, TopTab.Library)
+        .filter { it != TopTab.Listening || com.github.mytv.music.ui.LocalListeningAvailable.current }
     // 从内容区按左键进入抽屉时，焦点落在当前入口上，而不是几何上最近的一项
     val tabFocus = remember { order.associateWith { FocusRequester() } }
     val settingsFocus = remember { FocusRequester() }

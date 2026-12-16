@@ -207,6 +207,10 @@ fun PlayerScreen(
     onLyricsRequestHandled: () -> Unit = {},
 ) {
     val song = state.current ?: return
+    if (song.source == "fanqie") {
+        com.github.mytv.music.listening.ListeningPlayer(state, position, actions, onClose, onOpenQueue, onOpenTimer, sheetOpen)
+        return
+    }
     val window = LocalAppWindow.current
     var lyricsMode by rememberSaveable { mutableStateOf(false) }
     // 桌面歌词组件点进来：直接进歌词视图

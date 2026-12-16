@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.data.MiniPlayerTarget
+import com.github.mytv.music.listening.isChapter
 import com.github.mytv.music.ui.Cover
 import com.github.mytv.music.ui.MusicActions
 import com.github.mytv.music.ui.MusicUiState
@@ -121,7 +122,7 @@ fun PhoneBottomBar(
                 containerColor = Color.Transparent,
                 windowInsets = WindowInsets.navigationBars,
             ) {
-                TopTab.entries.forEach { tab ->
+                com.github.mytv.music.ui.visibleTabs().forEach { tab ->
                     val on = selected == tab.route
                     ShortNavigationBarItem(
                         selected = on,
@@ -188,7 +189,7 @@ private fun FloatingNavBar(
             .selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TopTab.entries.forEach { tab ->
+        com.github.mytv.music.ui.visibleTabs().forEach { tab ->
             val on = selected == tab.route
             ShortNavigationBarItem(
                 selected = on,
@@ -218,6 +219,8 @@ fun MiniPlayer(state: MusicUiState, position: State<Long>, actions: MusicActions
     val container = MaterialTheme.colorScheme.secondaryContainer
     val shape = RoundedCornerShape(20.dp)
     val source = state.currentSource?.providerName ?: song.source
+    val nextLabel = if (song.isChapter) "下一章" else "下一首"
+    val queueLabel = if (song.isChapter) "打开目录" else "打开播放队列"
     Box(
         modifier
             .fillMaxWidth()
@@ -233,7 +236,7 @@ fun MiniPlayer(state: MusicUiState, position: State<Long>, actions: MusicActions
         ) {
             Icon(Icons.Filled.MyLocation, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
             Text(
-                "打开来源歌单",
+                if (song.isChapter) "打开听书播放页" else "打开来源歌单",
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 style = MaterialTheme.typography.labelLarge,
             )
@@ -246,8 +249,8 @@ fun MiniPlayer(state: MusicUiState, position: State<Long>, actions: MusicActions
                 .frosted(if (blur) container.copy(alpha = 0.82f) else container, shape)
                 .miniPlayerProgress(position, state.duration, state.current?.isLive == true)
             .combinedClickable(
-                onClickLabel = state.miniPlayerTarget.openLabel,
-                onLongClickLabel = "打开播放队列",
+                onClickLabel = if (song.isChapter) "打开听书播放页" else state.miniPlayerTarget.openLabel,
+                onLongClickLabel = queueLabel,
                 onClick = actions::openNowPlaying,
                 onLongClick = onOpenQueue,
             )
@@ -280,12 +283,12 @@ fun MiniPlayer(state: MusicUiState, position: State<Long>, actions: MusicActions
             .semantics {
                 contentDescription = "正在播放 ${song.title}，${song.displayArtist}"
                 customActions = listOfNotNull(
-                    CustomAccessibilityAction("下一首") { actions.transport("next"); true },
-                    CustomAccessibilityAction("上一首") { actions.transport("previous"); true },
-                    CustomAccessibilityAction("打开来源歌单并定位当前歌曲") { actions.openPlaybackOrigin(); true },
-                    CustomAccessibilityAction("打开播放队列") { onOpenQueue(); true },
+                    CustomAccessibilityAction(nextLabel) { actions.transport("next"); true },
+                    CustomAccessibilityAction(if (song.isChapter) "上一章" else "上一首") { actions.transport("previous"); true },
+                    if (song.isChapter) null else CustomAccessibilityAction("打开来源歌单并定位当前歌曲") { actions.openPlaybackOrigin(); true },
+                    CustomAccessibilityAction(queueLabel) { onOpenQueue(); true },
                     // 点按去了海报墙时，上滑展开播放页要有对应的读屏操作
-                    if (state.miniPlayerTarget == MiniPlayerTarget.PosterWall) {
+                    if (!song.isChapter && state.miniPlayerTarget == MiniPlayerTarget.PosterWall) {
                         CustomAccessibilityAction("打开播放页") { actions.openPlayer(); true }
                     } else {
                         null
@@ -316,8 +319,9 @@ fun MiniPlayer(state: MusicUiState, position: State<Long>, actions: MusicActions
             )
         }
         PlayPauseButton(state.playing, { actions.transport("play") }, size = PlayButtonSize.Mini)
+        com.github.mytv.music.listening.SwitchQueueButton(actions.model, song.isChapter)
         IconButton(onClick = { actions.transport("next") }, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Filled.SkipNext, "下一首", tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Icon(Icons.Filled.SkipNext, nextLabel, tint = MaterialTheme.colorScheme.onSecondaryContainer)
         }
     }
     }

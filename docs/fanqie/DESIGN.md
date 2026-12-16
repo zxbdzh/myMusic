@@ -45,6 +45,24 @@
 
 选择一套播放器配两套可恢复的队列。复用单队列会覆盖音乐现场，另起播放器会让系统媒体按键和音频焦点出现两个控制对象。沿用 `NativeProvider` 的播放入口，章节只由番茄提供。目录、账号与书评留在听书功能里。具体组件封装、缓存上限和界面排布根据安卓验证结果调整。
 
+## 构建带听书的自用包
+
+在仓库根目录运行。需要已配置的 JDK、Android SDK、NDK、Node.js 和 Go，同级目录 `oh-mygo-music-fanqie` 须有插件依赖和获授权的本地播放组件工程。这里使用插件 `83da0e7`，脚本会复用其内部函数。换插件版本后重新构建并验证接口。
+
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:ANDROID_NDK_HOME = "$env:ANDROID_HOME\ndk\28.2.13676358"
+node tools/fanqie/prepare.mjs ../oh-mygo-music-fanqie
+if ($LASTEXITCODE) { throw '听书组件构建失败' }
+node --test tools/fanqie/android.test.mjs
+if ($LASTEXITCODE) { throw '听书接口测试失败' }
+.\gradlew.bat -PfanqieProbe :app:assembleFullDebug :app:assembleFullDebugAndroidTest :app:testFullDebugUnitTest --tests '*.listening.*'
+```
+
+- `prepare.mjs` 在 `app/.fanqie/` 生成脚本、第三方许可证和四种架构的组件。该目录不进 Git。具备这些资源的 `full` 构建会内置组件，运行时还需要系统 WebView。公开仓库单独检出、现有云端构建以及 `split` 包不会自动获得这些资源。
+- `-PfanqieProbe` 只给调试包添加 `.listeningtest` 包名后缀，方便与正式包共存。设备测试 `FanqiePlaybackDeviceTest` 的 `listen=yes` 参数会联网、静音并更改测试包的队列和进度。`layout` 参数用于切换测试包布局。书架与评论写入由 Node 测试模拟。
+- 本机最多保留最近 12 份章节音频。账号、版本、章节和音色共同决定缓存文件。切换账号后不复用旧账号的缓存，清缓存后仍能按收听记录重新取流。
+
 ## 进度互通评估范围
 
 目标是手机、电视和电脑无需同时在线也能双向接续。优先评估独立的私有 WebDAV 目录。只交换定位所需信息，不带音频、登录凭据或阅读记录。仅一端有变化时直接接续，双方各自修改且停在不同位置才列出设备、章节和时间供选择。正在播放时不跳转，允许主动回头重听。本轮不部署同步、不改桌面端、不写真实 WebDAV 数据。

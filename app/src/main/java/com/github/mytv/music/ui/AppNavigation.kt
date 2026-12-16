@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -144,6 +146,7 @@ enum class TopTab(val route: String, val label: String, val icon: ImageVector, v
     Charts("charts", "榜单", Icons.Outlined.Insights, Icons.Filled.Insights),
     Playlists("playlists", "歌单", Icons.AutoMirrored.Outlined.QueueMusic, Icons.AutoMirrored.Filled.QueueMusic),
     Search("search", "搜索", Icons.Outlined.Search, Icons.Filled.Search),
+    Listening("listening", "听书", Icons.Outlined.Headphones, Icons.Filled.Headphones),
     Library("library", "我的", Icons.Outlined.LibraryMusic, Icons.Filled.LibraryMusic),
 }
 
@@ -176,7 +179,12 @@ private sealed interface PendingNav {
     data class Detail(val base: String, val key: String) : PendingNav
 }
 
-/** 设置里存的启动页路由 → 顶层入口；空或认不出来就回默认「榜单」。 */
+internal val LocalListeningAvailable = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+@Composable
+internal fun visibleTabs() = if (LocalListeningAvailable.current) TopTab.entries else TopTab.entries.filterNot { it == TopTab.Listening }
+
+/** 设置里存的启动页路由，空值或无法识别时回到「榜单」。 */
 private fun String?.toTopTab(): TopTab =
     TopTab.entries.firstOrNull { it.route == this } ?: TopTab.Charts
 
@@ -220,7 +228,7 @@ fun MyMusicApp(model: MusicViewModel) {
     val pageChrome = remember { PageChromeScheme() }
     val selectionChrome = remember { SelectionChrome() }
     // 启动页只在建图时定一次；记住的是用户选的那个，切走的tab由返回栈同步
-    val startupTab = state.startupTab.toTopTab()
+    val startupTab = state.startupTab.toTopTab().takeUnless { it == TopTab.Listening && !model.fanqie.available } ?: TopTab.Charts
     var selectedTab by rememberSaveable { mutableStateOf(startupTab.route) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
@@ -501,6 +509,7 @@ fun MyMusicApp(model: MusicViewModel) {
     }
 
     CompositionLocalProvider(
+        LocalListeningAvailable provides model.fanqie.available,
         LocalAppWindow provides window,
         LocalLyricFont provides lyricFont,
         LocalHazeState provides hazeState,
@@ -700,7 +709,10 @@ fun MyMusicApp(model: MusicViewModel) {
         }
 
         if (queueOpen) {
-            PlayerTheme { QueueSheet(state, actions, onDismiss = { queueOpen = false }) }
+            PlayerTheme {
+                if (state.current?.source == "fanqie") com.github.mytv.music.listening.ChapterDialog(state, actions) { queueOpen = false }
+                else QueueSheet(state, actions, onDismiss = { queueOpen = false })
+            }
         }
         if (timerOpen) {
             PlayerTheme { SleepTimerSheet(state, sleep, actions, onDismiss = { timerOpen = false }) }

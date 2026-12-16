@@ -369,7 +369,7 @@ private fun StartupPageOptions(selectedRoute: String, onSelect: (String) -> Unit
     val selected = TopTab.entries.firstOrNull { it.route == selectedRoute } ?: TopTab.Charts
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TopTab.entries.forEach { tab ->
+            com.github.mytv.music.ui.visibleTabs().forEach { tab ->
                 MusicChip(tab.label, tab == selected, description = "启动页：${tab.label}") { onSelect(tab.route) }
             }
         }

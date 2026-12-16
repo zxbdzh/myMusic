@@ -31,6 +31,7 @@ internal fun chapterSong(book: JSONObject, chapter: JSONObject, tone: String = "
     extra = mapOf("tone" to tone, "plain" to book.optString("plain"), "recorded" to book.optBoolean("recorded").toString()),
 )
 
+internal class ToneUnavailable : IOException("本章不支持这个音色")
 class FanqieProvider(private val context: MyMusicApp) :
     BaseNativeProvider(ProviderInfo(id = FANQIE, name = "番茄小说", lyrics = true, loginRequired = false)) {
     private val component = File(context.applicationInfo.nativeLibraryDir, "libfanqie.so")
@@ -82,6 +83,7 @@ class FanqieProvider(private val context: MyMusicApp) :
                 val file = File(dir, "$profile-${song.id}-$tone.m4a")
                 if (!file.isFile) {
                     val info = call("audio", "id" to song.albumId, "chapter" to chapter, "tone" to tone)
+                    if (info.optBoolean("toneUnavailable")) throw ToneUnavailable()
                     if (info.optLong("size") > 128L * 1024 * 1024) throw IOException("本章音频过大")
                     val process = ProcessBuilder(component.absolutePath, "--out", file.absolutePath)
                         .redirectErrorStream(true).start()

@@ -79,8 +79,7 @@ internal fun ListeningConflictDialog(model: MusicViewModel) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Choices(model, id, choices) {
-                    engine.choose(id, it)
-                    model.playBook(id)
+                    if (engine.choose(id, it)) model.playBook(id)
                 }
             }
         })

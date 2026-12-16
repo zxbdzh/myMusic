@@ -60,7 +60,12 @@ async function androidCall(method, a) {
         chapters: chapters.map(c => ({id: String(c.itemId), name: c.title}))};
     }
     case 'related': return {shows: await relatedShows((await catalogueOf(id)).book, id)};
-    case 'audio': return audioInfo(id, a.chapter, a.tone, a.quality || 'high');
+    case 'audio':
+      try { return await audioInfo(id, a.chapter, a.tone, a.quality || 'high'); }
+      catch (err) {
+        if (String(err.code) === '101019') return {toneUnavailable: true};
+        throw err;
+      }
     case 'subtitle':
       settings.set(`tone:${id}`, a.tone);
       return lyrics({id: episodeId(id, a.chapter)});

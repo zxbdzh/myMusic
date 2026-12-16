@@ -1,6 +1,8 @@
 package com.github.mytv.music.listening
 
 import com.github.mytv.music.data.webdav.WebDavClient
+import com.github.mytv.music.data.webdav.WebDavErrorKind
+import com.github.mytv.music.data.webdav.WebDavException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -59,8 +61,14 @@ internal class ProgressFolder(private val client: WebDavClient, profile: String)
     private val maxBytes = 2L * 1024 * 1024
 
     suspend fun read(): List<ProgressFile> {
-        client.ensureDirectory(path)
-        val ids = client.list(path).filterNot { it.isCollection }.mapNotNull {
+        val entries = try {
+            client.list(path)
+        } catch (error: WebDavException) {
+            if (error.kind != WebDavErrorKind.NotFound) throw error
+            client.ensureDirectory(path)
+            client.list(path)
+        }
+        val ids = entries.filterNot { it.isCollection }.mapNotNull {
             it.name.removeSuffix(".json").takeIf { id -> it.name.endsWith(".json") && deviceId.matches(id) }
         }.distinct()
         require(ids.size <= 128)

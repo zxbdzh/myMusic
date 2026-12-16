@@ -36,6 +36,7 @@ function fixture(signedIn = true, status = 200) {
         '/reading/ugc/novel_comment/add/v:version/': {comment_id: review},
       }[path] || {};
       const result = register ? {device_id_str: '1001', install_id_str: '2002'} : {code: 0, data: payload};
+      if (path.includes('/audio/playinfo/')) result.code = 101019;
       const response = Buffer.from(JSON.stringify(result)).toString('base64');
       env.finishRequest(id, {data: response, status, cookies: []});
     },
@@ -51,6 +52,12 @@ function fixture(signedIn = true, status = 200) {
     return result;
   }};
 }
+
+test('只在平台明确拒绝音色时允许切回默认音色', async () => {
+  const args = {chapter, tone: '12'};
+  assert.deepEqual(await fixture(false).call('audio', args), {toneUnavailable: true});
+  assert.ok((await fixture(false, 503).call('audio', args)).error);
+});
 
 test('游客书架提示和网络故障能区分，书评成功允许空响应', async () => {
   const guest = fixture(false);

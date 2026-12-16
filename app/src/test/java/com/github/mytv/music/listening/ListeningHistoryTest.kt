@@ -19,6 +19,20 @@ class ListeningHistoryTest {
     private val song = Song(source = FANQIE, id = "7143038691944959011-1", name = "第 1 章",
         albumId = "7143038691944959011", url = "file:///private.m4a", extra = mapOf("profile" to "guest", "tone" to "4"))
 
+    // 已收到的远端停点不能被暂停队列在退出时保存的旧游标覆盖。
+    @Test fun staleCursorCannotReplaceIncomingChapter() {
+        val history = ListeningHistory(context)
+        history.save(song, 45000, 100000)
+        val mark = Mark("2", 63817, 112000, "12", 1000, "a".repeat(32), emptyMap())
+        history.receive(song.albumId, mark)
+        history.save(song, 46000, 100000)
+        val point = ListeningHistory(context).point(song.albumId)!!
+        assertEquals("7143038691944959011-2", point.chapter.id)
+        assertEquals(63817L, point.positionMs)
+        assertEquals("12", point.chapter.extra["tone"])
+        history.save(song, 0, 0, advance = true)
+        assertEquals(0L, history.point(song.albumId)!!.positionMs)
+    }
     @Test fun changingVoiceUsesTheSameOccurrenceOrWarnsAboutTheEstimate() {
         val old = "[00:01.00]重复\n[00:10.00]其他\n[00:20.00]重复"
         val next = "[00:02.00]重复\n[00:13.00]其他\n[00:27.00]重复"

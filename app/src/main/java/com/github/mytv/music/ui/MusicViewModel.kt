@@ -5765,6 +5765,32 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // 仅在番茄明确表示远端音色不可用时回退。取流结果复用章节缓存，网络故障不能改写停点。
+    private suspend fun resumeVoice(point: ListeningPoint): ListeningPoint? {
+        val old = point.chapter
+        if (old.extra["imported"] != "true" || old.extra["tone"] == "0") return point
+        try {
+            fanqie.playableStream("", old, app.cacheDir)
+            return point
+        } catch (_: ToneUnavailable) {
+            val replacement = old.copy(extra = old.extra + ("tone" to "0"))
+            val stream = ignoreFailure { fanqie.playableStream("", replacement, app.cacheDir) }
+            val length = stream?.extra?.get("durationMs")?.toLongOrNull() ?: 0L
+            val ui = base.value
+            val previous = ui.lyrics.takeIf { ui.lyricsKey == old.key && ui.current?.extra?.get("tone") == old.extra["tone"] }.orEmpty()
+            val lyrics = if (previous.isBlank()) "" else ignoreFailure { fanqie.lyrics("", replacement) }.orEmpty()
+            val (at, estimated) = tonePosition(previous, lyrics, point.positionMs, point.durationMs, length)
+            if (length <= 0 || estimated && point.positionMs > 0 && point.durationMs == 0L) {
+                message("上次音色不可用，无法定位，已保留原进度")
+                return null
+            }
+            message(if (estimated && point.positionMs > 0) "上次音色不可用，已按时长估算位置" else "上次音色不可用，已改用默认音色")
+            return point.copy(chapter = replacement, positionMs = at, durationMs = length)
+        } catch (_: IOException) {
+            message("本章暂时无法播放，已保留原进度")
+            return null
+        }
+    }
     fun playBook(bookId: String, key: String? = null, at: Long? = null, tone: String? = null, station: String = "") {
         val generation = beginPlaybackStart()
         val profile = listeningHistory.account.value
@@ -5773,8 +5799,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 if (key == null && !listeningSync.beforeResume(bookId) { message(it) }) return@launch
                 if (generation != playbackStartGeneration || profile != listeningHistory.account.value) return@launch
-                val point = listeningHistory.point(bookId)
+                val stored = listeningHistory.point(bookId)
                 openingBook = bookId
+                val point = if (key == null && stored != null) {
+                    resumeVoice(stored) ?: return@launch
+                } else stored
+                if (generation != playbackStartGeneration || profile != listeningHistory.account.value) return@launch
                 val current = base.value.current
                 val player = controller
                 if (key == null && current?.albumId == bookId && current.isChapter && point?.chapter?.id == current.id &&
@@ -9412,13 +9442,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (saved.current.isChapter && listeningSync.state.value.enabled) {
             val book = saved.current.albumId
             if (!listeningSync.beforeResume(book) { message(it) } || dormant !== saved) return null
-            val point = listeningHistory.point(book)
-            if (point != null) {
-                val index = saved.songs.indexOfFirst { it.id == point.chapter.id }
+            val stored = listeningHistory.point(book)
+            if (stored != null) {
+                val index = saved.songs.indexOfFirst { it.id == stored.chapter.id }
                 if (index < 0) {
                     message("目录里没有找到这一章，请重新选章")
                     return null
                 }
+                val point = resumeVoice(stored) ?: return null
+                if (dormant !== saved) return null
                 val tone = point.chapter.extra["tone"] ?: "0"
                 val songs = saved.songs.map { it.copy(url = "", extra = it.extra + ("tone" to tone)) }
                 val cursor = saved.cursor.copy(key = songs[index].key, index = index, positionMs = point.positionMs, durationMs = point.durationMs)

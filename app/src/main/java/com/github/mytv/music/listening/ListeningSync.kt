@@ -111,15 +111,16 @@ internal class ListeningSync(
         if (save) persist()
     }
 
-    fun choose(book: String, selected: Mark) {
-        val options = marks[book] ?: return
-        if (!current() || selected !in options || options.size < 2) return
+    fun choose(book: String, selected: Mark): Boolean {
+        val options = marks[book] ?: return false
+        if (!current() || selected !in options || options.size < 2) return false
         val mark = selected.copy(updated = System.currentTimeMillis()).revise(device, options)
         marks[book] = listOf(mark)
         history.receive(book, mark)
         prompt.value = null
         persist()
-        refresh()
+        refresh(again = true)
+        return true
     }
 
     private fun merge(files: List<ProgressFile>) {

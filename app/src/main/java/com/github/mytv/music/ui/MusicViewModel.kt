@@ -11481,7 +11481,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         when (updateState.value.phase) {
             UpdatePhase.Downloading, UpdatePhase.Verifying -> return
             // 已经下好就只负责安装；下载成功但安装失败的文件也留着，重试不重复下载。
-            UpdatePhase.Ready -> {
+            UpdatePhase.Ready, UpdatePhase.WaitingInstaller -> {
                 installUpdate()
                 return
             }
@@ -11541,10 +11541,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun openInstallPermission() {
         viewModelScope.launch {
             if (installPermissionAttempts++ < MAX_INSTALL_PERMISSION_ATTEMPTS) {
-                // 回来时要再试一次安装；设置页打不开时 openInstallPermissionSettings 已转交系统安装器或手动安装提示
+                // 回来时要再试一次安装；设置页打不开时 openInstallPermissionSettings 已转交系统安装器
                 pendingUpdateInstall = app.update.openInstallPermissionSettings()
             } else {
-                app.update.exportForManualInstall()
+                app.update.fallbackToSystemInstaller()
             }
         }
     }
@@ -11769,7 +11769,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         const val YUNTING_SOURCE = "yunting"
         const val SODA_SOURCE = "soda"
 
-        /** 授权页最多打开两次还装不上，就认定这台设备走不通那条路，转手动安装。 */
+        /** 授权页最多打开两次还装不上，就认定这台设备走不通那条路，转系统安装器兜底。 */
         const val MAX_INSTALL_PERMISSION_ATTEMPTS = 2
 
         /**

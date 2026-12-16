@@ -95,7 +95,9 @@ internal fun ListeningAccount(model: MusicViewModel, close: () -> Unit) {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
                                 request.url.scheme != "https" || request.url.host != "fanqienovel.com"
                         }
-                        loadUrl(SITE)
+                        // 桌面 UA 下番茄给的是固定 1240px 宽的头栏，手机宽度里「登录」落在视口外且滚不到，
+                        // 所以直接开桌面站自己的登录页，别指望用户在首页找到入口。
+                        loadUrl(SITE + "main/writer/login")
                     }
                 }, onRelease = { it.destroy(); forgetWebSession() })
             }

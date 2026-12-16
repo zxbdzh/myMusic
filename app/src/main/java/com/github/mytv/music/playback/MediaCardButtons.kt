@@ -31,7 +31,7 @@ internal val mediaCardLyricsCommand by lazy { SessionCommand("mymusic.floating_l
 
 // Media3 比较 SessionCommand 时忽略 extras，曲目标识放进 action 才会触发旧卡片按钮更新。
 internal fun mediaCardFavoriteAction(mediaId: String?): String? =
-    mediaId?.takeIf { it.isNotBlank() }?.let { FAVORITE_ACTION_PREFIX + it }
+    mediaId?.takeIf { it.isNotBlank() && !it.startsWith("fanqie:") }?.let { FAVORITE_ACTION_PREFIX + it }
 
 internal fun isMediaCardFavoriteAction(action: String): Boolean = action.startsWith(FAVORITE_ACTION_PREFIX)
 

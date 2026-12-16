@@ -56,6 +56,10 @@ import java.io.File
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class MyMusicApp : Application(), ViewModelStoreOwner, Configuration.Provider {
+    val listening by lazy { com.github.mytv.music.listening.ListeningHistory(this) }
+    val fanqie by lazy { com.github.mytv.music.listening.FanqieProvider(this) }
+    val activeQueueStore: QueueStore
+        get() = if (listening.active && fanqie.available) listening.books else queueStore
     lateinit var repository: MusicRepository
     lateinit var settings: SettingsStore
     lateinit var subsonic: SubsonicManager

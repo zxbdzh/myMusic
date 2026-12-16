@@ -73,8 +73,11 @@ data class SavedPlayback(
  * 最后一次的播放队列和位置，存在 files/playback 下。进程被杀后桌面小组件的“继续播放”、
  * 系统媒体控件的继续播放（[androidx.media3.session.MediaSession.Callback.onPlaybackResumption]）都从这里接上。
  */
-class QueueStore(context: Context) {
-    private val dir = File(context.filesDir, "playback")
+class QueueStore(context: Context, namespace: String? = null) {
+    private val dir = if (namespace == null) File(context.filesDir, "playback") else {
+        require(namespace.matches(Regex("[a-z0-9]+")))
+        File(context.noBackupFilesDir, "listening/$namespace")
+    }
     private val queueFile = File(dir, "queue.json")
     private val cursorFile = File(dir, "cursor.json")
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
@@ -96,7 +99,9 @@ class QueueStore(context: Context) {
         }
         val fixed = if (index >= 0) cursor.copy(index = index) else SavedCursor(key = queue.songs.first().key)
         // 上次整个队列放完停在最后一首的末尾：从这首开头接上，和播放器放完后再按播放一样
-        val ended = fixed.durationMs > 0 && fixed.positionMs >= fixed.durationMs - END_SLACK_MS
+        // 听书用户可能在结尾前主动暂停，下一章只由自然播放或手动选择确定。
+        val ended = queue.songs[fixed.index].source != "fanqie" &&
+            fixed.durationMs > 0 && fixed.positionMs >= fixed.durationMs - END_SLACK_MS
         SavedPlayback(queue.songs, if (ended) fixed.copy(positionMs = 0L) else fixed, queue.origin, queue.routes)
     }
 
@@ -141,5 +146,5 @@ class QueueStore(context: Context) {
         }
     }
 
-    private fun forDisk(song: Song): Song = if (song.url.startsWith("file:")) song else song.copy(url = "")
+    private fun forDisk(song: Song): Song = if (song.source != "fanqie" && song.url.startsWith("file:")) song else song.copy(url = "")
 }

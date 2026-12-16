@@ -386,6 +386,7 @@ internal class CrossfadeController(
         item.mediaMetadata.extras?.getString(MEDIA_EXTRA_ALBUM_KEY).orEmpty()
 
     private fun eligible(player: ExoPlayer, index: Int): Boolean {
+        if (player.currentMediaItem?.mediaId?.startsWith("fanqie:") == true) return false
         if (index == skipForIndex) return false
         val item = runCatching { player.getMediaItemAt(index) }.getOrNull() ?: return false
         val config = item.localConfiguration ?: return false

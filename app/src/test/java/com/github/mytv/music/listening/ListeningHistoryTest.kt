@@ -1,0 +1,67 @@
+package com.github.mytv.music.listening
+
+import android.app.Application
+import com.github.mytv.music.data.Song
+import com.github.mytv.music.playback.QueueStore
+import com.github.mytv.music.playback.SavedCursor
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [31], manifest = Config.NONE, application = Application::class)
+class ListeningHistoryTest {
+    private val context get() = RuntimeEnvironment.getApplication()
+    private val song = Song(source = FANQIE, id = "7143038691944959011-1", name = "第 1 章",
+        albumId = "7143038691944959011", url = "file:///private.m4a", extra = mapOf("profile" to "guest", "tone" to "4"))
+
+    @Test fun changingVoiceUsesTheSameOccurrenceOrWarnsAboutTheEstimate() {
+        val old = "[00:01.00]重复\n[00:10.00]其他\n[00:20.00]重复"
+        val next = "[00:02.00]重复\n[00:13.00]其他\n[00:27.00]重复"
+        assertEquals(27000L to false, tonePosition(old, next, 22500, 30000, 40000))
+        assertEquals(30000L to true, tonePosition(old, "", 22500, 30000, 40000))
+        assertEquals(0L to true, tonePosition("", "", 100, 0, 500))
+    }
+
+    @Test fun editionsAndAccountsStaySeparateEvenWhenALateCallbackArrives() {
+        val history = ListeningHistory(context)
+        history.save(song, 12000, 30000)
+        history.save(song, 0, 0)
+        history.save(song.copy(albumId = "7281195245084691518", id = "7281195245084691518-1"), 7000, 50000)
+        assertEquals(2, history.points.value.size)
+        assertEquals(12000L, history.point(song.albumId)!!.positionMs)
+        assertEquals("", history.point(song.albumId)!!.chapter.url)
+        history.switch("test-user", "")
+        history.save(song, 13000, 30000)
+        assertTrue(history.points.value.isEmpty())
+        history.speed = 1.5f
+        history.switch("", "")
+        assertEquals(1f, history.speed)
+        assertEquals(12000L, ListeningHistory(context).point(song.albumId)!!.positionMs)
+        history.save(song.copy(id = "7143038691944959011-2"), 0, 0, advance = true)
+        assertEquals(0L, history.point(song.albumId)!!.positionMs)
+    }
+
+    @Test fun chapterCacheUrlsAreNeverRestoredAsLocalMusic() = runBlocking {
+        val history = ListeningHistory(context)
+        val music = QueueStore(context)
+        val local = song.copy(source = "local", id = "file", extra = emptyMap())
+        music.saveQueue(listOf(local))
+        music.saveCursor(SavedCursor(local.key, positionMs = 3000, shuffle = true))
+        history.books.saveQueue(listOf(song))
+        history.books.saveCursor(SavedCursor(song.key, positionMs = 29999, durationMs = 30000))
+        history.switch("test", "")
+        assertNull(history.books.load())
+        history.switch("", "")
+        val saved = history.books.load()!!
+        assertEquals(29999L, saved.cursor.positionMs)
+        assertEquals("", saved.current.url)
+        assertEquals("4", saved.current.extra["tone"])
+        assertEquals(local, music.load()!!.current)
+        assertTrue(music.load()!!.cursor.shuffle)
+    }
+}

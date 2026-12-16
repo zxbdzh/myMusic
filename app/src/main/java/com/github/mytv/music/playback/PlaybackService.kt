@@ -258,7 +258,7 @@ class PlaybackService : MediaSessionService() {
         playbackSpeedJob = app.appScope.launch {
             app.settings.state.map { it.playbackSpeed }.distinctUntilChanged().collect { speed ->
                 playbackSpeed = speed
-                player?.let { applyPlaybackSpeed(it, speed) }
+                player?.let { applyPlaybackSpeed(it, if (app.listening.active && app.fanqie.available) app.listening.speed else speed) }
             }
         }
     }
@@ -706,7 +706,7 @@ class PlaybackService : MediaSessionService() {
 class ResumeButtonReceiver : MediaButtonReceiver() {
     override fun shouldStartForegroundService(context: Context, intent: Intent): Boolean {
         val app = context.applicationContext as? MyMusicApp ?: return false
-        return app.queueStore.hasSaved()
+        return app.activeQueueStore.hasSaved()
     }
 }
 

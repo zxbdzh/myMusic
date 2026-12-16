@@ -165,6 +165,7 @@ import com.github.mytv.music.data.SavedSong
 import com.github.mytv.music.data.SavedSongTombstone
 import com.github.mytv.music.data.SearchKind
 import com.github.mytv.music.data.Song
+import com.github.mytv.music.listening.*
 import com.github.mytv.music.data.stats.ListeningStatsRepository
 import com.github.mytv.music.data.stats.ListeningStatsUi
 import com.github.mytv.music.data.stats.PlayStatsRecorder
@@ -543,7 +544,7 @@ data class MusicUiState(
         get() {
             val song = current ?: return false
             val source = currentSource ?: return false
-            return song.url.isNotBlank() && currentTrack != null && source.providerId != LOCAL_SOURCE && !song.isLive
+            return song.url.isNotBlank() && currentTrack != null && source.providerId != LOCAL_SOURCE && !song.isLive && !song.isChapter
         }
 
     /**
@@ -582,6 +583,8 @@ data class BoundPlaylistAccess(
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MyMusicApp
+    val fanqie get() = app.fanqie
+    val listeningHistory get() = app.listening
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val http = OkHttpClient()
     private val base = MutableStateFlow(MusicUiState())
@@ -997,7 +1000,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             reduceMotion = settings.reduceMotion,
             volumeNormalization = settings.volumeNormalization,
             playerVolume = settings.playerVolume,
-            playbackSpeed = settings.playbackSpeed,
+            playbackSpeed = if (ui.current?.isChapter == true) ui.playbackSpeed else settings.playbackSpeed,
             exclusivePlayback = settings.exclusivePlayback,
             autoPlayLast = settings.autoPlayLast,
             audioOutputMode = settings.audioOutputMode,
@@ -3205,6 +3208,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 一批歌接到播放队列末尾；队列为空时直接播放。已在队列里的不重复添加。 */
     private fun enqueueSongs(songs: List<Song>) {
+        if (base.value.current?.isChapter == true) return message("请先切回音乐队列")
         val player = controller
         if (player == null || base.value.queue.isEmpty()) {
             play(songs.first(), songs)
@@ -5053,7 +5057,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiClassifying = MutableStateFlow<Map<String, String>>(emptyMap())
     val aiClassifying = _aiClassifying.asStateFlow()
 
-    fun toggleFavorite(song: Song) = viewModelScope.launch { changeFavorite(favoriteWriteSong(song)) }
+    fun toggleFavorite(song: Song) = viewModelScope.launch {
+        if (song.isChapter) return@launch message("请在听书页操作番茄书架")
+        changeFavorite(favoriteWriteSong(song))
+    }
 
     internal fun addFavorite(song: Song) = viewModelScope.launch { changeFavorite(favoriteWriteSong(song), selected = true) }
 
@@ -5094,6 +5101,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         selected: Boolean? = null,
         reportFailure: (String) -> Unit = { message(it, error = true) },
     ): FavoriteChange? = favoriteMutex.withLock {
+        if (song.isChapter) return@withLock null
         val settings = app.settings.state.first()
         val dao = app.database.dao()
         val now = System.currentTimeMillis()
@@ -5729,7 +5737,101 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return startTrack(selected, ordered, null, openPlayer, generation = generation)
     }
 
-    /** 取消尚未装入播放器的聚合起播；已经在播的队列等新队列成功装入才结束。 */
+    /** 换账号先保留原来的章节队列，切换后不再使用旧身份的播放结果。 */
+    suspend fun changeListeningAccount(cookie: String) {
+        if (base.value.current?.isChapter == true) saveCurrentQueue()
+        val profile = fanqie.authenticate(cookie)
+        ++playbackStartGeneration
+        directPlayJob?.cancel()
+        if (base.value.current?.isChapter == true) {
+            persistCursor()
+            lyricsJob?.cancel()
+            controller?.pause()
+            clearQueue()
+        }
+        listeningHistory.switch(profile.optString("id"), profile.optString("name"))
+        if (listeningHistory.active && base.value.queue.isEmpty()) viewModelScope.launch {
+            val generation = playbackStartGeneration
+            val saved = listeningHistory.books.load() ?: app.queueStore.load()
+            if (generation == playbackStartGeneration) {
+                listeningHistory.active = saved?.current?.isChapter == true
+                if (saved != null) applyDormant(saved)
+            }
+        }
+    }
+
+    fun playBook(bookId: String, key: String? = null, at: Long? = null, tone: String? = null, station: String = "") {
+        val generation = beginPlaybackStart()
+        val profile = listeningHistory.account.value
+        directPlayJob?.cancel()
+        directPlayJob = viewModelScope.launch {
+            try {
+                val book = fanqie.call("detail", "id" to bookId)
+                if (generation != playbackStartGeneration || profile != listeningHistory.account.value) return@launch
+                val point = listeningHistory.point(bookId)
+                val voice = tone ?: point?.chapter?.extra?.get("tone") ?: "0"
+                val songs = book.objects("chapters").map {
+                    val song = chapterSong(book, it, voice)
+                    song.copy(extra = song.extra + ("profile" to profile))
+                }
+                val target = key ?: point?.chapter?.id
+                val start = if (target == null) 0 else songs.indexOfFirst { it.id == target }
+                if (start !in songs.indices) return@launch message("目录里没有找到这一章，请重新选章")
+                val sameChapter = base.value.current?.key == songs[start].key
+                val offset = at ?: if (sameChapter) _position.value
+                    else point?.takeIf { it.chapter.id == songs[start].id }?.positionMs ?: 0L
+                val tracks = songs.map(::canonicalForSong)
+                val origin = when {
+                    station.isNotBlank() -> PlaybackOrigin("fanqie-radio", station, book.optString("name"))
+                    tone != null && sameChapter -> base.value.playbackOrigin
+                    else -> PlaybackOrigin(FANQIE, bookId, book.optString("name"))
+                }
+                if (!startTrack(tracks[start], tracks, null, true, origin, generation = generation,
+                        positionMs = offset, changingTone = tone != null) && generation == playbackStartGeneration) {
+                    message(if (tone == null) "本章无法播放，可重试或手动跳过" else "切换音色失败，已保留原声")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (generation == playbackStartGeneration) message("无法打开这本书，请重试")
+            }
+        }
+    }
+
+    fun switchQueue() {
+        val toMusic = base.value.current?.isChapter == true
+        val store = if (toMusic) app.queueStore else listeningHistory.books
+        val generation = beginPlaybackStart()
+        directPlayJob?.cancel()
+        directPlayJob = viewModelScope.launch {
+            val saved = store.load()
+            if (generation != playbackStartGeneration) return@launch
+            if (!toMusic) {
+                val last = listeningHistory.points.value.firstOrNull() ?: return@launch message("还没有听书记录")
+                // 刚选完章节进程就退出时，收听记录可能比目录的延迟写盘更新。
+                if (saved == null || saved.current.key != last.chapter.key || saved.current.extra["tone"] != last.chapter.extra["tone"]) {
+                    return@launch playBook(last.chapter.albumId)
+                }
+            }
+            if (saved == null) return@launch message("还没有音乐队列")
+            val tracks = tracksFor(saved)
+            startTrack(tracks[saved.index], tracks, null, false, saved.origin, generation = generation,
+                positionMs = saved.cursor.positionMs, savedMode = saved.cursor)
+        }
+    }
+
+    fun roam(station: String) {
+        val generation = beginPlaybackStart()
+        viewModelScope.launch {
+            val items = ignoreFailure { fanqie.call("station", "id" to station) }?.objects("items")
+            if (generation != playbackStartGeneration) return@launch
+            val next = items?.firstOrNull { it.optString("showId") != base.value.current?.albumId }
+                ?: return@launch message("暂时没有可接续的推荐")
+            playBook(next.getString("showId"), station = station)
+        }
+    }
+
+    /** 聚合起播取消后，原队列仍保留到新队列准备好。 */
     private fun beginPlaybackStart(): Long {
         if (aggregateActiveFeed == null && aggregateFeedJob?.isActive == true) stopAggregateListen()
         return ++playbackStartGeneration
@@ -5772,6 +5874,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         generation: Long,
         aggregate: AggregateActiveFeed? = null,
         listening: ActiveFeed? = null,
+        positionMs: Long = 0,
+        savedMode: SavedCursor? = null,
+        changingTone: Boolean = false,
     ): Boolean {
         val player = awaitController()
         restoreJob?.await()
@@ -5827,6 +5932,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (notice.isBlank() && pinnedProvider != null && ready != null && ready.source.providerId != pinnedProvider) {
             notice = "所选平台没有返回可播放地址，已切换到${ready.source.actualProviderName}"
         }
+        val wasBook = base.value.current?.isChapter == true
+        val isBook = resolvedSong.isChapter
+        var offset = positionMs.coerceAtLeast(0)
+        var toneLyrics: String? = null
+        var shouldPlay = true
+        if (changingTone) {
+            val newLyrics = ignoreFailure { fanqie.lyrics("", resolvedSong) }.orEmpty()
+            if (!canStart() || base.value.current?.key != resolvedSong.key) return false
+            toneLyrics = newLyrics
+            shouldPlay = player.playWhenReady
+            val oldLyrics = base.value.lyrics.takeIf { base.value.lyricsKey == resolvedSong.key }.orEmpty()
+            val (target, estimated) = tonePosition(oldLyrics, newLyrics, dormant?.cursor?.positionMs ?: player.currentPosition,
+                base.value.duration, resolvedSong.extra["durationMs"]?.toLongOrNull() ?: 0L)
+            offset = target
+            if (estimated) notice = "未匹配到相同字幕，已按章内比例定位"
+        }
+        if (wasBook != isBook && base.value.queue.isNotEmpty()) {
+            // 队列平时延迟写盘，快速切换时先保存原队列和当下的位置。
+            saveCurrentQueue()
+            if (!canStart()) return false
+        }
+        if (wasBook || isBook) {
+            persistCursor()?.join()
+            if (!canStart()) return false
+        }
         if (aggregate == null) stopAggregateListen()
         aggregateActiveFeed = aggregate
         aggregate?.let {
@@ -5845,9 +5975,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             "起播《${resolvedSong.title}》${source.actualProviderName}${if (local != null) "（本机文件）" else ""}" +
                 "，队列 ${queueSongs.size} 首，从第 ${startIndex + 1} 首",
         )
-        player.setMediaItems(queueSongs.map(::mediaItem), startIndex, 0)
+        if (listeningHistory.active != isBook) listeningHistory.active = isBook
+        if (wasBook || isBook) {
+            player.shuffleModeEnabled = !isBook && savedMode?.shuffle == true
+            player.repeatMode = if (isBook) Player.REPEAT_MODE_OFF else savedMode?.repeatMode?.toPlayerRepeatMode() ?: Player.REPEAT_MODE_OFF
+        }
+        player.setMediaItems(queueSongs.map(::mediaItem), startIndex, offset)
+        if (wasBook || isBook) player.setPlaybackSpeed(if (isBook) listeningHistory.speed else settingsState.value.playbackSpeed)
         player.prepare()
-        player.play()
+        if (shouldPlay) player.play() else player.pause()
         val requestId = base.value.queueId + 1
         base.value = base.value.copy(
             queue = queueSongs,
@@ -5855,6 +5991,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             queueId = requestId,
             playbackOrigin = origin,
             current = resolvedSong,
+            playbackSpeed = if (isBook) listeningHistory.speed else settingsState.value.playbackSpeed,
+            shuffle = player.shuffleModeEnabled,
+            repeat = player.repeatMode.toRepeatMode(),
             currentTrack = playableTrack,
             currentSource = source,
             playerOpen = (openPlayer && autoOpenPlayer) || base.value.playerOpen,
@@ -5862,13 +6001,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             error = "",
             deepLink = "",
         )
+        if (isBook) {
+            _position.value = offset
+            listeningHistory.save(resolvedSong, offset, resolvedSong.extra["durationMs"]?.toLongOrNull() ?: 0L, advance = changingTone)
+        }
         verifyQueueApplied(player, requestId)
         rememberCanonical(playableTrack)
         // 起播的取流限时只约束播放器准备，历史写盘随后独立完成。
         if (aggregate == null) remember("history", historySong(resolvedSong))
         else viewModelScope.launch { remember("history", historySong(resolvedSong)) }
         if (origin?.kind == "local") viewModelScope.launch { app.settings.libraryPlaylistPlayed(origin.key) }
-        loadLyrics(resolvedSong)
+        if (toneLyrics == null) loadLyrics(resolvedSong) else {
+            lyricsJob?.cancel()
+            base.update { it.copy(lyricsKey = resolvedSong.key, lyrics = toneLyrics) }
+        }
         return true
     }
 
@@ -5897,9 +6043,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (retried) return@launch
             val index = queue.indexOfFirst { it.key == currentKey }.coerceAtLeast(0)
-            player.setMediaItems(queue.map(::mediaItem), index, 0)
+            player.setMediaItems(queue.map(::mediaItem), index, if (queue[index].isChapter) _position.value else 0)
             player.prepare()
-            player.play()
+            if (!queue[index].isChapter) player.play()
             verifyQueueApplied(player, requestId, retried = true)
         }
     }
@@ -6518,6 +6664,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 点按迷你播放器（及平板播放条、正在播放面板、电视导航栏的正在播放）：按设置打开播放页或海报墙。 */
     fun openNowPlaying() {
+        if (base.value.current?.isChapter == true) return openPlayer(true)
         when (settingsState.value.miniPlayerTarget) {
             MiniPlayerTarget.Player -> openPlayer(true)
             MiniPlayerTarget.PosterWall -> openPosterWall()
@@ -6526,6 +6673,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 迷你播放器右滑到底：回到当前队列所属歌单，并让详情页滚到正在播放的歌。 */
     fun openPlaybackOrigin() {
+        if (base.value.current?.isChapter == true) return openPlayer(true)
         val state = base.value
         val origin = state.playbackOrigin
         val song = state.current
@@ -6660,6 +6808,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     fun transport(action: String) {
+        if (base.value.current?.isChapter == true) {
+            if (action !in setOf("play", "previous", "next")) return
+            if (action == "play" && controller?.playbackState == Player.STATE_IDLE && dormant == null) {
+                val song = base.value.current ?: return
+                val radio = base.value.playbackOrigin?.takeIf { it.kind == "fanqie-radio" }?.key.orEmpty()
+                playBook(song.albumId, song.id, _position.value, station = radio)
+                return
+            }
+        }
         val sleeping = dormant
         if (sleeping != null && (controller?.mediaItemCount ?: 0) == 0) {
             // 从磁盘接上的队列还没装进播放器：播放、切歌都先解析这一首再装
@@ -6766,11 +6923,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (sleeping != null && (controller?.mediaItemCount ?: 0) == 0) {
             // 还没装进播放器：记下新位置，按播放时从这里开始
             val at = position.coerceAtLeast(0)
+            if (sleeping.current.isChapter) listeningHistory.save(sleeping.current, at, sleeping.cursor.durationMs, advance = true)
             dormant = sleeping.copy(cursor = sleeping.cursor.copy(positionMs = at))
             _position.value = at
             anchor.value = PositionAnchor(sleeping.current.key, at, SystemClock.elapsedRealtime())
             persistCursor()
             return
+        }
+        if (position == 0L) base.value.current?.takeIf { it.isChapter }?.let {
+            // 用户主动拖回开头，区别于播放器准备期间短暂报告的零位置。
+            listeningHistory.save(it, 0, base.value.duration, advance = true)
         }
         controller?.seekTo(position)
         progressJumpAllowed = true
@@ -6780,6 +6942,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 从队列里第 [index] 首开始放：只 seekTo，不换队列，所以不会清掉听歌模式的续流，也不会自动弹出播放页。 */
     fun playQueueIndex(index: Int) {
         if (index !in base.value.queue.indices) return
+        val selected = base.value.queue[index]
+        if (selected.isChapter) {
+            // 手选章节也等音频准备好再切，失败时保留原章。
+            val station = base.value.playbackOrigin?.takeIf { it.kind == "fanqie-radio" }?.key.orEmpty()
+            return playBook(selected.albumId, selected.id, station = station)
+        }
         if (dormant != null && (controller?.mediaItemCount ?: 0) == 0) {
             launchResume(index, 0L)
             return
@@ -6823,6 +6991,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 队列是空的直接起播。
      */
     fun singNow(song: Song) {
+        if (base.value.current?.isChapter == true) return message("请先切回音乐队列")
         if (base.value.current?.key == song.key) {
             ensurePlaying()
             return
@@ -6876,6 +7045,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun playSongsNext(songs: List<Song>) = playTracksNext(songs.map(::canonicalForSong), originForQueue(songs))
 
     fun playTracksNext(tracks: List<CanonicalTrack>, origin: PlaybackOrigin? = null) {
+        if (base.value.current?.isChapter == true) return message("请先切回音乐队列")
         if (tracks.isEmpty()) return
         viewModelScope.launch {
             playNextMutex.withLock {
@@ -6905,6 +7075,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         started: Boolean = false,
         announce: Boolean = true,
     ): Boolean {
+        // 点歌请求可能在等播放器期间切到了听书，不能改动目录。
+        if (base.value.current?.isChapter == true) return false
         if (!player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
             message("播放器尚未就绪，请稍后再试")
             return false
@@ -6991,6 +7163,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 已经唱过（在当前这首前面）的从原位置移出再接上。返回给手机看的话。
      */
     fun orderTrack(track: CanonicalTrack, next: Boolean): String {
+        if (base.value.current?.isChapter == true) return "请先切回音乐队列再点歌"
         val state = base.value
         val title = track.title
         val keys = track.sources.mapTo(mutableSetOf()) { it.song.key }
@@ -7026,6 +7199,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 停播、跳歌不该由一次滑动触发，返回 null 并提示。返回值交给撤销（[restoreQueueItem]）。
      */
     fun removeQueueIndex(index: Int, songKey: String? = null): QueueRemoval? {
+        if (base.value.current?.isChapter == true) return null
         val player = controller ?: return null
         materializeDormant(player)
         val state = base.value
@@ -7053,6 +7227,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 随机播放开着时插回的这首排在它前一首的紧后面（QueueShuffleOrder.cloneAndInsert），随机顺序不保证和原来一样。
      */
     fun restoreQueueItem(removal: QueueRemoval) {
+        if (base.value.current?.isChapter == true) return message("请先切回音乐队列")
         val player = controller ?: return
         materializeDormant(player)
         val state = base.value
@@ -7101,7 +7276,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         controller?.clearMediaItems()
         controller?.stop()
         _position.value = 0
-        base.value = base.value.copy(current = null, currentTrack = null, currentSource = null, duration = 0, queue = emptyList(), canonicalQueue = emptyList(), queueId = base.value.queueId + 1, playerOpen = false, posterOpen = false)
+        base.value = base.value.copy(
+            current = null, currentTrack = null, currentSource = null, duration = 0,
+            queue = emptyList(), canonicalQueue = emptyList(), queueId = base.value.queueId + 1,
+            playbackOrigin = null, playbackNotice = "", lyrics = "", lyricsKey = "",
+            playerOpen = false, posterOpen = false,
+        )
     }
 
     fun openDeepLink() {
@@ -7254,6 +7434,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 都没有再用公共歌词兜底（封面缺了也一并补）。顺手把唱词时间登记给自动接歌（[CrossfadeLyrics]）。
      */
     private suspend fun fetchLyrics(song: Song): FetchedLyrics {
+        if (song.isChapter) return FetchedLyrics(ignoreFailure { fanqie.lyrics("", song) }.orEmpty(), "")
         // 下载的歌把歌词存成了同名 .lrc：先从本机读，断网也能出词
         val downloadFile = if (song.source == LOCAL_SOURCE) null else downloadFilePath(song)
         val savedLyrics = downloadFile?.let { withContext(Dispatchers.IO) { LocalLrc.readSidecar(it) } }
@@ -7436,10 +7617,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             .copy(playbackPlatform = providerId)
         // 本地歌的标签常是“Track 01 / 未知歌手”，按标题歌手时长算的规范 id 会撞车，
         // 队列按 id 去重时就把别的歌吞掉了；本地歌的身份本来就唯一，直接用它
-        return if (providerId == LOCAL_SOURCE) track.copy(id = song.key) else track
+        return if (providerId == LOCAL_SOURCE || song.isChapter) track.copy(id = song.key) else track
     }
 
     private fun preferredSong(track: CanonicalTrack): Song {
+        track.primarySource?.song?.takeIf { it.isChapter }?.let { return it.copy(url = "") }
         localFileFor(track)?.let { (source, url) ->
             return source.song.copy(url = url)
         }
@@ -7495,6 +7677,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun noSourceMessage(track: CanonicalTrack, resolution: Resolution): String {
         val attempts = (resolution as? Resolution.None)?.attempts.orEmpty()
+        attempts.firstOrNull { it.source.providerId == FANQIE }?.let { return it.reason }
         // 本地歌放不了：原因由本地音乐库给（只在原设备上 / 文件不在了），比“都没有返回地址”说得清楚
         attempts.firstOrNull { it.source.providerId == LOCAL_SOURCE }?.let { return it.reason }
         val reasons = attempts.map { it.reason }
@@ -7698,6 +7881,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         qualityOverride: AudioQuality? = null,
         rejectPreview: Boolean = false,
     ): AutoResolution {
+        val chapter = track.primarySource?.takeIf { it.song.isChapter }
+        if (chapter != null) {
+            // 章节没有其他音乐平台版本，禁止走歌名补配或下载分享。
+            val stream = if (forDownload || rejectPreview || FANQIE in excludeProviders) null else
+                ignoreFailure { fanqie.playableStream("", chapter.song, app.cacheDir) }
+            if (stream == null) return AutoResolution(track,
+                Resolution.None(listOf(Attempt(chapter, "本章无法播放，请重试或手动跳过"))), false)
+            val duration = stream.extra["durationMs"]?.toLongOrNull() ?: 0L
+            val source = chapter.copy(availability = Availability.Playable, song = chapter.song.copy(
+                duration = (duration / 1000).toInt(), extra = chapter.song.extra + stream.extra))
+            return AutoResolution(track.copy(sources = listOf(source)), Resolution.Ready(source, stream.url, false), false)
+        }
         if (track.sources.any { it.providerId == LOCAL_SOURCE }) {
             return resolveLocal(track, excludeProviders, qualityOverride, rejectPreview)
         }
@@ -7922,6 +8117,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun providerName(id: String): String =
         base.value.providers.find { it.id == id }?.name ?: when (id) {
+            FANQIE -> "番茄小说"
             "netease" -> "网易云音乐"
             "qq" -> "QQ 音乐"
             "kugou" -> "酷狗音乐"
@@ -7936,6 +8132,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     private fun rememberCanonical(track: CanonicalTrack) {
+        if (track.primarySource?.song?.isChapter == true) return
         // 漫游 id 只用于区分队列项；入库会按来源曲目键覆盖已有的跨平台关联。
         if (track.id.startsWith(AGGREGATE_QUEUE_ID_PREFIX)) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -7976,8 +8173,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun cookieFor(providerId: String) =
         settingsState.value.cookies[providerId.ifBlank { settingsState.value.provider }.catalogProviderId()].orEmpty()
 
-    private suspend fun remember(bucket: String, song: Song) =
-        app.database.dao().save(SavedSong(song.key, bucket, json.encodeToString(song.forStorage()), System.currentTimeMillis()))
+    private suspend fun remember(bucket: String, song: Song) {
+        if (!song.isChapter) app.database.dao().save(SavedSong(song.key, bucket, json.encodeToString(song.forStorage()), System.currentTimeMillis()))
+    }
 
     private fun mediaItem(song: Song): MediaItem {
         // Apple 整曲开头那段用的是另一把 key，Provider 单独成了一份清单；地址搭在
@@ -8145,6 +8343,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             val index = controller?.currentMediaItemIndex ?: return
             val song = base.value.queue.getOrNull(index) ?: return
+            if (song.isChapter && item?.mediaId == song.key && effectiveReason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                listeningHistory.save(song, 0, 0, advance = true)
+            }
             val track = base.value.canonicalQueue.getOrNull(index)
             aggregateActiveFeed?.let { feed ->
                 if (item?.mediaId == song.key && song.extra[AggregateFeedMetadata.SESSION] == feed.id && track != null) {
@@ -8240,6 +8441,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
          * [MAX_UNPLAYABLE_SKIPS] 首（多半是断网或账号问题，再跳也是白跑），就暂停只留提示。用户已经切走时只提示，不再动播放器。
          */
         private fun skipUnplayable(index: Int, title: String, message: String) {
+            if (base.value.queue.getOrNull(index)?.isChapter == true) {
+                controller?.pause()
+                base.update { it.copy(playbackNotice = message) }
+                return
+            }
             AppLog.w("Player", "跳过《$title》：$message")
             val player = controller
             if (player == null || player.currentMediaItemIndex != index) {
@@ -8263,6 +8469,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val origin = base.value.playbackOrigin
+            if (playbackState == Player.STATE_ENDED && origin?.kind == "fanqie-radio" &&
+                base.value.current?.isChapter == true && controller?.playWhenReady == true) roam(origin.key)
             // 放起来了就把这一轮的排除记录清掉，下次出错重新从所有源里挑
             if (playbackState == Player.STATE_READY) {
                 base.value.currentTrack?.id?.let(failoverExcluded::remove)
@@ -8290,6 +8499,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val queued = base.value.queue.getOrNull(index)
             if (queued != null && queued.url.isBlank()) {
                 resolveQueueItem(index, track)
+                return
+            }
+            if (queued?.isChapter == true) {
+                controller?.pause()
+                base.update { it.copy(playbackNotice = "本章播放中断，请重试或手动跳过") }
                 return
             }
             if (queued != null && queued.url.startsWith("http") && staleErrorRetried != index &&
@@ -8434,20 +8648,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 rawDuration == C.TIME_UNSET -> if (song == null || song.key == previous?.key) base.value.duration else song.duration * 1000L
                 else -> rawDuration.coerceAtLeast(0)
             }
-            if (!sleeping && events.containsAny(
+            val positionChanged = !sleeping && events.containsAny(
                     Player.EVENT_IS_PLAYING_CHANGED,
                     Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
                     Player.EVENT_POSITION_DISCONTINUITY,
                     Player.EVENT_PLAYBACK_STATE_CHANGED,
                 )
-            ) {
+            if (positionChanged) {
                 progressJumpAllowed = true
                 anchor.value = PositionAnchor(
                     song?.key ?: previous?.key.orEmpty(), player.currentPosition.coerceAtLeast(0),
                     SystemClock.elapsedRealtime(), player.playbackParameters.speed,
                 )
-                persistCursor()
             }
             base.value = base.value.copy(
                 current = song ?: base.value.current,
@@ -8456,6 +8669,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 shuffle = player.shuffleModeEnabled,
                 repeat = player.repeatMode.toRepeatMode(),
             )
+            if (positionChanged) persistCursor()
         }
     }
 
@@ -8517,7 +8731,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     if (it.isPlaying && ++ticks % CURSOR_SAVE_TICKS == 0) persistCursor()
                     // 播放上报喂一帧：平台据此判断该发什么（见 PlayReportHub）
                     val reported = base.value.current
-                    if (reported != null && reported.source.isNotEmpty()) {
+                    if (reported != null && !reported.isChapter && reported.source.isNotEmpty()) {
                         PlayReportHub.frame(
                             reported.source,
                             PlayFrame(
@@ -8540,7 +8754,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     // 听歌时长喂给福利中心：只算真正播出来的部分；直播没有时长，不参与计时
-                    if (base.value.current?.isLive != true) {
+                    if (reported?.isLive != true && reported?.isChapter != true) {
                         accumulateListenTime(it.isPlaying, base.value.current?.key.orEmpty(), bounded)
                     }
                 }
@@ -8556,6 +8770,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 只补地址、不动播放器状态；解析失败就这一首放弃，下一首再试。
      */
     private fun maybePrefetchNextForCrossfade(player: Player, position: Long, duration: Long) {
+        if (base.value.current?.isChapter == true) return
         if (!settingsState.value.crossfadeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) return
         if (duration == C.TIME_UNSET || duration <= 0) return
         if (duration - position <= 0) return
@@ -8951,7 +9166,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (base.value.queue.isNotEmpty()) return
             // 先等设置读出来：音源的 Cookie 要用
             autoPlayLastOnDisk = app.settings.state.first().autoPlayLast
-            val saved = app.queueStore.load() ?: return
+            val saved = app.activeQueueStore.load() ?: if (listeningHistory.active && fanqie.available) {
+                // 进程可能在新目录写盘前退出，先恢复仍然完整的音乐队列。
+                app.queueStore.load()?.also { listeningHistory.active = false } ?: return
+            } else return
             if (base.value.queue.isNotEmpty() || base.value.queueId != queueId || (controller?.mediaItemCount ?: 0) > 0) return
             applyDormant(saved)
         } finally {
@@ -8963,6 +9181,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 全新启动、设置允许、队列已恢复：接着上次听的地方开播。恢复晚于界面启动时由这里补上。 */
     private fun maybeAutoPlayOnLaunch() {
+        // 有两套队列时等用户确认想继续听哪一边。
+        if (dormant?.current?.isChapter == true || (fanqie.available && listeningHistory.points.value.isNotEmpty())) return
         if (!autoPlayOnLaunch || dormant == null || !autoPlayLastOnDisk) return
         autoPlayOnLaunch = false
         launchResume()
@@ -8986,6 +9206,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 duration = saved.cursor.durationMs.takeIf { duration -> duration > 0 } ?: current.duration * 1000L,
                 playing = false,
                 shuffle = saved.cursor.shuffle,
+                playbackSpeed = if (current.isChapter) listeningHistory.speed else settingsState.value.playbackSpeed,
                 repeat = saved.cursor.repeatMode,
             )
         }
@@ -9011,6 +9232,36 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (AggregateFeedMetadata.SESSION in song.extra) track.withAggregateQueueId(origin ?: song) else track
         }
 
+    private suspend fun saveCurrentQueue() {
+        val state = base.value
+        val queue = state.queue
+        val store = when {
+            // 换听书账号时短暂的空队列不能清掉新账号还在加载的记录。
+            queue.isEmpty() && listeningHistory.active && fanqie.available -> return
+            queue.isEmpty() -> app.queueStore
+            state.current?.isChapter != true -> app.queueStore
+            state.current.extra["profile"] == listeningHistory.account.value -> listeningHistory.books
+            else -> return
+        }
+        val tracks = state.canonicalQueue.takeUnless { state.current?.isChapter == true }
+        val routes = tracks?.mapIndexed { index, track ->
+            val source = track.sources.singleOrNull()
+            val song = queue.getOrNull(index)
+            if (source != null && source.song.key == song?.key &&
+                source.playbackMethod == PlaybackMethod.Direct && track.playbackPlatform == source.providerId
+            ) null else SavedTrackRoute(
+                track.playbackPlatform,
+                track.sources.map {
+                    val catalogSong = if (it.playbackMethod == PlaybackMethod.AppleCard) {
+                        it.song.copy(source = APPLE_CARD_KEY)
+                    } else it.song
+                    catalogSong.forStorage()
+                },
+            )
+        }.orEmpty()
+        store.saveQueue(queue, state.playbackOrigin, routes.takeIf { it.any { route -> route != null } }.orEmpty())
+    }
+
     /** 队列一变（停 1 秒再写）就落盘；位置由 [persistCursor] 在切歌、暂停和播放中每 10 秒写一次。 */
     private fun startPersistence() {
         if (persistenceStarted) return
@@ -9019,52 +9270,45 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             base.map { it.queue to it.playbackOrigin }
                 .distinctUntilChanged { old, new -> old.first === new.first && old.second == new.second }
                 .debounce(QUEUE_SAVE_DEBOUNCE_MS)
-                .collect { (queue, origin) ->
-                    val tracks = base.value.canonicalQueue.takeIf { base.value.queue === queue }
-                    val routes = tracks?.mapIndexed { index, track ->
-                        val source = track.sources.singleOrNull()
-                        val song = queue.getOrNull(index)
-                        if (source != null && source.song.key == song?.key &&
-                            source.playbackMethod == PlaybackMethod.Direct && track.playbackPlatform == source.providerId
-                        ) null else SavedTrackRoute(
-                            track.playbackPlatform,
-                            track.sources.map {
-                                val catalogSong = if (it.playbackMethod == PlaybackMethod.AppleCard) {
-                                    it.song.copy(source = APPLE_CARD_KEY)
-                                } else it.song
-                                catalogSong.forStorage()
-                            },
-                        )
-                    }.orEmpty()
-                    app.queueStore.saveQueue(queue, origin, routes.takeIf { it.any { route -> route != null } }.orEmpty())
+                .collect { (queue, _) ->
+                    if (queue !== base.value.queue) return@collect
+                    saveCurrentQueue()
                     if (queue.isNotEmpty()) persistCursor()
                 }
         }
     }
 
-    private fun persistCursor() {
-        if (!persistenceStarted) return
+    private fun persistCursor(): Job? {
+        if (!persistenceStarted) return null
         val state = base.value
-        val song = state.current ?: return
-        if (state.queue.isEmpty()) return
+        val song = state.current ?: return null
+        if (state.queue.isEmpty()) return null
         val sleeping = dormant
         val player = controller
         val (index, position) = when {
             sleeping != null -> sleeping.index to sleeping.cursor.positionMs
             player != null && player.mediaItemCount > 0 -> player.currentMediaItemIndex to player.currentPosition
-            else -> return
+            else -> return null
         }
         val shape = NowPlayingShape.current.value.takeIf { it.songKey == song.key }?.shape?.name.orEmpty()
+        if (sleeping == null && player?.currentMediaItem?.mediaId != song.key) return null
+        if (song.isChapter && song.extra["profile"] != listeningHistory.account.value) return null
+        // 播放器准备时短暂上报的零位置，不能覆盖历史或重启后恢复的游标。
+        val at = if (song.isChapter && position <= 0 && sleeping == null) {
+            listeningHistory.point(song.albumId)?.takeIf { it.chapter.key == song.key }?.positionMs ?: 0L
+        } else position.coerceAtLeast(0)
         val cursor = SavedCursor(
             song.key,
             index,
-            position.coerceAtLeast(0),
+            at,
             state.duration,
             shape,
             shuffle = state.shuffle,
             repeat = state.repeat.name,
         )
-        viewModelScope.launch { app.queueStore.saveCursor(cursor) }
+        if (song.isChapter && sleeping == null) listeningHistory.save(song, cursor.positionMs, cursor.durationMs)
+        val store = if (song.isChapter) listeningHistory.books else app.queueStore
+        return viewModelScope.launch { store.saveCursor(cursor) }
     }
 
     private var resumeJob: Deferred<Boolean>? = null
@@ -9103,6 +9347,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ?: return false
         if (player.mediaItemCount > 0) return true
         player.setMediaItems(items.mediaItems, items.startIndex, items.startPositionMs)
+        if (saved.current.isChapter) player.setPlaybackSpeed(listeningHistory.speed)
         // 休眠期间用户可能翻过随机 / 循环：以界面状态为准，装好队列后应用
         player.shuffleModeEnabled = base.value.shuffle
         player.repeatMode = base.value.repeat.toPlayerRepeatMode()
@@ -9117,7 +9362,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     suspend fun buildResumption(forPlayback: Boolean): MediaSession.MediaItemsWithStartPosition? {
         restoreJob?.await()
-        if (dormant == null && base.value.queue.isEmpty()) app.queueStore.load()?.let(::applyDormant)
+        if (dormant == null && base.value.queue.isEmpty()) app.activeQueueStore.load()?.let(::applyDormant)
         val saved = dormant ?: return null
         if (!forPlayback) {
             return MediaSession.MediaItemsWithStartPosition(saved.songs.map(::mediaItem), saved.index, saved.cursor.positionMs)
@@ -9139,6 +9384,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         var notice = ""
         val found = withTimeoutOrNull(RESUME_TIMEOUT_MS) {
             for (at in first..minOf(songs.lastIndex, first + RESUME_TRIES - 1)) {
+                if (at > first && songs[first].isChapter) break
                 val track = tracks[at]
                 val local = localFileFor(track)
                 if (local != null) {
@@ -9335,6 +9581,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         awaitController()
         restoreJob?.await()
         val song = base.value.current ?: return false
+        if (song.isChapter) return false
         val change = changeFavorite(favoriteWriteSong(song)) { text ->
             android.widget.Toast.makeText(app, text, android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -9462,7 +9709,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 播放倍速：写进 DataStore 后由播放服务的收集任务写回播放器，改完马上生效，切歌后保持。
      */
     fun setPlaybackSpeed(value: Float) =
-        viewModelScope.launch { app.settings.playbackSpeed(value) }
+        viewModelScope.launch {
+            if (base.value.current?.isChapter == true) {
+                val speed = PlaybackSpeed.normalize(value)
+                listeningHistory.speed = speed
+                base.update { it.copy(playbackSpeed = speed) }
+                controller?.setPlaybackSpeed(speed)
+            } else app.settings.playbackSpeed(value)
+        }
     fun setExclusivePlayback(value: Boolean) =
         viewModelScope.launch { app.settings.exclusivePlayback(value) }
     fun setAutoPlayLast(value: Boolean) =

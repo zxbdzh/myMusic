@@ -100,6 +100,7 @@ class MediaCardButtonsTest {
         assertFalse(applyMediaCardFavorite(staleAction, null) { error("无当前歌曲不得写入") })
         assertFalse(applyMediaCardFavorite("mymusic.favorite", "track-a") { error("缺少曲目不得写入") })
         assertEquals(null, mediaCardFavoriteAction(""))
+        assertEquals(null, mediaCardFavoriteAction("fanqie:12345-67890"))
         assertTrue(applyMediaCardFavorite(requireNotNull(mediaCardFavoriteAction("track-b")), "track-b") { id ->
             assertEquals("track-b", id)
             Unit

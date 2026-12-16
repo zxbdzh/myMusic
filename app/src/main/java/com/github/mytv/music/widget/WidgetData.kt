@@ -57,7 +57,7 @@ class WidgetData private constructor(private val app: MyMusicApp) {
 
     /** 重读磁盘上的队列。只在 ViewModel 还没接手时有用。 */
     suspend fun reloadDisk() {
-        val saved = app.queueStore.load()
+        val saved = app.activeQueueStore.load()
         diskShape = saved?.let { it.current.key to it.cursor.shapeChoice }
         disk.value = saved?.let(::snapshotOf)
         diskLoaded.value = true

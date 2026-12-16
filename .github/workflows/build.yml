@@ -269,6 +269,23 @@ jobs:
           grep -q 'UPDATE_REPOSITORY = "zxbdzh/myMusic"' "$config" \
             || { echo "::error::共存包的更新源没有指向 fork"; exit 1; }
           echo "共存包更新源：$(grep UPDATE_REPOSITORY "$config")"
+      # 听书组件 app/.fanqie/ 被 .gitignore 排除，CI 检出里根本没有，assembleCoexistRelease
+      # 会静默略过它，打出一个听书页打不开的包，还会顶掉 latest。缺组件就直接失败。
+      - name: Verify listening component
+        run: |
+          apk=$(find app/build/outputs/release -name '*-coexist.apk' | head -1)
+          [ -n "$apk" ] || { echo "::error::没找到共存包产物"; exit 1; }
+          listing=$(unzip -Z1 "$apk")
+          printf '%s\n' "$listing" | grep -qx 'assets/fanqie.js' || {
+            echo "::error::共存包缺少 assets/fanqie.js（听书组件）。.fanqie/ 不进仓库，请在本机用 scripts/coexist.ps1 构建后手动发布。"
+            exit 1
+          }
+          so_count=$(printf '%s\n' "$listing" | grep -c 'lib/.*/libfanqie\.so$' || true)
+          if [ "$so_count" -ne 4 ]; then
+            echo "::error::共存包只有 $so_count 个 ABI 的 libfanqie.so，应为 4 个，听书组件不完整。"
+            exit 1
+          fi
+          echo "听书组件齐全：assets/fanqie.js + $so_count 个 ABI"
       - name: Prepare coexist assets
         id: apk
         run: |

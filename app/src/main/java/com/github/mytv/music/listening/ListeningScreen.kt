@@ -113,13 +113,16 @@ private fun BookStrip(title: String, books: List<JSONObject>, open: (String) -> 
 }
 
 @Composable
-fun ListeningScreen(model: MusicViewModel) {
+fun ListeningScreen(model: MusicViewModel, connect: () -> Unit) {
     val account by model.listeningHistory.account.collectAsState()
-    key(account) { ListeningPages(model) }
+    key(account) {
+        LaunchedEffect(Unit) { model.listeningSync.refresh() }
+        ListeningPages(model, connect)
+    }
 }
 
 @Composable
-private fun ListeningPages(model: MusicViewModel) {
+private fun ListeningPages(model: MusicViewModel, connect: () -> Unit) {
     TvExitBackHandler()
     val api = model.fanqie
     val history = model.listeningHistory
@@ -142,6 +145,9 @@ private fun ListeningPages(model: MusicViewModel) {
             else -> section = ""
         }
     }
+    var syncOpen by rememberSaveable { mutableStateOf(false) }
+    val sync by model.listeningSync.state.collectAsState()
+    if (syncOpen) ListeningSyncDialog(model, connect) { syncOpen = false }
     val labels = linkedMapOf("shelf" to "我的书架", "listen" to "我的听书", "history" to "历史记录", "radio" to "漫游电台")
     val window = LocalAppWindow.current
     val entry = remember { FocusRequester() }
@@ -165,6 +171,9 @@ private fun ListeningPages(model: MusicViewModel) {
             if (atHome) TextButton(onClick = { section = "search" }, modifier = Modifier.focusRequester(entry).tvFocusRing()) {
                 Icon(Icons.Filled.Search, null)
                 Text("搜书")
+            }
+            if (atHome) TextButton(onClick = { syncOpen = true }, modifier = Modifier.tvFocusRing()) {
+                Text(if (sync.conflicts.isEmpty()) "同步" else "待选 ${sync.conflicts.size}")
             }
             TextButton(onClick = { login = true }, modifier = Modifier.tvFocusRing()) {
                 Text(history.name.ifBlank { "登录" }, Modifier.widthIn(max = 100.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -261,8 +270,17 @@ private fun ListeningPages(model: MusicViewModel) {
 @Composable
 private fun HeardRow(point: ListeningPoint, model: MusicViewModel) {
     val song = point.chapter
-    val edition = if (song.extra["recorded"] == "true") "真人听书" else "正文朗读"
-    BookRow(song.artist, "$edition · ${song.name} · ${clock(point.positionMs)}", song.cover, song.albumId) {
+    val state by model.listeningSync.state.collectAsState()
+    val detail = bookLabels(model, song.albumId, song.extra["imported"] == "true")
+    val edition = when {
+        song.albumId in state.conflicts -> "请选择进度"
+        detail?.optBoolean("recorded") == true || song.extra["recorded"] == "true" -> "真人听书"
+        song.extra["imported"] == "true" && detail == null -> "已同步"
+        else -> "正文朗读"
+    }
+    val chapter = detail?.chapterTitle(song.id.substringAfter('-')) ?: song.name
+    BookRow(detail?.optString("name") ?: song.artist, "$edition · $chapter · ${clock(point.positionMs)}",
+        detail?.optString("imageUrl") ?: song.cover, song.albumId) {
         model.playBook(song.albumId)
     }
 }
@@ -276,6 +294,7 @@ private fun BookDetail(model: MusicViewModel, id: String, open: (String) -> Unit
         val chapters = remember(book) { book.objects("chapters") }
         val points by model.listeningHistory.points.collectAsState()
         val point = points.firstOrNull { it.chapter.albumId == id }
+        val sync by model.listeningSync.state.collectAsState()
         val list = rememberLazyListState()
         val scope = rememberCoroutineScope()
         var filter by rememberSaveable { mutableStateOf("") }
@@ -290,7 +309,13 @@ private fun BookDetail(model: MusicViewModel, id: String, open: (String) -> Unit
                 Text(book.optString("description"), Modifier.tvFocusRing().clickable { expanded = !expanded }.padding(vertical = 8.dp),
                     style = MaterialTheme.typography.bodyMedium, maxLines = if (expanded) 100 else 3, overflow = TextOverflow.Ellipsis)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Button({ model.playBook(id) }, Modifier.tvFocusRing()) { Text(if (point == null) "开始收听" else "继续 ${clock(point.positionMs)}") } }
+                    item { Button({ model.playBook(id) }, Modifier.tvFocusRing()) {
+                        Text(when {
+                            id in sync.conflicts -> "选择进度"
+                            point == null -> "开始收听"
+                            else -> "继续 ${clock(point.positionMs)}"
+                        })
+                    } }
                     item { ShelfButton(model, book.optString("plain")) }
                     item { TextButton({ reviews = true }, Modifier.tvFocusRing()) { Text("书评") } }
                     val plain = book.optString("plain")

@@ -57,14 +57,32 @@ class ListeningHistory(private val context: Context) {
 
     fun point(id: String) = points.value.firstOrNull { it.chapter.albumId == id }
 
+    internal var onSave: ((ListeningPoint) -> Unit)? = null
+
+    internal fun receive(book: String, mark: Mark) {
+        val prior = point(book)?.chapter
+        val id = "$book-${mark.chapter}"
+        val chapter = Song(source = FANQIE, id = id, albumId = book, artist = prior?.artist ?: book,
+            name = prior?.takeIf { it.id == id }?.name ?: mark.chapter, cover = prior?.cover.orEmpty(),
+            extra = mapOf("profile" to account.value, "tone" to mark.tone, "imported" to "true"))
+        store(ListeningPoint(chapter, mark.positionMs, mark.durationMs, mark.updated))
+    }
+
     fun save(song: Song, position: Long, duration: Long, advance: Boolean = false) {
         if (!song.isChapter || song.extra["profile"] != account.value) return
         val old = point(song.albumId)
         if (!advance && position <= 0 && old?.chapter?.key == song.key && old.positionMs > 0) return
-        val record = ListeningPoint(song.copy(url = ""), position.coerceAtLeast(0), duration, System.currentTimeMillis())
-        val list = listOf(record) + points.value.filterNot { it.chapter.albumId == song.albumId }
-        points.value = list
-        prefs.edit().putString("heard.${account.value}.${song.albumId}", json.encodeToString(record)).apply()
+        // 刚拉取了新位置时，暂停队列的旧游标仍可能因切歌、退出回调而保存。
+        if (!advance && old?.chapter?.extra?.get("imported") == "true") return
+        val record = ListeningPoint(song.copy(url = ""), position.coerceAtLeast(0), duration.coerceAtLeast(0), System.currentTimeMillis())
+        store(record)
+        onSave?.invoke(record)
+    }
+
+    private fun store(record: ListeningPoint) {
+        val book = record.chapter.albumId
+        points.value = (listOf(record) + points.value.filterNot { it.chapter.albumId == book }).sortedByDescending { it.updated }
+        prefs.edit().putString("heard.${account.value}.$book", json.encodeToString(record)).apply()
     }
 
     private fun read(): List<ListeningPoint> = prefs.all.filterKeys { it.startsWith("heard.${account.value}.") }

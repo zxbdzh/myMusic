@@ -601,6 +601,20 @@ class PlaybackService : MediaSessionService() {
                 .build()
         }
 
+        // 耳机和系统媒体面板恢复已暂停的章节时，也要先核对进度。应用控制器已做过检查。
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+        override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+            if (playerCommand == Player.COMMAND_PLAY_PAUSE && !session.player.playWhenReady &&
+                session.player.mediaItemCount > 0 && !controller.connectionHints.getBoolean("internalPlayback")) {
+                val app = application as MyMusicApp
+                if (app.hasMusicViewModel && app.musicViewModel.state.value.current?.source == "fanqie" &&
+                    app.musicViewModel.listeningSync.state.value.enabled) {
+                    app.musicViewModel.transport("play")
+                    return SessionResult.RESULT_INFO_SKIPPED
+                }
+            }
+            return SessionResult.RESULT_SUCCESS
+        }
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
             if (session.isMediaNotificationController(controller)) accepted(session, controller)
             else super.onConnect(session, controller)

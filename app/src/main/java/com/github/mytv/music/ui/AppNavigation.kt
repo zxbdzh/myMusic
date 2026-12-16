@@ -781,6 +781,7 @@ fun MyMusicApp(model: MusicViewModel) {
                 onDismiss = actions::closeMerge,
             )
         }
+        com.github.mytv.music.listening.ListeningConflictDialog(model)
         // 更新浮层：下载期间只占底栏上方一条，应用照常可用；只有安装被系统拦下时才要用户动手
         UpdateOverlay(
             update = update,

@@ -14,27 +14,15 @@ class ListeningProgressTest {
     private val book = "7143038691944959011"
     private val first = Mark("7281195245084691518", 63817, 112000, "4", 100, phone, mapOf(phone to 1L))
 
-    @Test fun rewindAndZeroBeatOlderMessagesEvenWithClockSkew() {
-        val next = first.copy(chapter = "7281195245084691519", positionMs = 0, updated = 80).revise(pc, listOf(first))
-        val replay = first.copy(positionMs = 0, updated = 50).revise(phone, listOf(next))
-        assertEquals(listOf(replay), mergeMarks(listOf(first, next, replay, next)))
-    }
+    @Test fun newestDivergentBranchWinsAndEqualTimestampsUseDeviceOrder() {
+        val older = first.copy(positionMs = 0, updated = 100).revise(phone, listOf(first))
+        val newer = first.copy(chapter = "7281195245084691519", positionMs = 0, updated = 200).revise(pc, listOf(first))
+        assertEquals(newer, latestMark(older, listOf(newer)))
 
-    @Test fun decisionOnlyCoversTheAlternativesTheListenerSaw() {
-        val left = first.copy(positionMs = 0).revise(phone, listOf(first))
-        val right = first.copy(positionMs = 82000).revise(pc, listOf(first))
-        val unseen = first.copy(positionMs = 90000).revise(tv, listOf(first))
-        val choice = left.revise(phone, mergeMarks(listOf(left, right)))
-        assertEquals(listOf(choice, unseen), mergeMarks(listOf(choice, left, right, first, unseen)))
-        assertEquals(listOf(left, right), mergeMarks(listOf(left, right, first)))
-    }
-
-    @Test fun samePositionJoinsBothHistories() {
-        val other = first.revise(pc, emptyList())
-        val joined = mergeMarks(listOf(other, first)).single()
-        assertTrue(joined.covers(first) && joined.covers(other))
-        val newer = first.copy(positionMs = 123).revise(tv, listOf(joined))
-        assertEquals(listOf(newer), mergeMarks(listOf(other, newer, first)))
+        val tieFromPhone = first.copy(positionMs = 10, updated = 300, device = phone)
+        val tieFromPc = first.copy(positionMs = 20, updated = 300, device = pc)
+        assertEquals(phone, latestMark(tieFromPc, listOf(tieFromPhone))?.device)
+        assertEquals(phone, latestMark(tieFromPhone, listOf(tieFromPc))?.device)
     }
 
     @Test fun onlyDeviceFilesInTheSelectedProfileAreExchanged() = runBlocking {
@@ -51,9 +39,9 @@ class ListeningProgressTest {
             assertTrue(path.endsWith("/fanqie/v1/guest/$phone.json"))
             val raw = dav.file(path)!!
             assertFalse(raw.contains("secret") || raw.contains("alice") || raw.contains("title"))
-            val fromPC = first.copy(chapter = "7281195245084691519", positionMs = 0).revise(pc, listOf(first))
+            val fromPC = first.copy(chapter = "7281195245084691519", positionMs = 0, updated = 200).revise(pc, listOf(first))
             dav.putFromElsewhere(path.replace(phone, pc), Json.encodeToString(ProgressFile(pc, mapOf(book to fromPC))))
-            assertEquals(fromPC, mergeMarks(folder.read().map { it.books.getValue(book) }).single())
+            assertEquals(fromPC, latestMark(null, folder.read().map { it.books.getValue(book) }))
             assertTrue(ProgressFolder(client, "d".repeat(64)).read().isEmpty())
             dav.putFromElsewhere(path, raw.replace(first.chapter, "../bad"))
             assertTrue(runCatching { folder.read() }.isFailure)

@@ -17,7 +17,7 @@ import java.util.Locale
 
 private fun stamp(at: Long) = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(at))
 
-// 只为当前可见的书补名称，离线时仍能按编号选择。
+// 只为当前可见的书补名称，离线时仍能显示章节编号。
 @Composable
 internal fun bookLabels(model: MusicViewModel, book: String, needed: Boolean): JSONObject? {
     if (!needed) return null
@@ -58,8 +58,9 @@ internal fun ListeningSyncDialog(model: MusicViewModel, connect: () -> Unit, clo
                         }
                     }
                     if (state.message.isNotBlank()) Text(state.message, color = MaterialTheme.colorScheme.error)
-                    for ((book, choices) in state.conflicts) {
-                        Choices(model, book, choices) { engine.choose(book, it) }
+                    if (state.marks.isNotEmpty()) {
+                        Text("最近进度", style = MaterialTheme.typography.titleMedium)
+                        state.marks.take(10).forEach { (book, mark) -> RecentProgress(model, book, mark) }
                     }
                 }
             }
@@ -67,33 +68,12 @@ internal fun ListeningSyncDialog(model: MusicViewModel, connect: () -> Unit, clo
 }
 
 @Composable
-internal fun ListeningConflictDialog(model: MusicViewModel) {
-    val engine = model.listeningSync
-    val book by engine.prompt.collectAsState()
-    val id = book ?: return
-    val state by engine.state.collectAsState()
-    val choices = state.conflicts[id] ?: return
-    val cancel = { engine.prompt.value = null }
-    AlertDialog(onDismissRequest = cancel, title = { Text("从哪里继续收听？") },
-        confirmButton = { TextButton(cancel, Modifier.tvFocusRing()) { Text("稍后选择") } },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Choices(model, id, choices) {
-                    if (engine.choose(id, it)) model.playBook(id)
-                }
-            }
-        })
-}
-
-@Composable
-private fun Choices(model: MusicViewModel, book: String, choices: List<Mark>, onPick: (Mark) -> Unit) {
+private fun RecentProgress(model: MusicViewModel, book: String, mark: Mark) {
     val detail = bookLabels(model, book, true)
-    Text(detail?.optString("name") ?: model.listeningHistory.point(book)?.chapter?.artist ?: book,
-        style = MaterialTheme.typography.titleMedium)
-    for (mark in choices) {
-        val chapter = detail?.chapterTitle(mark.chapter) ?: mark.chapter
-        TextButton({ onPick(mark) }, Modifier.fillMaxWidth().tvFocusRing()) {
-            Text("$chapter · ${clock(mark.positionMs)}\n${model.listeningSync.deviceName(mark.device)} · ${stamp(mark.updated)}", Modifier.weight(1f))
-        }
+    val bookName = detail?.optString("name")?.takeIf { it.isNotBlank() }
+        ?: model.listeningHistory.point(book)?.chapter?.artist ?: book
+    val chapter = detail?.chapterTitle(mark.chapter) ?: mark.chapter
+    TextButton({ model.playBook(book) }, Modifier.fillMaxWidth().tvFocusRing()) {
+        Text("$bookName · $chapter\n${model.listeningSync.deviceName(mark.device)} · ${stamp(mark.updated)}", Modifier.weight(1f))
     }
 }

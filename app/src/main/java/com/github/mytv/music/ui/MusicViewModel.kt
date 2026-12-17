@@ -589,9 +589,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val http = OkHttpClient()
     private val base = MutableStateFlow(MusicUiState())
-    internal val listeningSync = ListeningSync(app, viewModelScope, listeningHistory, app.sync.webDavAccounts) {
-        base.value.current?.takeIf { it.isChapter && (controller?.playWhenReady == true || openingBook == it.albumId) }
-            ?.albumId ?: openingBook
+    internal val listeningSync = ListeningSync(app, viewModelScope, listeningHistory, app.sync.webDavAccounts) { book, mark ->
+        followListening(book, mark)
     }
     private var openingBook: String? = null
     private val settingsState = app.settings.state.stateIn(
@@ -5807,6 +5806,33 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return null
         }
     }
+    private fun followListening(book: String, mark: Mark) {
+        viewModelScope.launch {
+            val current = base.value.current
+            val player = controller
+            if (current?.isChapter != true || current.albumId != book || player?.playWhenReady != true) return@launch
+
+            val target = "$book-${mark.chapter}"
+            if (current.id == target) {
+                player.seekTo(mark.positionMs)
+            } else {
+                playBook(book, at = mark.positionMs)
+                directPlayJob?.join()
+                if (base.value.current?.id != target) return@launch
+            }
+            val chapter = try {
+                fanqie.call("detail", "id" to book).objects("chapters")
+                    .find { it.optString("id") == mark.chapter }?.optString("name")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            message(chapter?.takeIf { it.isNotBlank() }?.let { "已跟随 ${listeningSync.deviceName(mark.device)} 到 $it" }
+                ?: "已跟随到最新进度")
+        }
+    }
+
     fun playBook(bookId: String, key: String? = null, at: Long? = null, tone: String? = null, station: String = "") {
         val generation = beginPlaybackStart()
         val profile = listeningHistory.account.value
@@ -5826,10 +5852,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 if (key == null && current?.albumId == bookId && current.isChapter && point?.chapter?.id == current.id &&
                     player != null && player.mediaItemCount > 0 && player.playbackState == Player.STATE_READY &&
                     current.extra["tone"] == point.chapter.extra["tone"]) {
-                    if (point.chapter.extra["imported"] == "true") {
-                        player.seekTo(point.positionMs)
-                        listeningHistory.save(current, point.positionMs, point.durationMs, advance = true)
-                    }
+                    if (point.chapter.extra["imported"] == "true") player.seekTo(point.positionMs)
                     player.play()
                     return@launch
                 }
@@ -5838,7 +5861,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val voice = tone ?: point?.chapter?.extra?.get("tone") ?: "0"
                 val songs = book.objects("chapters").map {
                     val song = chapterSong(book, it, voice)
-                    song.copy(extra = song.extra + ("profile" to profile))
+                    song.copy(extra = song.extra + mapOf("profile" to profile) +
+                        if (point?.chapter?.id == song.id && point.chapter.extra["imported"] == "true") mapOf("imported" to "true") else emptyMap())
                 }
                 val target = key ?: point?.chapter?.id
                 val start = if (target == null) 0 else songs.indexOfFirst { it.id == target }
@@ -6071,7 +6095,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (isBook) {
             _position.value = offset
-            listeningHistory.save(resolvedSong, offset, resolvedSong.extra["durationMs"]?.toLongOrNull() ?: 0L, advance = true)
+            if (resolvedSong.extra["imported"] != "true") {
+                listeningHistory.save(resolvedSong, offset, resolvedSong.extra["durationMs"]?.toLongOrNull() ?: 0L, advance = true)
+            }
             listeningSync.refresh(again = true)
         }
         verifyQueueApplied(player, requestId)

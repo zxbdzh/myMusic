@@ -173,7 +173,7 @@ private fun ListeningPages(model: MusicViewModel, connect: () -> Unit) {
                 Text("搜书")
             }
             if (atHome) TextButton(onClick = { syncOpen = true }, modifier = Modifier.tvFocusRing()) {
-                Text(if (sync.conflicts.isEmpty()) "同步" else "待选 ${sync.conflicts.size}")
+                Text("同步")
             }
             TextButton(onClick = { login = true }, modifier = Modifier.tvFocusRing()) {
                 Text(history.name.ifBlank { "登录" }, Modifier.widthIn(max = 100.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -270,10 +270,8 @@ private fun ListeningPages(model: MusicViewModel, connect: () -> Unit) {
 @Composable
 private fun HeardRow(point: ListeningPoint, model: MusicViewModel) {
     val song = point.chapter
-    val state by model.listeningSync.state.collectAsState()
     val detail = bookLabels(model, song.albumId, song.extra["imported"] == "true")
     val edition = when {
-        song.albumId in state.conflicts -> "请选择进度"
         detail?.optBoolean("recorded") == true || song.extra["recorded"] == "true" -> "真人听书"
         song.extra["imported"] == "true" && detail == null -> "已同步"
         else -> "正文朗读"
@@ -294,7 +292,6 @@ private fun BookDetail(model: MusicViewModel, id: String, open: (String) -> Unit
         val chapters = remember(book) { book.objects("chapters") }
         val points by model.listeningHistory.points.collectAsState()
         val point = points.firstOrNull { it.chapter.albumId == id }
-        val sync by model.listeningSync.state.collectAsState()
         val list = rememberLazyListState()
         val scope = rememberCoroutineScope()
         var filter by rememberSaveable { mutableStateOf("") }
@@ -311,7 +308,6 @@ private fun BookDetail(model: MusicViewModel, id: String, open: (String) -> Unit
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { Button({ model.playBook(id) }, Modifier.tvFocusRing()) {
                         Text(when {
-                            id in sync.conflicts -> "选择进度"
                             point == null -> "开始收听"
                             else -> "继续 ${clock(point.positionMs)}"
                         })

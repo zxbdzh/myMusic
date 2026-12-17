@@ -33,6 +33,37 @@ class ListeningHistoryTest {
         history.save(song, 0, 0, advance = true)
         assertEquals(0L, history.point(song.albumId)!!.positionMs)
     }
+    @Test fun importedProgressIsNotOverwrittenByOrdinarySaveOrRepublished() {
+        val history = ListeningHistory(context)
+        val mark = Mark("2", 63817, 112000, "12", 1000, "a".repeat(32), emptyMap())
+        var publications = 0
+        history.onSave = { publications++ }
+        history.receive(song.albumId, mark)
+        val imported = history.point(song.albumId)!!.chapter
+
+        history.save(imported, 70000, 112000)
+
+        val restored = ListeningHistory(context).point(song.albumId)!!
+        assertEquals(63817L, restored.positionMs)
+        assertEquals("true", restored.chapter.extra["imported"])
+        assertEquals(0, publications)
+    }
+
+    @Test fun remoteProgressReplacesAnAlreadyPlayingBook() {
+        val history = ListeningHistory(context)
+        history.save(song, 45000, 100000)
+        val remote = Mark("2", 63817, 112000, "12", System.currentTimeMillis() + 10_000, "b".repeat(32), emptyMap())
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined)
+        val accounts = com.github.mytv.music.data.webdav.WebDavAccountStore(context, com.github.mytv.music.data.sync.SecretStore(context))
+        val sync = ListeningSync(context, scope, history, accounts) { _, _ -> }
+
+        sync.merge(listOf(ProgressFile(remote.device, mapOf(song.albumId to remote))))
+
+        assertEquals("${song.albumId}-2", history.point(song.albumId)!!.chapter.id)
+        assertEquals(63817L, history.point(song.albumId)!!.positionMs)
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
     @Test fun changingVoiceUsesTheSameOccurrenceOrWarnsAboutTheEstimate() {
         val old = "[00:01.00]重复\n[00:10.00]其他\n[00:20.00]重复"
         val next = "[00:02.00]重复\n[00:13.00]其他\n[00:27.00]重复"

@@ -14,7 +14,7 @@ internal data class ListeningSyncState(
     val busy: Boolean = false,
     val message: String = "",
     val lastSync: Long = 0,
-    val conflicts: Map<String, List<Mark>> = emptyMap(),
+    val marks: List<Pair<String, Mark>> = emptyList(),
 )
 
 internal class ListeningSync(
@@ -22,18 +22,17 @@ internal class ListeningSync(
     private val scope: CoroutineScope,
     private val history: ListeningHistory,
     private val accounts: WebDavAccountStore,
-    private val playingBook: () -> String?,
+    private val follow: (book: String, mark: Mark) -> Unit,
 ) {
     private val prefs = context.getSharedPreferences("listening-sync", Context.MODE_PRIVATE)
     val state = MutableStateFlow(ListeningSyncState())
-    val prompt = MutableStateFlow<String?>(null)
     private var task: Deferred<Boolean>? = null
     private var retry: Job? = null
     private var pending = false
     private var binding = ""
     private var profile = ""
     private var revision = -1
-    private var marks = mutableMapOf<String, List<Mark>>()
+    private var marks = mutableMapOf<String, Mark>()
     private var device = ""
 
     fun deviceName(id: String) = if (id == device) "这台设备" else "设备 ${id.take(6)}"
@@ -56,7 +55,6 @@ internal class ListeningSync(
         task?.cancel()
         task = null
         retry?.cancel()
-        prompt.value = null
         revision = accounts.revision.value
         profile = history.account.value
         val previous = prefs.getString(enabledKey, null)
@@ -78,9 +76,11 @@ internal class ListeningSync(
         device = prefs.getString("id.$binding", null) ?: UUID.randomUUID().toString().replace("-", "").also {
             prefs.edit().putString("id.$binding", it).apply()
         }
-        marks = Json.decodeFromString(prefs.getString("marks.$binding", "{}") ?: "{}")
+        val rawMarks = prefs.getString("marks.$binding", "{}") ?: "{}"
+        marks = runCatching { Json.decodeFromString<Map<String, Mark>>(rawMarks).toMutableMap() }
+            .getOrElse { Json.decodeFromString<Map<String, List<Mark>>>(rawMarks).mapValues { latestMark(null, it.value)!! }.toMutableMap() }
         state.value = ListeningSyncState(enabled = true, lastSync = prefs.getLong("last.$binding", 0))
-        history.points.value.forEach { record(it, save = false) }
+        history.points.value.filterNot { it.chapter.extra["imported"] == "true" }.forEach { record(it, save = false) }
         persist()
     }
 
@@ -93,46 +93,34 @@ internal class ListeningSync(
 
     private fun persist() {
         prefs.edit().putString("marks.$binding", Json.encodeToString(marks.toMap())).apply()
-        state.value = state.value.copy(conflicts = marks.filterValues { it.size > 1 })
+        state.value = state.value.copy(marks = marks.entries.sortedByDescending { it.value.updated }.map { it.key to it.value })
     }
 
     private fun record(point: ListeningPoint, save: Boolean = true) {
         val song = point.chapter
-        if (song.extra["profile"] != profile) return
-        val old = marks[song.albumId].orEmpty()
-        val head = old.firstOrNull()
+        if (song.extra["profile"] != profile || song.extra["imported"] == "true") return
         val mark = Mark(song.id.substringAfter('-'), point.positionMs, point.durationMs,
             song.extra["tone"] ?: "0", point.updated, device, emptyMap())
-        if (head != null && mark.same(head) && mark.tone == head.tone) return
-        // 冲突未选择时继续收听只更新原分支，不能顺手确认其他设备的进度。
-        val next = mark.revise(device, old.take(1))
+        val old = marks[song.albumId]
+        if (old != null && mark.same(old) && mark.tone == old.tone) return
+        val next = mark.revise(device, listOfNotNull(old))
         if (!next.valid()) return
-        marks[song.albumId] = mergeMarks(listOf(next) + old.drop(1))
+        marks[song.albumId] = next
         if (save) persist()
     }
 
-    fun choose(book: String, selected: Mark): Boolean {
-        val options = marks[book] ?: return false
-        if (!current() || selected !in options || options.size < 2) return false
-        val mark = selected.copy(updated = System.currentTimeMillis()).revise(device, options)
-        marks[book] = listOf(mark)
-        history.receive(book, mark)
-        prompt.value = null
-        persist()
-        refresh(again = true)
-        return true
-    }
-
-    private fun merge(files: List<ProgressFile>) {
+    internal fun merge(files: List<ProgressFile>) {
         val incoming = files.flatMap { it.books.entries }.groupBy({ it.key }, { it.value })
         for ((book, remote) in incoming) {
-            val old = marks[book].orEmpty()
-            val heads = mergeMarks(old + remote)
-            if (old == heads) continue
-            // 播放中的本地位置尚未提交，不能把新消息当成已听过的起点。
-            if (book == playingBook() && old.firstOrNull() != heads.first()) continue
-            marks[book] = heads
-            if (old.firstOrNull() != heads.first()) history.receive(book, heads.first())
+            val old = marks[book]
+            val winner = latestMark(old, remote) ?: continue
+            if (old == winner) continue
+            marks[book] = winner
+            // 本机自己写的进度不当作外来进度导入，否则 imported 标记会挡住后续保存。
+            if (winner.device != device) {
+                history.receive(book, winner)
+                scope.launch { follow(book, winner) }
+            }
         }
         persist()
     }
@@ -154,9 +142,7 @@ internal class ListeningSync(
                     val files = withContext(Dispatchers.IO) { folder.read() }
                     if (!current()) return@async false
                     merge(files)
-                    val own = marks.mapNotNull { (book, list) ->
-                        list.find { it.device == device }?.let { book to it }
-                    }.toMap()
+                    val own = marks.filterValues { it.device == device }
                     val previous = files.find { it.device == device }
                     if (own.isNotEmpty() && own != previous?.books) {
                         val file = ProgressFile(device, own)
@@ -181,8 +167,6 @@ internal class ListeningSync(
     suspend fun beforeResume(book: String, notify: (String) -> Unit): Boolean {
         val job = refresh() ?: return true
         if (withTimeoutOrNull(2000) { job.await() } != true) notify("暂用本机进度，联网后再同步")
-        if (book !in state.value.conflicts) return true
-        prompt.value = book
-        return false
+        return true
     }
 }

@@ -35,18 +35,8 @@ internal data class Mark(
     }
 }
 
-// 只比较因果关系。向前重听也是新进度，设备时钟只用于展示。
-internal fun mergeMarks(candidates: List<Mark>): List<Mark> {
-    val unique = candidates.distinctBy { it.clock }
-    val heads = unique.filter { a -> unique.none { b -> a !== b && b.covers(a) } }
-    return heads.groupBy { it.chapter to it.positionMs }.values.map { group ->
-        val last = group.maxBy { it.updated }
-        if (group.size == 1) last else {
-            val seen = group.flatMap { it.clock.keys }.associateWith { id -> group.maxOf { it.clock[id] ?: 0L } }
-            last.copy(clock = seen)
-        }
-    }
-}
+internal fun latestMark(local: Mark?, candidates: List<Mark>): Mark? =
+    (listOfNotNull(local) + candidates).maxWithOrNull(compareBy<Mark> { it.updated }.thenByDescending { it.device })
 
 @Serializable
 internal data class ProgressFile(val device: String, val books: Map<String, Mark>) {

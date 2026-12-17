@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.MyMusicApp
+import com.github.mytv.music.aggregate.AggregateLane
 import com.github.mytv.music.data.ListeningMode
 import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.ui.AggregateListenUi
@@ -47,7 +48,14 @@ class AggregateCardPreviewActivity : ComponentActivity() {
 }
 
 private val previewSources = listOf(
-    ListenSourceUi("netease", "网易云音乐", listOf(ListeningMode(id = "heartbeat", name = "心动模式", group = "私人漫游"))),
+    ListenSourceUi(
+        "netease",
+        "网易云音乐",
+        listOf(
+            ListeningMode(id = "heartbeat", name = "心动模式", group = "私人漫游", subtitle = "按最近的喜欢挑歌"),
+            ListeningMode(id = "fm:DEFAULT", name = "私人漫游", group = "私人漫游"),
+        ),
+    ),
     ListenSourceUi("soda", "汽水音乐", listOf(ListeningMode(id = "recommend", name = "推荐", group = "推荐"))),
     ListenSourceUi("qq", "QQ 音乐", listOf(ListeningMode(id = "radio", name = "随心听", group = "电台"))),
 )
@@ -59,11 +67,17 @@ private val previewState = MusicUiState(
 private val previewPlaylists = PlaylistsUiState(
     listenSources = previewSources,
     aggregateListen = AggregateListenUi(
-        selectedModes = mapOf("netease" to "heartbeat", "soda" to "recommend", "qq" to "radio"),
-        weights = mapOf("netease" to 2),
+        selectedModes = mapOf(
+            "netease" to listOf("fm:DEFAULT", "heartbeat"),
+            "soda" to listOf("recommend"),
+        ),
+        // 频率按轨道记：网易云默认私人漫游较多，心动模式保持普通。
+        weights = mapOf(AggregateLane("netease", "fm:DEFAULT").key to 2),
         settingsReady = true,
         active = true,
         message = "新来源暂未接入，保留原队列",
+        // 同平台还有能用的轨道时只在卡片里提示，不算总错误。
+        sourceErrors = mapOf(AggregateLane("netease", "heartbeat").key to "心动模式暂时没有推荐歌曲"),
         retryable = true,
     ),
 )

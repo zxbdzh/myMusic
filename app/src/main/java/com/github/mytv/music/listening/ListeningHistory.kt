@@ -72,9 +72,14 @@ class ListeningHistory(private val context: Context) {
         if (!song.isChapter || song.extra["profile"] != account.value) return
         val old = point(song.albumId)
         if (!advance && position <= 0 && old?.chapter?.key == song.key && old.positionMs > 0) return
-        // 刚拉取了新位置时，暂停队列的旧游标仍可能因切歌、退出回调而保存。
-        if (!advance && old?.chapter?.extra?.get("imported") == "true") return
-        val record = ListeningPoint(song.copy(url = ""), position.coerceAtLeast(0), duration.coerceAtLeast(0), System.currentTimeMillis())
+        // 刚拉取了新位置时，暂停队列的旧游标仍可能因切歌、退出回调而保存。超过跟来的位置才是
+        // 本机自己的进度，此时摘掉 imported，否则同步层会一直把这一章当成外来进度不上传。
+        var current = song
+        if (!advance && old?.chapter?.extra?.get("imported") == "true") {
+            if (old.chapter.id != song.id || position <= old.positionMs) return
+            current = song.copy(extra = song.extra - "imported")
+        }
+        val record = ListeningPoint(current.copy(url = ""), position.coerceAtLeast(0), duration.coerceAtLeast(0), System.currentTimeMillis())
         store(record)
         onSave?.invoke(record)
     }

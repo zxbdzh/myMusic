@@ -41,12 +41,20 @@ class ListeningHistoryTest {
         history.receive(song.albumId, mark)
         val imported = history.point(song.albumId)!!.chapter
 
-        history.save(imported, 70000, 112000)
-
+        // 跟来的位置之前：旧游标不算本机进度。
+        history.save(imported.copy(id = song.id.replace("-1", "-2")), 60000, 112000)
         val restored = ListeningHistory(context).point(song.albumId)!!
         assertEquals(63817L, restored.positionMs)
         assertEquals("true", restored.chapter.extra["imported"])
         assertEquals(0, publications)
+
+        // 超过跟来的位置：自己继续听的进度，要照常发布。
+        history.save(imported.copy(id = song.id.replace("-1", "-2"),
+            extra = mapOf("profile" to "guest", "tone" to "12")), 70000, 112000)
+        val moved = ListeningHistory(context).point(song.albumId)!!
+        assertEquals(70000L, moved.positionMs)
+        assertNull(moved.chapter.extra["imported"])
+        assertEquals(1, publications)
     }
 
     @Test fun remoteProgressReplacesAnAlreadyPlayingBook() {

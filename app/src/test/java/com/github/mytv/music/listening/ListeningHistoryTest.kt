@@ -57,6 +57,21 @@ class ListeningHistoryTest {
         assertEquals(1, publications)
     }
 
+    @Test fun importedProgressYieldsToAManualSeek() {
+        val history = ListeningHistory(context)
+        var publications = 0
+        history.onSave = { publications++ }
+        history.receive(song.albumId, Mark("2", 63817, 112000, "12", 1000, "a".repeat(32), emptyMap()))
+        val imported = history.point(song.albumId)!!.chapter
+
+        // 往回拖：主动操作也算本机进度，imported 要摘掉，否则往后每次保存都会被「没越过跟来的位置」挡住。
+        history.save(imported, 20000, 112000, advance = true)
+        val seeked = ListeningHistory(context).point(song.albumId)!!
+        assertEquals(20000L, seeked.positionMs)
+        assertNull(seeked.chapter.extra["imported"])
+        assertEquals(1, publications)
+    }
+
     @Test fun remoteProgressReplacesAnAlreadyPlayingBook() {
         val history = ListeningHistory(context)
         history.save(song, 45000, 100000)

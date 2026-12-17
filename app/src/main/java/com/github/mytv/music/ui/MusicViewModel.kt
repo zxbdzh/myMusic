@@ -5810,9 +5810,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val current = base.value.current
             val player = controller
-            if (current?.isChapter != true || current.albumId != book || player?.playWhenReady != true) return@launch
+            if (current?.isChapter != true || current.albumId != book || player == null) return@launch
 
             val target = "$book-${mark.chapter}"
+            if (player.playWhenReady != true) {
+                // 暂停中不自动出声，只把已加载的队列挪到跟来的章节和位置，按播放就从这里继续。
+                val index = base.value.queue.indexOfFirst { it.id == target }
+                if (index < 0) return@launch
+                if (current.id == target) player.seekTo(mark.positionMs) else player.seekTo(index, mark.positionMs)
+                return@launch
+            }
+
             if (current.id == target) {
                 player.seekTo(mark.positionMs)
             } else {

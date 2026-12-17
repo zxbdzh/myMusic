@@ -56,11 +56,24 @@ internal data class ProgressFile(val device: String, val books: Map<String, Mark
     }
 }
 
+/**
+ * 手机切网回来时，连接池里的旧连接可能已经被网络中间的设备悄悄丢掉，第一次请求要干等到读超时。
+ * 失败的那条连接 OkHttp 会自己丢掉，所以换条连接再试一次通常就好了；其他错误不重试。
+ */
+internal suspend fun <T> retryNetwork(block: suspend () -> T): T = try {
+    block()
+} catch (error: WebDavException) {
+    if (error.kind != WebDavErrorKind.Network) throw error
+    block()
+}
+
 internal class ProgressFolder(private val client: WebDavClient, profile: String) {
     private val path = client.account.pathInDirectory("fanqie/v1/$profile/")
     private val maxBytes = 2L * 1024 * 1024
 
-    suspend fun read(): List<ProgressFile> {
+    suspend fun read(): List<ProgressFile> = retryNetwork { readFolder() }
+
+    private suspend fun readFolder(): List<ProgressFile> {
         val entries = try {
             client.list(path)
         } catch (error: WebDavException) {
@@ -78,7 +91,9 @@ internal class ProgressFolder(private val client: WebDavClient, profile: String)
         }
     }
 
-    suspend fun write(file: ProgressFile) {
+    suspend fun write(file: ProgressFile) = retryNetwork { writeFile(file) }
+
+    private suspend fun writeFile(file: ProgressFile) {
         val data = Json.encodeToString(file.checked(file.device)).toByteArray()
         require(data.size <= maxBytes)
         client.putBytes("$path${file.device}.json", data)

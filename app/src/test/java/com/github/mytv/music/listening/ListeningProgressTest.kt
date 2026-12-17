@@ -61,4 +61,23 @@ class ListeningProgressTest {
             client.http.connectionPool.evictAll()
         }
     }
+
+    @Test fun aDroppedConnectionIsRetriedOnce() = runBlocking {
+        var calls = 0
+        val value = retryNetwork { if (++calls == 1) throw WebDavException(WebDavErrorKind.Network, "连接超时") else "ok" }
+        assertEquals("ok", value)
+        assertEquals(2, calls)
+    }
+
+    @Test fun otherErrorsAreNotRetried() = runBlocking {
+        var calls = 0
+        val failure = runCatching {
+            retryNetwork<Unit> {
+                calls++
+                throw WebDavException(WebDavErrorKind.Unauthorized, "密码不对")
+            }
+        }
+        assertEquals(1, calls)
+        assertEquals(WebDavErrorKind.Unauthorized, (failure.exceptionOrNull() as WebDavException).kind)
+    }
 }

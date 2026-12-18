@@ -174,12 +174,14 @@ fun PhoneBottomBar(
         val miniCompact = CompactMiniWidth.roundToPx()
         // 紧凑时两块并排，导航项收成只留图标；屏幕窄就再收一点
         val navCompact = ((width - miniCompact - pad * 2) / tabs.size).coerceAtMost(CompactItemWidth.roundToPx()) * tabs.size + pad * 2
-        val miniWidth = lerp(width, miniCompact, fraction)
+        // 展开时迷你播放器跟导航胶囊同宽，两块的左右边才对得齐
+        val miniWidth = lerp(navExpanded.coerceAtMost(width), miniCompact, fraction)
         val m = mini.firstOrNull()?.measure(Constraints(minWidth = miniWidth, maxWidth = miniWidth))
         val navWidth = lerp(navExpanded, navCompact, fraction)
         val n = nav.first().measure(Constraints(minWidth = navWidth, maxWidth = navWidth))
         val gap = (MiniGap * (1f - fraction.coerceAtMost(1f))).roundToPx()
-        val navX = if (m == null) (width - n.width) / 2 else lerp((width - n.width) / 2, m.width, fraction)
+        // 起点是展开时的左对齐（跟迷你播放器同一条左边），终点是紧贴迷你播放器右边；按两端插值，右边才不会滑出屏幕
+        val navX = if (m == null) (width - n.width) / 2 else lerp(0, miniCompact, fraction)
         val navY = if (m == null) 0 else lerp(m.height + gap, (m.height - n.height) / 2, fraction)
         layout(width, maxOf(m?.height ?: 0, navY + n.height)) {
             m?.place(0, 0)

@@ -76,9 +76,9 @@ fun Modifier.liquidGlass(
     // shortcut: 玻璃着色器的模糊在 MuMu 上实测是空的（只画出边缘），真机未验证；Regular 先垫一层经典模糊兜底。
     // 真机若也这样糊，说明着色器路径本身有问题，再撤这层查。
     val under = if (variant == GlassVariant.Regular) {
-        Modifier.clip(shape).hazeBlur(input, style = HazeMaterials.regular(fallback.copy(alpha = 0.6f)).then { blurEnabled(true) })
+        this.clip(shape).hazeBlur(input, style = HazeMaterials.regular(fallback.copy(alpha = 0.6f)).then { blurEnabled(true) })
     } else {
-        Modifier
+        this
     }
     return under.hazeGlass(
         input = input,

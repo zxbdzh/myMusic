@@ -76,6 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.github.mytv.music.ui.components.TintedGradient
+import com.github.mytv.music.ui.components.sharedCollectionCover
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -840,7 +841,7 @@ private fun CollectionCover(collection: CollectionUiState, large: Boolean) {
         // 相似歌曲按临时歌单展示，封面和歌单同一观感
         CollectionKind.Similar -> (if (large) DpSize(240.dp, 240.dp) else DpSize(128.dp, 128.dp)) to (RoundedCornerShape(28.dp) as Shape)
     }
-    CoverBox(collection.cover, collection.title, Modifier.size(size), shape, size.width.value * 0.36f)
+    CoverBox(collection.cover, collection.title, Modifier.size(size).sharedCollectionCover("${collection.kind.name}|${collection.id}", shape), shape, size.width.value * 0.36f)
 }
 
 @Composable

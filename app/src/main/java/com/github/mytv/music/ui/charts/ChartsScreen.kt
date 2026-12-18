@@ -95,6 +95,7 @@ import com.github.mytv.music.data.SavedSong
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.ui.ChartsUiState
+import com.github.mytv.music.ui.CollectionKind
 import com.github.mytv.music.ui.Cover
 import com.github.mytv.music.ui.CoverBox
 import com.github.mytv.music.ui.EmptyState
@@ -122,6 +123,7 @@ import com.github.mytv.music.ui.components.requestFocusWithRetry
 import com.github.mytv.music.ui.components.rememberRowSwipe
 import com.github.mytv.music.ui.components.tvCardFocus
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.components.sharedCollectionCover
 import com.github.mytv.music.ui.relativeTime
 import com.github.mytv.music.ui.theme.LocalAppearance
 import java.util.Locale
@@ -434,7 +436,7 @@ private fun ChartCarousel(
                 // 不另设 contentDescription：轮播项的描述会落在子节点上，和下面的标题文字一起被读两遍
                 .clickable { onOpen(chart) },
         ) {
-            CoverBox(chart.cover, chart.name, Modifier.fillMaxSize(), RectangleShape, 56f)
+            CoverBox(chart.cover, chart.name, Modifier.fillMaxSize().sharedCollectionCover("${CollectionKind.Chart.name}|${chart.id}", RoundedCornerShape(28.dp)), RectangleShape, 56f)
             Box(
                 Modifier
                     .fillMaxSize()
@@ -640,6 +642,7 @@ private fun ChartCardRow(
     GridRow(row, columns, modifier) { chart, itemModifier ->
         DiscoverCard(
             cover = chart.cover,
+            coverKey = "${CollectionKind.Chart.name}|${chart.id}",
             title = chart.name,
             subtitle = chart.updateFrequency.ifBlank { provider },
             onClick = { onOpen(chart) },
@@ -1091,6 +1094,7 @@ internal fun DiscoverCard(
     coverShape: Shape = RoundedCornerShape(20.dp),
     aspect: Float = 1f,
     badge: String = "",
+    coverKey: String = "",
     onLongClick: (() -> Unit)? = null,
     onFocused: () -> Unit = {},
     spokenTitle: String = "",
@@ -1104,7 +1108,7 @@ internal fun DiscoverCard(
             .padding(bottom = 6.dp),
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f / aspect)) {
-            CoverBox(cover, title, Modifier.fillMaxSize(), coverShape, 40f)
+            CoverBox(cover, title, Modifier.fillMaxSize().sharedCollectionCover(coverKey, coverShape), coverShape, 40f)
             if (badge.isNotBlank()) {
                 PlayCountTag(badge, Modifier.align(Alignment.TopStart).padding(8.dp))
             }

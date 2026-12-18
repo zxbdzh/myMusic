@@ -63,6 +63,27 @@ fun Modifier.sharedNowPlayingCover(clip: Shape, visible: Boolean): Modifier {
     }
 }
 
+/**
+ * 列表里的封面 ↔ 详情页头部封面：两边按各自的 [clip] 裁切，形状不同的封面直接互相变形。
+ * [key] 用详情页的「类型|平台 id」；对不上、没有作用域（平板、电视）或打开了减少动画时不做。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.sharedCollectionCover(key: String, clip: Shape): Modifier {
+    val shared = LocalSharedTransitionScope.current ?: return this
+    val visibility = LocalCoverVisibilityScope.current ?: return this
+    if (key.isBlank() || LocalAppearance.current.reduceMotion) return this
+    return with(shared) {
+        this@sharedCollectionCover.sharedBounds(
+            sharedContentState = rememberSharedContentState("collection-cover:$key"),
+            animatedVisibilityScope = visibility,
+            boundsTransform = NowPlayingCoverBounds,
+            resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+            clipInOverlayDuringTransition = OverlayClip(clip),
+        )
+    }
+}
+
 /** 与播放页展开同一条空间弹簧（阻尼 0.8，刚度 380）。 */
 @OptIn(ExperimentalSharedTransitionApi::class)
 private val NowPlayingCoverBounds = BoundsTransform { _, _ -> spring(dampingRatio = 0.8f, stiffness = 380f) }

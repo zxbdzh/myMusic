@@ -80,6 +80,7 @@ import com.github.mytv.music.data.Playlist
 import com.github.mytv.music.data.PlaylistCategory
 import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.ui.CoverBox
+import com.github.mytv.music.ui.CollectionKind
 import com.github.mytv.music.ui.EmptyState
 import com.github.mytv.music.ui.ErrorBlock
 import com.github.mytv.music.ui.MusicActions
@@ -103,6 +104,7 @@ import com.github.mytv.music.ui.components.SectionLabel
 import com.github.mytv.music.ui.components.Skeleton
 import com.github.mytv.music.ui.components.tvCardFocus
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.components.sharedCollectionCover
 
 /**
  * 歌单：推荐 / 分类 / 听歌模式三种浏览方式。手机两列网格，平板四列且按钮组移到标题右侧；
@@ -1055,6 +1057,7 @@ private fun PlaylistCard(playlist: Playlist, actions: MusicActions, modifier: Mo
         onClick = { actions.openPlaylist(playlist) },
         modifier = modifier,
         badge = formatPlayCount(playlist.playCount),
+        coverKey = "${CollectionKind.Playlist.name}|${playlist.id}",
         onFocused = onFocused,
     )
 }
@@ -1080,7 +1083,7 @@ private fun FeaturePlaylist(
             .clip(shape)
             .clickable(onClick = onClick),
     ) {
-        CoverBox(playlist.cover, playlist.name, Modifier.fillMaxSize(), RectangleShape, 64f)
+        CoverBox(playlist.cover, playlist.name, Modifier.fillMaxSize().sharedCollectionCover("${CollectionKind.Playlist.name}|${playlist.id}", shape), RectangleShape, 64f)
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.3f to caption.copy(alpha = 0f), 1f to caption.copy(alpha = 0.94f))))
         Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
             Text(

@@ -1,6 +1,8 @@
 package com.github.mytv.music.ui.charts
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.navigation.NavGraphBuilder
@@ -14,6 +16,7 @@ import com.github.mytv.music.ui.CollectionScreen
 import com.github.mytv.music.ui.CollectionUiState
 import com.github.mytv.music.ui.TvExitBackHandler
 import com.github.mytv.music.ui.playlists.PlaylistsScreen
+import com.github.mytv.music.ui.components.LocalCoverVisibilityScope
 import com.github.mytv.music.ui.song
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,6 +32,7 @@ fun NavGraphBuilder.discoverRoutes(app: AppNav) {
     }
     composable("charts") {
         TvExitBackHandler()
+        CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
         val state by app.model.state.collectAsState()
         val charts by app.model.chartsState.collectAsState()
         val favorites by app.model.favorites.collectAsState()
@@ -50,9 +54,11 @@ fun NavGraphBuilder.discoverRoutes(app: AppNav) {
             recommended = playlists.recommendations,
             history = recent,
         )
+        }
     }
     composable("playlists") {
         TvExitBackHandler()
+        CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
         val state by app.model.state.collectAsState()
         val playlists by app.model.playlistsState.collectAsState()
         val categoryEnd by app.model.categoryEnd.collectAsState()
@@ -63,9 +69,11 @@ fun NavGraphBuilder.discoverRoutes(app: AppNav) {
             onOpenSearch = { app.openTab("search") },
             categoryEnd = categoryEnd,
         )
+        }
     }
     composable("$COLLECTION_ROUTE/{key}") { entry ->
         val key = entry.arguments?.getString("key").orEmpty()
+        CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
         // 每页按 key 取自己的内容；回到前台（进入或从上一层返回）时设为当前页，播放全部、收藏等都对它操作
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { app.model.activateCollection(key) }
         val state by app.model.state.collectAsState()
@@ -82,5 +90,6 @@ fun NavGraphBuilder.discoverRoutes(app: AppNav) {
             onBack = app::back,
             onOpenPlaybackSettings = { app.openSettings("settings/playback") },
         )
+        }
     }
 }

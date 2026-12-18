@@ -41,6 +41,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusEventModifierNode
@@ -48,6 +50,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RectangleShape
@@ -60,6 +63,8 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
@@ -76,6 +81,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.playback.SleepTimerState
 import com.github.mytv.music.ui.components.LocalAppWindow
+import com.github.mytv.music.ui.components.SheetOrigin
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.theme.GlassVariant
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
@@ -458,17 +464,29 @@ fun ToolbarLyricsButton(on: Boolean, onToggle: (Boolean) -> Unit, modifier: Modi
     ToolbarIconButton(Icons.Filled.Lyrics, if (on) "退出全屏歌词" else "全屏歌词", { onToggle(!on) }, modifier, selected = on)
 
 /**
+ * 面板从按钮长出来：记下按钮在窗口里的中心点，点击时交给 [SheetOrigin]，
+ * 手机上的 AdaptiveSheet 打开时以它为中心放大出来。返回位置修饰器和包好的点击回调。
+ */
+@Composable
+private fun rememberSheetOrigin(onClick: () -> Unit): Pair<Modifier, () -> Unit> {
+    var center by remember { mutableStateOf(Offset.Zero) }
+    val click = remember(onClick) { { SheetOrigin.mark(center); onClick() } }
+    return Modifier.onGloballyPositioned { center = it.boundsInWindow().center } to click
+}
+
+/**
  * “定时”项：定时开着时展开成剩余时间（primary 色、等宽数字）或“本首结束”。
  * 剩余时间每秒变化，只在这个小组件里读；读屏文案沿用原来的定时 chip。
  */
 @Composable
 fun ToolbarSleepButton(sleep: SleepTimerState, onOpenTimer: () -> Unit, modifier: Modifier = Modifier) {
+    val (origin, open) = rememberSheetOrigin(onOpenTimer)
     if (!sleep.active) {
-        ToolbarIconButton(Icons.Filled.Bedtime, "定时关闭", onOpenTimer, modifier)
+        ToolbarIconButton(Icons.Filled.Bedtime, "定时关闭", open, modifier.then(origin))
         return
     }
     val remaining = rememberSleepRemaining(sleep)
-    SleepRemaining(sleep, remaining, onOpenTimer, modifier)
+    SleepRemaining(sleep, remaining, open, modifier.then(origin))
 }
 
 @Composable
@@ -503,8 +521,10 @@ private fun SleepRemaining(sleep: SleepTimerState, remaining: State<Long>, onOpe
 
 /** 队列项。 */
 @Composable
-fun ToolbarQueueButton(onOpenQueue: () -> Unit, modifier: Modifier = Modifier) =
-    ToolbarIconButton(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", onOpenQueue, modifier)
+fun ToolbarQueueButton(onOpenQueue: () -> Unit, modifier: Modifier = Modifier) {
+    val (origin, open) = rememberSheetOrigin(onOpenQueue)
+    ToolbarIconButton(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", open, modifier.then(origin))
+}
 
 /** 换音源项。 */
 @Composable

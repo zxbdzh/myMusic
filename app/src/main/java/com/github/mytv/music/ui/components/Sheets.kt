@@ -1,10 +1,13 @@
 package com.github.mytv.music.ui.components
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -34,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -51,6 +55,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -68,6 +76,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.github.mytv.music.ui.adaptive.DialogFoldAnchor
 import com.github.mytv.music.ui.adaptive.dialogFoldAnchor
 import com.github.mytv.music.ui.adaptive.rememberDialogFoldSplit
+import com.github.mytv.music.ui.theme.LocalAppearance
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -89,6 +98,23 @@ enum class FoldSide { Start, End }
  */
 val LocalSheetClose = staticCompositionLocalOf<() -> Unit> { {} }
 
+
+/**
+ * 面板从哪个按钮长出来：按钮点击时记下它在窗口里的中心点，手机上的 [AdaptiveSheet] 打开时取一次，
+ * 以它为中心放大出来，不再从底部滑上来。记位置的是播放页工具栏的队列、定时按钮。
+ */
+object SheetOrigin {
+    private var center: Offset? = null
+    private var at = 0L
+
+    fun mark(center: Offset) {
+        this.center = center
+        at = SystemClock.uptimeMillis()
+    }
+
+    /** 取一次就清掉；超过一秒没被取走的（按钮后面没跟面板）作废，免得别的面板用上旧位置。 */
+    fun take(): Offset? = center?.takeIf { SystemClock.uptimeMillis() - at < 1_000 }.also { center = null }
+}
 /** 面板默认遮罩透明度；比它淡时连系统的对话框变暗一起关掉。 */
 private const val DEFAULT_SCRIM_ALPHA = 0.32f
 
@@ -114,20 +140,36 @@ fun AdaptiveSheet(
     val window = LocalAppWindow.current
     val guard = rememberUpdatedState(dismissGuard)
     if (window.isPhone) {
-        val sheetState = rememberModalBottomSheetState(
-            skipPartiallyExpanded = true,
-            // 下滑松手、点外面都会先问这里：有改动就弹回去，改成问要不要保存
-            confirmValueChange = { value ->
-                val current = guard.value
-                if (value == SheetValue.Hidden && current?.blocked() == true) {
-                    current.onBlocked()
-                    false
-                } else {
-                    true
-                }
-            },
-        )
+        // 按钮刚点过：面板从按钮的位置长出来，不从底部滑上来；平板、电视分支不用，但也在这里取走
+        val origin = remember { SheetOrigin.take() }
+        val growing = origin != null && !LocalAppearance.current.reduceMotion
+        // 下滑松手、点外面都会先问这里：有改动就弹回去，改成问要不要保存
+        val confirmValueChange = { value: SheetValue ->
+            val current = guard.value
+            if (value == SheetValue.Hidden && current?.blocked() == true) {
+                current.onBlocked()
+                false
+            } else {
+                true
+            }
+        }
+        val slideState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = confirmValueChange)
         val scope = rememberCoroutineScope()
+        // 库只公开了带初始值的旧构造器，新的那个是 internal；阈值传 0，和 rememberModalBottomSheetState 内部一样用库自己的默认值
+        @Suppress("DEPRECATION")
+        val growState = remember {
+            SheetState(
+                skipPartiallyExpanded = true,
+                positionalThreshold = { 0f },
+                velocityThreshold = { 0f },
+                initialValue = SheetValue.Expanded,
+                confirmValueChange = confirmValueChange,
+            )
+        }
+        val sheetState = if (growing) growState else slideState
+        val grow = remember { Animatable(0f) }
+        var pivot by remember { mutableStateOf(Offset.Zero) }
+        LaunchedEffect(growing) { if (growing) grow.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 380f)) }
         val currentDismiss = rememberUpdatedState(onDismiss)
         val close: () -> Unit = remember(sheetState, scope) {
             { scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) currentDismiss.value() } }
@@ -135,6 +177,22 @@ fun AdaptiveSheet(
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
+            // 整块面板连同底色以按钮为中心放大：先按面板自己的位置换算出按钮的相对坐标，再缩放加平移让那一点不动
+            modifier = if (growing) {
+                Modifier
+                    .onGloballyPositioned { pivot = origin!! - it.boundsInWindow().topLeft }
+                    .graphicsLayer {
+                        val scale = 0.2f + 0.8f * grow.value
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = (1f - scale) * pivot.x
+                        translationY = (1f - scale) * pivot.y
+                        alpha = (grow.value * 3f).coerceAtMost(1f)
+                    }
+            } else {
+                Modifier
+            },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha),
         ) {

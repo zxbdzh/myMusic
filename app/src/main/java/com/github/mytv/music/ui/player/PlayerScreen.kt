@@ -68,6 +68,11 @@ import com.github.mytv.music.ui.player.share.shareLink
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalSeedColor
 import com.github.mytv.music.ui.theme.isTelevision
+import com.github.mytv.music.ui.theme.GlassVariant
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import com.github.mytv.music.ui.AddToPlaylistSheet
 import com.github.mytv.music.ui.defaultPlaylistGroup
 import androidx.compose.material.icons.filled.Download
@@ -266,6 +271,8 @@ fun PlayerScreen(
         }
     }
     val pulse = rememberBackdropPulse()
+    // 播放页自己的模糊来源：流光背景和封面。压在上面的次要控件从这里取背景
+    val playerHaze = remember { HazeState() }
     val favoriteKeys = remember(favorites) { favorites.mapTo(HashSet()) { it.key } }
     val favorite = remember(favoriteKeys, song.key, state.current, state.currentTrack) {
         isFavoriteForCurrentPlayback(song, state.current, state.currentTrack?.primarySource?.song, favoriteKeys)
@@ -555,6 +562,7 @@ fun PlayerScreen(
             pulse = pulse,
             rhythmOffsetMs = state.rhythmOffsetMs,
             scrim = scrim,
+            modifier = Modifier.hazeSource(playerHaze),
         )
         // 自己画背景、又想用流光当背景的模式（AMLL 选“流光”）：宿主的流光停掉以后由模式按同样的参数再画一份
         val stagePulse = rememberBackdropPulse()
@@ -594,6 +602,7 @@ fun PlayerScreen(
             LocalShareLyricsRequest provides { openShare() },
             LocalStageBackdrop provides stageBackdrop,
             LocalStageLatent provides latentReport,
+            LocalPlayerHaze provides playerHaze,
         ) {
             when {
                 window.isTv -> TvPlayer(
@@ -966,6 +975,7 @@ internal fun MoreMenu(
     onOpenSource: () -> Unit,
     onLyricsMode: (Boolean) -> Unit,
     onAddToPlaylist: () -> Unit,
+    glass: Boolean = false,
 ) {
     val context = LocalContext.current
     val quality = LocalPlayerQuality.current
@@ -982,7 +992,10 @@ internal fun MoreMenu(
     if (commentsOpen) CommentsSheet(song, actions, onDismiss = { commentsOpen = false })
     if (speedOpen && speedEntry != null) PlaybackSpeedDialog(speedEntry, onDismiss = { speedOpen = false })
     Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
+        IconButton(
+            onClick = { open = true },
+            modifier = if (glass) Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current) else Modifier,
+        ) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
         AppDropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) })
             if (speedEntry != null) {

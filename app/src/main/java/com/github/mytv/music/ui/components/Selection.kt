@@ -490,17 +490,17 @@ private fun SelectionContent.actions(): List<SelectionAction> {
     return result
 }
 
-/** 单屏悬浮多选菜单：占用 MiniPlayer 的槽位，原 ShortNavigationBar 仍由外壳保留。 */
+/** 单屏悬浮多选菜单：占用 MiniPlayer 的槽位，原 ShortNavigationBar 仍由外壳保留。[glass] 时底色交给调用方铺的玻璃。 */
 @Composable
-fun SelectionActionDock(content: SelectionContent, modifier: Modifier = Modifier) {
+fun SelectionActionDock(content: SelectionContent, modifier: Modifier = Modifier, glass: Boolean = false) {
     val actions = content.actions()
     Surface(
         modifier = modifier.fillMaxWidth().heightIn(min = 64.dp).selectionBackPreview(content.state),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shadowElevation = 3.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+        shadowElevation = if (glass) 0.dp else 3.dp,
+        border = if (glass) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),

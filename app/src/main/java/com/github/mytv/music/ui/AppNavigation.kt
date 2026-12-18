@@ -85,6 +85,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import com.github.mytv.music.CrashReport
 import com.github.mytv.music.CrashReporter
 import com.github.mytv.music.data.Song
@@ -107,6 +110,7 @@ import com.github.mytv.music.ui.components.SwipeCoordinator
 import com.github.mytv.music.ui.components.SwipeNotifier
 import com.github.mytv.music.ui.components.LocalCoverVisibilityScope
 import com.github.mytv.music.ui.components.LocalSharedTransitionScope
+import com.github.mytv.music.ui.components.sharedNowPlayingSheet
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.LocalOverlayPadding
 import com.github.mytv.music.ui.components.LocalPageChromeScheme
@@ -465,6 +469,20 @@ fun MyMusicApp(model: MusicViewModel) {
 
     val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val selectionDock = selectionChrome.current?.takeIf { it.showDock }
+    // 列表往下滚时底栏收成紧凑胶囊，往回滚或滚到底恢复
+    val barCompact = remember { mutableStateOf(false) }
+    val barScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                when {
+                    // 手指往上滑（列表往下去）才收；往回滚或滚到底（手指还往上但列表吃不动了）恢复
+                    consumed.y < 0 -> barCompact.value = true
+                    consumed.y > 0 || available.y < 0 -> barCompact.value = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
     val overlayBottom = when {
         // 多选菜单与 MiniPlayer 同槽位；无播放进入时也按「Dock + 贴底导航」让位。
         window.isPhone -> phoneOverlayHeight(hasMini = selectionDock != null || state.current != null) + navInset
@@ -561,7 +579,7 @@ fun MyMusicApp(model: MusicViewModel) {
                                 navController = nav,
                                 startDestination = startupTab.route,
                                 // 手指一滚列表，开着的那一行收起
-                                modifier = Modifier.fillMaxSize().nestedScroll(swipeEnv.coordinator.scrollConnection).hazeSource(hazeState),
+                                modifier = Modifier.fillMaxSize().nestedScroll(swipeEnv.coordinator.scrollConnection).nestedScroll(barScroll).hazeSource(hazeState),
                                 enterTransition = { if (state.reduceMotion) EnterTransition.None else fadeIn(enterSpec) },
                                 exitTransition = { if (state.reduceMotion) ExitTransition.None else fadeOut(exitSpec) },
                                 popEnterTransition = { if (state.reduceMotion) EnterTransition.None else fadeIn(enterSpec) },
@@ -605,6 +623,7 @@ fun MyMusicApp(model: MusicViewModel) {
                                         actions = actions,
                                         onSelect = ::openTab,
                                         onOpenQueue = { queueOpen = true },
+                                        compact = barCompact.value,
                                     )
                                 }
                             }
@@ -651,33 +670,35 @@ fun MyMusicApp(model: MusicViewModel) {
                 }
                 CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
                 PlayerTheme {
-                    PlayerScreen(
-                        state = state,
-                        position = position,
-                        favorites = favorites,
-                        sleep = sleep,
-                        actions = actions,
-                        // 电视在榜单 / 歌单首页用「播放全部」直接开播时，队列的来源详情页从没入过栈：
-                        // 收起播放页就回到那一页并定位当前歌曲（手机迷你播放器右滑的同一套），
-                        // 不然只能回首页，还得重新选一次榜单 / 歌单。详情页已经在栈顶时照常原地收起。
-                        onClose = {
-                            // 只有这两个首页有「直接起播整张榜单 / 歌单」的入口
-                            val atTabRoot = route == TopTab.Charts.route || route == TopTab.Playlists.route
-                            if (tvPlayerBackToOrigin(window.isTv, atTabRoot, state.playbackOrigin, state.current != null)) {
-                                model.openPlaybackOrigin()
-                            } else {
-                                actions.closePlayer()
-                            }
-                        },
-                        onOpenQueue = { queueOpen = true },
-                        onOpenTimer = { timerOpen = true },
-                        // K 歌整页盖在上面时播放页也算被挡住：不进环境模式、不抢焦点，否则遥控器的上键落到底下切了歌
-                        sheetOpen = queueOpen || timerOpen || state.qualityPicker.open ||
-                            karaokeVisible || com.github.mytv.music.ui.karaoke.KaraokeUi.sheetOpen,
-                        covered = karaokeVisible,
-                        lyricsRequest = lyricsRequest,
-                        onLyricsRequestHandled = model::consumeLyricsView,
+                    Box(Modifier.sharedNowPlayingSheet().fillMaxSize()) {
+                        PlayerScreen(
+                            state = state,
+                            position = position,
+                            favorites = favorites,
+                            sleep = sleep,
+                            actions = actions,
+                            // 电视在榜单 / 歌单首页用「播放全部」直接开播时，队列的来源详情页从没入过栈：
+                            // 收起播放页就回到那一页并定位当前歌曲（手机迷你播放器右滑的同一套），
+                            // 不然只能回首页，还得重新选一次榜单 / 歌单。详情页已经在栈顶时照常原地收起。
+                            onClose = {
+                                // 只有这两个首页有「直接起播整张榜单 / 歌单」的入口
+                                val atTabRoot = route == TopTab.Charts.route || route == TopTab.Playlists.route
+                                if (tvPlayerBackToOrigin(window.isTv, atTabRoot, state.playbackOrigin, state.current != null)) {
+                                    model.openPlaybackOrigin()
+                                } else {
+                                    actions.closePlayer()
+                                }
+                            },
+                            onOpenQueue = { queueOpen = true },
+                            onOpenTimer = { timerOpen = true },
+                            // K 歌整页盖在上面时播放页也算被挡住：不进环境模式、不抢焦点，否则遥控器的上键落到底下切了歌
+                            sheetOpen = queueOpen || timerOpen || state.qualityPicker.open ||
+                                karaokeVisible || com.github.mytv.music.ui.karaoke.KaraokeUi.sheetOpen,
+                            covered = karaokeVisible,
+                            lyricsRequest = lyricsRequest,
+                            onLyricsRequestHandled = model::consumeLyricsView,
                     )
+                    }
                 }
                 }
             }

@@ -7,6 +7,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import com.github.mytv.music.ui.theme.LocalAppearance
@@ -20,6 +21,7 @@ val LocalCoverVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope
 
 const val NowPlayingCoverKey = "now-playing-cover"
 
+const val NowPlayingSheetKey = "now-playing-sheet"
 /**
  * 正在播放的封面在迷你播放器和播放页之间飞过去：从 48dp 的圆角封面变成播放页的形状封面，收起时再飞回来。
  * [clip] 是飞行途中浮层的裁切。播放页的形状封面自己在内容里按形变和旋转做遮罩，浮层画的就是此刻的形状，
@@ -64,3 +66,27 @@ fun Modifier.sharedNowPlayingCover(clip: Shape, visible: Boolean): Modifier {
 /** 与播放页展开同一条空间弹簧（阻尼 0.8，刚度 380）。 */
 @OptIn(ExperimentalSharedTransitionApi::class)
 private val NowPlayingCoverBounds = BoundsTransform { _, _ -> spring(dampingRatio = 0.8f, stiffness = 380f) }
+
+/**
+ * 播放页整页从迷你播放器里长出来：两块玻璃的边界互相变形，封面仍由 [sharedNowPlayingCover] 在两块之间飞。
+ * 两侧内容都按最终尺寸和位置排好，只让变形的边界去裁它，不跟着缩放。
+ * 没有作用域或打开了减少动画时不做。
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+fun Modifier.sharedNowPlayingSheet(): Modifier {
+    val shared = LocalSharedTransitionScope.current ?: return this
+    val visibility = LocalCoverVisibilityScope.current ?: return this
+    if (LocalAppearance.current.reduceMotion) return this
+    return with(shared) {
+        this@sharedNowPlayingSheet
+            .sharedBounds(
+                rememberSharedContentState(NowPlayingSheetKey),
+                animatedVisibilityScope = visibility,
+                resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds,
+                clipInOverlayDuringTransition = OverlayClip(RectangleShape),
+            )
+            .skipToLookaheadSize()
+            .skipToLookaheadPosition()
+    }
+}

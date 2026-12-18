@@ -77,6 +77,9 @@ import androidx.compose.ui.unit.dp
 import com.github.mytv.music.playback.SleepTimerState
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.theme.GlassVariant
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -392,18 +395,22 @@ private class AccentFocusNode(
 /**
  * 播放页的浮动工具栏：surfaceContainerHigh 84% 的胶囊、柔和阴影，里面放 48dp 的项。
  * 手机高 60，平板 56；项由调用方按顺序放（歌词、队列、定时、音源、更多）。
+ * [glass] 时底色换成 Clear 玻璃，透出流光背景和封面。
  */
 @Composable
 fun PlayerToolbar(
     modifier: Modifier = Modifier,
     height: Dp = 60.dp,
+    glass: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     HorizontalFloatingToolbar(
         expanded = true,
-        modifier = modifier.height(height),
+        modifier = modifier.height(height).then(
+            if (glass) Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current) else Modifier,
+        ),
         colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-            toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f),
+            toolbarContainerColor = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f),
             toolbarContentColor = MaterialTheme.colorScheme.onSurface,
         ),
         contentPadding = PaddingValues(horizontal = 6.dp),

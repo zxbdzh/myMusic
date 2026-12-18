@@ -91,6 +91,11 @@ import com.github.mytv.music.ui.player.stage.LyricStage
 import com.github.mytv.music.ui.player.stage.StageBinding
 import com.github.mytv.music.ui.player.stage.StageInsets
 import com.github.mytv.music.ui.theme.LocalAppearance
+import androidx.compose.foundation.shape.CircleShape
+import com.github.mytv.music.ui.theme.GlassVariant
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
+import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
 
 /**
@@ -256,13 +261,15 @@ internal fun PhonePlayer(
                     onDoubleTap = onFavoriteBurst,
                     sharedElement = true,
                     // 歌词页左上角的小圆就是“回到封面”按钮；图层缩放后点按范围也跟着缩到小圆
-                    modifier = if (lyricsMode) {
-                        Modifier
-                            .clickable(interactionSource = null, indication = null, role = Role.Button) { onLyricsMode(false) }
-                            .semantics { contentDescription = "回到封面" }
-                    } else {
-                        Modifier
-                    },
+                    modifier = (LocalPlayerHaze.current?.let { Modifier.hazeSource(it) } ?: Modifier).then(
+                        if (lyricsMode) {
+                            Modifier
+                                .clickable(interactionSource = null, indication = null, role = Role.Button) { onLyricsMode(false) }
+                                .semantics { contentDescription = "回到封面" }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 )
             },
         ),
@@ -300,12 +307,12 @@ private fun PhoneTopBar(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface) }
+            IconButton(onClick = onClose, modifier = Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current)) { Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface) }
             // 顶部始终是音源；定时只在工具栏里显示剩余时间
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 SourcePill(song, sourceProvider, sourceDetail, playbackMode, onOpenSource)
             }
-            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
+            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist, glass = true)
         }
     }
 }
@@ -334,13 +341,13 @@ private fun PhoneShortTopBar(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface) }
+            IconButton(onClick = onClose, modifier = Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current)) { Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface) }
             Spacer(Modifier.weight(1f))
             ToolbarLyricsButton(on = false, onToggle = onLyricsMode)
             ToolbarQueueButton(onOpenQueue)
             ToolbarSleepButton(sleep, onOpenTimer)
             com.github.mytv.music.ui.karaoke.ToolbarVocalButton(compact = true)
-            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
+            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist, glass = true)
         }
     }
 }
@@ -626,7 +633,7 @@ private fun PhoneControls(
                 size = if (short) TransportGroupSize.Compact else TransportGroupSize.Phone,
             )
             if (!short) {
-                PlayerToolbar(Modifier.padding(top = 18.dp)) {
+                PlayerToolbar(Modifier.padding(top = 18.dp), glass = true) {
                     ToolbarLyricsButton(on = false, onToggle = onLyricsMode)
                     ToolbarQueueButton(onOpenQueue)
                     ToolbarSleepButton(sleep, onOpenTimer)

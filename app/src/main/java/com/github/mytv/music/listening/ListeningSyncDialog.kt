@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.ui.MusicViewModel
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.components.AppAlertDialog
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -36,7 +37,7 @@ internal fun ListeningSyncDialog(model: MusicViewModel, connect: () -> Unit, clo
     val state by engine.state.collectAsState()
     val sync by model.syncState.collectAsState()
     val history = model.listeningHistory
-    AlertDialog(onDismissRequest = close, title = { Text("听书进度同步") },
+    AppAlertDialog(onDismissRequest = close, title = { Text("听书进度同步") },
         confirmButton = { TextButton(close, Modifier.tvFocusRing()) { Text("关闭") } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -49,6 +49,8 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
 import com.github.mytv.music.ui.components.AppAlertDialog
+import com.github.mytv.music.ui.components.AppSnackbar
+import com.github.mytv.music.ui.components.AppSnackbarHost
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,11 +64,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarData
-import androidx.compose.material3.SnackbarDefaults
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -433,12 +432,12 @@ internal fun AnimationSheet(
                 onSave = save,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (dirty) SAVE_BAR_HEIGHT else 0.dp)) { data ->
+            AppSnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = if (dirty) SAVE_BAR_HEIGHT else 0.dp)) { data ->
                 val label = data.visuals.actionLabel
                 if (tv && label != null) {
                     TvUndoSnackbar(data, label) { undoFocused = it }
                 } else {
-                    Snackbar(data)
+                    AppSnackbar(data)
                 }
             }
         }
@@ -1008,7 +1007,7 @@ private fun ModeCard(
 @Composable
 private fun TvUndoSnackbar(data: SnackbarData, label: String, onFocused: (Boolean) -> Unit) {
     val actionFocus = remember { FocusRequester() }
-    Snackbar(
+    AppSnackbar(
         modifier = Modifier.padding(12.dp),
         action = {
             TextButton(
@@ -1022,7 +1021,7 @@ private fun TvUndoSnackbar(data: SnackbarData, label: String, onFocused: (Boolea
                         true
                     }
                     .tvFocusRing(RoundedCornerShape(20.dp)),
-                colors = ButtonDefaults.textButtonColors(contentColor = SnackbarDefaults.actionColor),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
             ) { Text(label) }
         },
     ) { Text(data.visuals.message) }

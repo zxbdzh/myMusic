@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -16,11 +15,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.github.mytv.music.ui.components.AppSnackbar
 
 @Composable
 internal fun AiClassificationProgress(titles: Collection<String>) {
     if (titles.isEmpty()) return
-    Snackbar(
+    AppSnackbar(
         Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
@@ -30,7 +30,7 @@ internal fun AiClassificationProgress(titles: Collection<String>) {
         ) {
             CircularProgressIndicator(
                 modifier = Modifier.size(18.dp),
-                color = MaterialTheme.colorScheme.inversePrimary,
+                color = MaterialTheme.colorScheme.primary,
                 strokeWidth = 2.dp,
             )
             Text(

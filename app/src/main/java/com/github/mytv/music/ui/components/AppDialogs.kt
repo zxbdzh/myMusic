@@ -4,9 +4,16 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MenuDefaults
@@ -106,6 +113,63 @@ fun AppDropdownMenu(
         tonalElevation = tonalElevation,
         shadowElevation = shadowElevation,
         border = border,
+        content = content,
+    )
+}
+
+
+private val SnackbarShape = RoundedCornerShape(24.dp)
+
+/**
+ * 提示条也是功能层浮层，统一走玻璃。
+ * 底色从 M3 的反色改回主题色：浅色主题下玻璃是浅的，反色的白字会糊在上面。
+ */
+@Composable
+private fun Modifier.snackbarGlass(): Modifier {
+    val glass = LocalPlayerHaze.current ?: LocalHazeState.current
+    val base = MaterialTheme.colorScheme.surfaceContainer
+    return liquidGlass(SnackbarShape, state = glass, fallback = base)
+        // 提示条常压在列表文字上，着色器的折射会把下面的字翻出来叠在提示文字上，再垫一层底色压住
+        .background(base.copy(alpha = 0.45f), SnackbarShape)
+}
+
+@Composable
+fun AppSnackbarHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+    snackbar: @Composable (SnackbarData) -> Unit = { AppSnackbar(it) },
+) {
+    SnackbarHost(hostState, modifier, snackbar)
+}
+
+@Composable
+fun AppSnackbar(snackbarData: SnackbarData, modifier: Modifier = Modifier) {
+    Snackbar(
+        snackbarData = snackbarData,
+        modifier = modifier.snackbarGlass(),
+        shape = SnackbarShape,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        actionColor = MaterialTheme.colorScheme.primary,
+        actionContentColor = MaterialTheme.colorScheme.primary,
+        dismissActionContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+fun AppSnackbar(
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Snackbar(
+        modifier = modifier.snackbarGlass(),
+        action = action,
+        shape = SnackbarShape,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        actionContentColor = MaterialTheme.colorScheme.primary,
+        dismissActionContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         content = content,
     )
 }

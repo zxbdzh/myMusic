@@ -21,6 +21,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.github.mytv.music.BuildConfig
 import com.github.mytv.music.ui.MusicViewModel
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.components.AppAlertDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -60,7 +61,7 @@ internal fun ListeningAccount(model: MusicViewModel, close: () -> Unit) {
         }
     }
     if (model.listeningHistory.signedIn) {
-        AlertDialog(onDismissRequest = close, title = { Text(model.listeningHistory.name) },
+        AppAlertDialog(onDismissRequest = close, title = { Text(model.listeningHistory.name) },
             text = { Text(warning.ifBlank { "退出后切回游客，保留此账号的收听记录。" }) },
             confirmButton = { TextButton({ change("") }, enabled = !busy) { Text("退出登录") } },
             dismissButton = { TextButton(close) { Text("取消") } })
@@ -184,7 +185,7 @@ internal fun ReviewDialog(model: MusicViewModel, id: String, dismiss: () -> Unit
             finally { busy = false }
         }
     }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("书评") },
+    AppAlertDialog(onDismissRequest = dismiss, title = { Text("书评") },
         confirmButton = { TextButton(dismiss) { Text("关闭") } },
         text = {
             Column {

@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import com.github.mytv.music.ui.components.AppAlertDialog
+import com.github.mytv.music.ui.components.AppSnackbarHost
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1430,7 +1431,7 @@ fun PlaylistPickerSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    snackbar?.let { androidx.compose.material3.SnackbarHost(it, Modifier.align(Alignment.BottomCenter)) }
+                    snackbar?.let { AppSnackbarHost(it, Modifier.align(Alignment.BottomCenter)) }
                 }
             }
         }

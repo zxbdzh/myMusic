@@ -82,17 +82,17 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import com.github.mytv.music.ui.components.AppDropdownMenu
+import com.github.mytv.music.ui.components.AppAlertDialog
+import com.github.mytv.music.ui.components.AppSnackbarHost
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -766,7 +766,7 @@ private fun ShareLyricsScreen(
                 }
                 ShareLayout.Tabletop -> TabletopBody(tabletopSplit!!, ::requestClose, onRandom, buttons, isTv, preview, options)
             }
-            SnackbarHost(
+            AppSnackbarHost(
                 snackbar,
                 when (layout) {
                     ShareLayout.Phone -> Modifier.align(Alignment.BottomCenter).padding(bottom = 92.dp)
@@ -779,7 +779,7 @@ private fun ShareLyricsScreen(
 
     if (exitPrompt) {
         val transferable = publish.transferable
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { exitPrompt = false },
             title = { Text(if (transferable) "还在准备分享卡片" else "服务端还在处理") },
             text = {
@@ -804,7 +804,7 @@ private fun ShareLyricsScreen(
     }
 
     if (confirmMetered) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { confirmMetered = false },
             title = { Text("使用移动网络上传？") },
             text = {

@@ -66,6 +66,7 @@ import com.github.mytv.music.ui.MusicUiState
 import com.github.mytv.music.ui.Cover
 import com.github.mytv.music.ui.charts.TvDefaultFocus
 import com.github.mytv.music.ui.components.AdaptiveSheet
+import com.github.mytv.music.ui.components.AppSnackbarHost
 import com.github.mytv.music.ui.local.LocalSongBadge
 import com.github.mytv.music.ui.local.LocalUnplayableSheets
 import com.github.mytv.music.ui.local.localSubtitle
@@ -85,7 +86,6 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.CompositionLocalProvider
@@ -442,7 +442,7 @@ fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit
                 queueEntry(head + index, song, animation)
             }
         }
-        SnackbarHost(sheetSnackbar, Modifier.align(Alignment.BottomCenter))
+        AppSnackbarHost(sheetSnackbar, Modifier.align(Alignment.BottomCenter))
         }
         }
     }

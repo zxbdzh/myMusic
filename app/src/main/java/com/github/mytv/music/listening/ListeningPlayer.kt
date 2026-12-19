@@ -15,6 +15,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.ui.*
 import com.github.mytv.music.ui.components.LocalAppWindow
+import com.github.mytv.music.ui.components.AppAlertDialog
 import com.github.mytv.music.ui.player.PlaybackSpeedDialog
 import com.github.mytv.music.playback.PlaybackSpeed
 import com.github.mytv.music.ui.player.PlayerSpeedEntry
@@ -38,7 +39,7 @@ internal fun ChapterDialog(state: MusicUiState, actions: MusicActions, dismiss: 
     val index = state.queue.indexOfFirst { it.key == state.current?.key }.coerceAtLeast(0)
     val list = rememberLazyListState(index)
     val entry = remember { FocusRequester() }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("目录 · ${state.queue.size} 章") },
+    AppAlertDialog(onDismissRequest = dismiss, title = { Text("目录 · ${state.queue.size} 章") },
         confirmButton = { TextButton(dismiss, Modifier.tvFocusRing()) { Text("关闭") } },
         text = {
             com.github.mytv.music.ui.charts.TvDefaultFocus(entry)
@@ -77,7 +78,7 @@ internal fun ListeningPlayer(
     when (panel) {
         "reviews" -> ReviewDialog(model, song.albumId) { panel = "" }
         "speed" -> PlaybackSpeedDialog(PlayerSpeedEntry(state.playbackSpeed) { actions.setPlaybackSpeed(it) }) { panel = "" }
-        "tone" -> AlertDialog(onDismissRequest = { panel = "" }, title = { Text("本书音色") },
+        "tone" -> AppAlertDialog(onDismissRequest = { panel = "" }, title = { Text("本书音色") },
             confirmButton = { TextButton({ panel = "" }, Modifier.tvFocusRing()) { Text("关闭") } },
             text = {
                 RequestPanel(song.albumId, load = { model.fanqie.call("detail", "id" to song.albumId) }) { detail ->

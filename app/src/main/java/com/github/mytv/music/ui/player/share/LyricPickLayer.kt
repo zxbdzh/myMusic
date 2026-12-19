@@ -37,7 +37,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,6 +66,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.mytv.music.ui.components.LocalAppWindow
+import com.github.mytv.music.ui.components.AppSnackbarHost
 import com.github.mytv.music.ui.components.Posture
 import com.github.mytv.music.ui.player.playerFoldSplit
 import com.github.mytv.music.ui.player.rememberSystemAnimationsOff
@@ -145,7 +145,7 @@ internal fun LyricPickLayer(
                         }
                     }
                     if (!wide) PickHint(Modifier.align(Alignment.BottomCenter).padding(bottom = 28.dp))
-                    SnackbarHost(
+                    AppSnackbarHost(
                         snackbar,
                         if (wide) {
                             Modifier.align(Alignment.BottomEnd).padding(16.dp).widthIn(max = 320.dp)

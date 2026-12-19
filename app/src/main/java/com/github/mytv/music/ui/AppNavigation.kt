@@ -48,7 +48,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
@@ -104,6 +103,7 @@ import com.github.mytv.music.ui.adaptive.TabletNavRail
 import com.github.mytv.music.ui.adaptive.phoneOverlayHeight
 import com.github.mytv.music.ui.charts.discoverRoutes
 import com.github.mytv.music.ui.components.LocalAppSnackbar
+import com.github.mytv.music.ui.components.AppSnackbarHost
 import com.github.mytv.music.ui.components.LocalSongSwipeEnv
 import com.github.mytv.music.ui.components.LocalSwipeNotifier
 import com.github.mytv.music.ui.components.SongSwipeEnv
@@ -729,7 +729,7 @@ fun MyMusicApp(model: MusicViewModel) {
                 ),
             ) {
                 AiClassificationProgress(aiClassifying.values)
-                SnackbarHost(snackbar)
+                AppSnackbarHost(snackbar)
             }
         }
         }

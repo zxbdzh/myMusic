@@ -146,10 +146,13 @@ import com.github.mytv.music.ui.poster.PosterWallBottomChrome
 import com.github.mytv.music.ui.poster.PosterWallScreen
 import com.github.mytv.music.ui.search.searchRoutes
 import com.github.mytv.music.ui.settings.settingsRoutes
+import com.github.mytv.music.ui.theme.LocalBlurPolicy
+import com.github.mytv.music.ui.theme.LocalGlassTilt
 import com.github.mytv.music.ui.theme.LocalHazeState
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import com.github.mytv.music.ui.theme.PlayerTheme
+import com.github.mytv.music.ui.theme.rememberGlassTilt
 import com.github.mytv.music.ui.tv.TvNavRail
 import com.github.mytv.music.widget.SearchRequest
 import com.github.mytv.music.widget.WidgetTarget
@@ -592,11 +595,15 @@ fun MyMusicApp(model: MusicViewModel) {
         value = withContext(Dispatchers.IO) { LyricFonts.resolve(context, state.lyricFonts) }
     }
 
+    // 玻璃高光跟着设备倾斜走；电视没有传感器，关掉模糊或减少动画时也不动
+    val glassTilt = rememberGlassTilt(enabled = !window.isTv && LocalBlurPolicy.current.enabled && !state.appearance.reduceMotion)
+
     CompositionLocalProvider(
         LocalListeningAvailable provides model.fanqie.available,
         LocalAppWindow provides window,
         LocalLyricFont provides lyricFont,
         LocalHazeState provides hazeState,
+        LocalGlassTilt provides glassTilt,
         LocalAppSnackbar provides snackbar,
         // 电视不滑：不给环境，整套滑动代码不进组合
         LocalSongSwipeEnv provides if (window.isTv) null else swipeEnv,

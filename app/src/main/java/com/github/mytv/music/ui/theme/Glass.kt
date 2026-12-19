@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -65,7 +66,7 @@ fun Modifier.liquidGlass(
     val policy = LocalBlurPolicy.current
     if (state == null || !policy.enabled) {
         // 没有模糊源或模糊不可用：静态玻璃，同一套色调加高光边和很轻的内明暗，底色接近不透明
-        // shortcut: 静态玻璃（电视、关掉模糊、没有模糊源）没有按压放大；需要时在静态分支里按 interactionSource 接 scale。
+        // shortcut: 静态玻璃（电视、关掉模糊、没有模糊源）没有按压放大和高光倾斜；需要时在静态分支里按 interactionSource 和倾斜补上。
         val a = alpha()
         val onSurface = MaterialTheme.colorScheme.onSurface
         val dark = onSurface.luminance() > 0.5f
@@ -93,6 +94,7 @@ fun Modifier.liquidGlass(
             )
     }
     val reduceMotion = LocalAppearance.current.reduceMotion
+    val tilt = LocalGlassTilt.current
     val highContrast = LocalAppearance.current.highContrast
     val shapeState = rememberUpdatedState(shape)
     val alphaState = rememberUpdatedState(alpha)
@@ -145,6 +147,8 @@ fun Modifier.liquidGlass(
                 else -> {}
             }
             alpha(alphaState.value())
+            // 高光跟着设备倾斜走；样式块在绘制阶段解析，读 State 不触发重组
+            lightPosition(BiasAlignment(tilt.value.x, tilt.value.y))
         }
         if (reduceMotion || pressedScale == 1f) base else base.then { pressed { scale(pressedScale) } }
     }

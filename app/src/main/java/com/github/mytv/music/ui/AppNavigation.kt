@@ -136,10 +136,12 @@ import com.github.mytv.music.ui.poster.PosterWallScreen
 import com.github.mytv.music.ui.search.searchRoutes
 import com.github.mytv.music.ui.settings.settingsRoutes
 import com.github.mytv.music.ui.theme.LocalHazeState
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.PlayerTheme
 import com.github.mytv.music.ui.tv.TvNavRail
 import com.github.mytv.music.widget.SearchRequest
 import com.github.mytv.music.widget.WidgetTarget
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 
@@ -229,6 +231,8 @@ fun MyMusicApp(model: MusicViewModel) {
     // 播放页打开时它自己上报底部控件区的高度，更新胶囊读它让开
     val playerChrome = remember { PlayerBottomChrome() }
     val hazeState = rememberHazeState()
+    // 播放页的模糊来源：播放页里的次要控件和盖在它上面的面板共用
+    val playerHaze = remember { HazeState() }
     val pageChrome = remember { PageChromeScheme() }
     val selectionChrome = remember { SelectionChrome() }
     // 启动页只在建图时定一次；记住的是用户选的那个，切走的tab由返回栈同步
@@ -668,7 +672,7 @@ fun MyMusicApp(model: MusicViewModel) {
                     playerComposed.value = true
                     onDispose { playerComposed.value = false }
                 }
-                CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
+                CompositionLocalProvider(LocalCoverVisibilityScope provides this, LocalPlayerHaze provides playerHaze) {
                 PlayerTheme {
                     Box(Modifier.sharedNowPlayingSheet().fillMaxSize()) {
                         PlayerScreen(
@@ -729,6 +733,8 @@ fun MyMusicApp(model: MusicViewModel) {
         }
         }
 
+        // 播放页在最上面时，这一片面板的玻璃模糊的是播放页的流光背景；否则模糊的是下面的页面
+        CompositionLocalProvider(LocalPlayerHaze provides playerHaze.takeIf { playerVisible && !posterVisible && !karaokeVisible }) {
         if (queueOpen) {
             PlayerTheme {
                 if (state.current?.source == "fanqie") com.github.mytv.music.listening.ChapterDialog(state, actions) { queueOpen = false }
@@ -788,6 +794,7 @@ fun MyMusicApp(model: MusicViewModel) {
         if (state.sourcePickerTrack != null) {
             // 从播放页、海报墙打开时沿用它们的深色配色
             if (covered) PlayerTheme { SourcePickerSheet(state, actions) } else SourcePickerSheet(state, actions)
+        }
         }
         state.mergeTrack?.let { track ->
             val candidates = remember(search.aggregateGroups, state.canonicalQueue, track.id) {

@@ -3,6 +3,7 @@ package com.github.mytv.music.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
@@ -20,6 +21,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
 
+import com.github.mytv.music.ui.theme.LocalHazeState
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 /** Dialog / Popup 是独立窗口，主窗口根节点的点按检测覆盖不到，统一在各自内容容器上补一层。 */
 @Composable
 fun AppAlertDialog(
@@ -38,16 +42,20 @@ fun AppAlertDialog(
     tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
     properties: DialogProperties = DialogProperties(),
 ) {
+    // 弹窗底色改成透明，玻璃垫在它下面；模糊关掉时玻璃自己退回 containerColor
+    val glass = LocalPlayerHaze.current ?: LocalHazeState.current
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,
-        modifier = modifier.appTapHaptics(),
+        modifier = modifier.appTapHaptics().then(
+            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor) else Modifier
+        ),
         dismissButton = dismissButton,
         icon = icon,
         title = title,
         text = text,
         shape = shape,
-        containerColor = containerColor,
+        containerColor = Color.Transparent,
         iconContentColor = iconContentColor,
         titleContentColor = titleContentColor,
         textContentColor = textContentColor,
@@ -82,15 +90,19 @@ fun AppDropdownMenu(
     border: BorderStroke? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // 同上：菜单底色改成透明，玻璃垫在它下面
+    val glass = LocalPlayerHaze.current ?: LocalHazeState.current
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = modifier.appTapHaptics(),
+        modifier = modifier.appTapHaptics().then(
+            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor) else Modifier
+        ),
         offset = offset,
         scrollState = scrollState,
         properties = properties,
         shape = shape,
-        containerColor = containerColor,
+        containerColor = Color.Transparent,
         tonalElevation = tonalElevation,
         shadowElevation = shadowElevation,
         border = border,

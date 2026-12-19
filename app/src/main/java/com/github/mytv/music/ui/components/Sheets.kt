@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +58,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.Modifier
@@ -77,6 +79,9 @@ import com.github.mytv.music.ui.adaptive.DialogFoldAnchor
 import com.github.mytv.music.ui.adaptive.dialogFoldAnchor
 import com.github.mytv.music.ui.adaptive.rememberDialogFoldSplit
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.LocalHazeState
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -139,6 +144,8 @@ fun AdaptiveSheet(
 ) {
     val window = LocalAppWindow.current
     val guard = rememberUpdatedState(dismissGuard)
+    // 面板底色是 Regular 玻璃：模糊的是面板后面那一页；播放页在最上面时取播放页自己的流光背景
+    val glassState = LocalPlayerHaze.current ?: LocalHazeState.current
     if (window.isPhone) {
         // 按钮刚点过：面板从按钮的位置长出来，不从底部滑上来；平板、电视分支不用，但也在这里取走
         val origin = remember { SheetOrigin.take() }
@@ -170,6 +177,8 @@ fun AdaptiveSheet(
         val grow = remember { Animatable(0f) }
         var pivot by remember { mutableStateOf(Offset.Zero) }
         LaunchedEffect(growing) { if (growing) grow.animateTo(1f, spring(dampingRatio = 0.8f, stiffness = 380f)) }
+        val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        val sheetColor = MaterialTheme.colorScheme.surfaceContainerLow
         val currentDismiss = rememberUpdatedState(onDismiss)
         val close: () -> Unit = remember(sheetState, scope) {
             { scope.launch { sheetState.hide() }.invokeOnCompletion { if (!sheetState.isVisible) currentDismiss.value() } }
@@ -178,7 +187,7 @@ fun AdaptiveSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
             // 整块面板连同底色以按钮为中心放大：先按面板自己的位置换算出按钮的相对坐标，再缩放加平移让那一点不动
-            modifier = if (growing) {
+            modifier = (if (growing) {
                 Modifier
                     .onGloballyPositioned { pivot = origin!! - it.boundsInWindow().topLeft }
                     .graphicsLayer {
@@ -192,15 +201,25 @@ fun AdaptiveSheet(
                     }
             } else {
                 Modifier
-            },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            }),
+            shape = sheetShape,
+            // 底色由内容里的玻璃层画；模糊关掉时玻璃自己退回 sheetColor
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            // 面板自带的手柄在玻璃外面，那一条会是透明的；关掉后在玻璃里面自己画一个
+            dragHandle = null,
             scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha),
         ) {
             // 返回键：比面板自带的返回处理注册得晚，先拿到；不依赖面板的返回键会不会问 confirmValueChange
             BackHandler(enabled = dismissGuard?.blocked() == true) { guard.value?.onBlocked() }
-            Column(Modifier.fillMaxWidth().appTapHaptics().padding(bottom = 16.dp)) {
-                SheetHeader(title, subtitle, subtitleProvider, null)
-                CompositionLocalProvider(LocalSheetClose provides close) { content() }
+            // 玻璃挂在面板内容里而不是面板本体上：本体上排在位移前面，玻璃会画在没位移的位置并把内容裁掉
+            Box(Modifier.fillMaxWidth()) {
+                Box(Modifier.matchParentSize().liquidGlass(sheetShape, state = glassState, fallback = sheetColor))
+                Column(Modifier.fillMaxWidth().appTapHaptics().padding(bottom = 16.dp)) {
+                    BottomSheetDefaults.DragHandle(Modifier.align(Alignment.CenterHorizontally).clickable { close() })
+                    SheetHeader(title, subtitle, subtitleProvider, null)
+                    CompositionLocalProvider(LocalSheetClose provides close) { content() }
+                }
             }
         }
         return
@@ -308,6 +327,8 @@ fun AdaptiveSheet(
                     topScreen != null -> Modifier.statusBarsPadding().padding(12.dp)
                     else -> Modifier.statusBarsPadding().navigationBarsPadding().padding(12.dp)
                 }
+                val panelShape = if (tv) RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp) else RoundedCornerShape(28.dp)
+                val panelColor = if (tv) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow
                 Surface(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -317,9 +338,12 @@ fun AdaptiveSheet(
                         .graphicsLayer {
                             alpha = 1f - backProgress
                             translationX = size.width * 0.6f * backProgress * toward
-                        },
-                    shape = if (tv) RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp) else RoundedCornerShape(28.dp),
-                    color = if (tv) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                        }
+                        // 平板的侧边面板和手机底部面板一样是玻璃；电视保持不透明
+                        .then(if (tv) Modifier else Modifier.liquidGlass(panelShape, state = glassState, fallback = panelColor)),
+                    shape = panelShape,
+                    color = if (tv) panelColor else Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     shadowElevation = 6.dp,
                 ) {
                     Column(Modifier.fillMaxSize().padding(top = if (tv) 36.dp else 16.dp, bottom = 16.dp)) {

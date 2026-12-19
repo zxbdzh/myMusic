@@ -272,7 +272,7 @@ fun PlayerScreen(
     }
     val pulse = rememberBackdropPulse()
     // 播放页自己的模糊来源：流光背景和封面。压在上面的次要控件从这里取背景
-    val playerHaze = remember { HazeState() }
+    val playerHaze = LocalPlayerHaze.current ?: remember { HazeState() }
     val favoriteKeys = remember(favorites) { favorites.mapTo(HashSet()) { it.key } }
     val favorite = remember(favoriteKeys, song.key, state.current, state.currentTrack) {
         isFavoriteForCurrentPlayback(song, state.current, state.currentTrack?.primarySource?.song, favoriteKeys)

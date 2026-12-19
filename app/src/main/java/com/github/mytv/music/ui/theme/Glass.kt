@@ -2,6 +2,7 @@ package com.github.mytv.music.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -11,7 +12,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.blur.materials.HazeMaterials
@@ -58,9 +61,32 @@ fun Modifier.liquidGlass(
     val reduceMotion = LocalAppearance.current.reduceMotion
     val shapeState = rememberUpdatedState(shape)
     val alphaState = rememberUpdatedState(alpha)
-    val style = remember(variant, pressedScale, reduceMotion) {
+    // 库的深浅色预设是 internal，降级底色也只读系统深浅色；播放页和它的面板固定深色主题，
+    // 系统是浅色时白字会糊在浅色玻璃上，所以本地主题和系统不一致时在这里把玻璃掰回来
+    val localDark = MaterialTheme.colorScheme.onSurface.luminance() > 0.5f
+    val systemDark = isSystemInDarkTheme()
+    // 本地主题和系统不一致时底色要够实才托得住字：库的 tint 和降级底色都只读系统深浅色
+    val tintAlpha = 0.75f
+    val style = remember(variant, pressedScale, reduceMotion, localDark, systemDark, fallback) {
         val base = when (variant) {
-            GlassVariant.Regular -> GlassStyle.regular
+            GlassVariant.Regular -> GlassStyle.regular.then {
+                if (localDark != systemDark) {
+                    // 有模糊时 tint 垫在模糊上面；没有模糊时 fallbackColor 才是底色
+                    tint(fallback.copy(alpha = tintAlpha))
+                    fallbackColor(fallback.copy(alpha = tintAlpha))
+                }
+                if (localDark) {
+                    // 按库自己的 regularDark 抄的
+                    specularIntensity(0.38f)
+                    edgeShadow(Color.Black.copy(alpha = 0.32f))
+                    ambientResponse(0.08f)
+                    contrast(-0.31f)
+                    whitePoint(-0.23f)
+                    chromaMultiplier(1.25f)
+                    edgeOutline(Color.Black.copy(alpha = 0.6f), 0.7.dp, topAndBottomStrength = 0.1f)
+                    rimHighlight(0.25f, 1.dp, 0f)
+                }
+            }
             GlassVariant.Clear -> GlassStyle.clear.then { tint(ClearDim) }
         }.then {
             when (val current = shapeState.value) {

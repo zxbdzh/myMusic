@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
@@ -128,6 +129,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.github.mytv.music.data.LyricsBackgroundMode
 import com.github.mytv.music.data.RhythmIntensity
 import com.github.mytv.music.data.SavedSong
@@ -1303,9 +1305,9 @@ internal fun SourcePill(
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 Row(
-                    Modifier.padding(vertical = 8.dp).padding(start = 10.dp, end = 8.dp).clearAndSetSemantics {},
+                    Modifier.padding(8.dp).clearAndSetSemantics {},
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     ProviderIcon(id = song.source, name = provider, size = 18.dp, corner = 5.dp)
                     Text(
@@ -1334,8 +1336,10 @@ internal fun SourcePill(
                 ) {
                     Text(
                         qualityText,
-                        Modifier.widthIn(max = 110.dp),
+                        Modifier.weight(1f, fill = false).widthIn(max = 110.dp),
                         style = MaterialTheme.typography.labelLarge,
+                        // 小屏先缩短码率文字的占宽，保留下拉箭头和完整的格式名。
+                        autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 14.sp, stepSize = 1.sp),
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

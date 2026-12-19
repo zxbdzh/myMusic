@@ -298,6 +298,7 @@ private fun PhoneTopBar(
     IdleGuard(idle, blocked, Modifier.graphicsLayer { this.alpha = alpha() }) {
         Row(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CollapsePlayerButton(onClose)

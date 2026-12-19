@@ -89,16 +89,17 @@ import com.github.mytv.music.ui.player.CoverStage
 import com.github.mytv.music.ui.player.TransportButtonGroup
 import com.github.mytv.music.ui.player.TransportGroupSize
 import com.github.mytv.music.ui.player.sleepLabel
-import com.github.mytv.music.ui.theme.LocalBlurPolicy
 import com.github.mytv.music.ui.theme.PlayerTheme
-import com.github.mytv.music.ui.theme.frosted
+import com.github.mytv.music.ui.theme.liquidGlass
+import dev.chrisbanes.haze.glass.ContinuousRoundedCornerShape
 
 /** 平板导航栏：四个入口在上，设置在底部。FAB 菜单不和导航栏同屏，新建入口改在页面里用 Split button。 */
 @Composable
 fun TabletNavRail(selected: String, onSelect: (String) -> Unit, onSettings: () -> Unit) {
     NavigationRail(
-        modifier = Modifier.fillMaxHeight().width(96.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+        // 导航轨是功能层：和手机导航胶囊一样是玻璃；模糊关掉时退回实底
+        modifier = Modifier.fillMaxHeight().width(96.dp).liquidGlass(RoundedCornerShape(0.dp), fallback = MaterialTheme.colorScheme.surface),
+        containerColor = Color.Transparent,
     ) {
         Spacer(Modifier.height(20.dp))
         com.github.mytv.music.ui.visibleTabs().forEach { tab ->
@@ -130,7 +131,7 @@ val BottomPlayerBarHeight = 88.dp
 internal val BottomPlayerBarSplitMin = 260.dp
 
 /**
- * 840–1199dp：底部播放条，把右侧空间还给内容。
+ * 840–1199dp：悬浮玻璃胶囊播放条，把右侧空间还给内容。
  * [visible] 为 false 时只保留同高占位，不读取进度、不保留波浪/时间观察。
  */
 @Composable
@@ -152,9 +153,9 @@ fun BottomPlayerBar(
         return
     }
     val song = state.current ?: return
-    val blur = LocalBlurPolicy.current.enabled
     val container = MaterialTheme.colorScheme.surfaceContainer
-    // 播放条横跨侧栏右边的整块内容区，折痕要按它自己的位置量（扣掉左右留白后）
+    // 胶囊本体：玻璃挂在内容节点上（排在上下留白之后），所以玻璃画的就是胶囊自己的范围
+    val capsule = Modifier.fillMaxSize().padding(vertical = 12.dp).liquidGlass(ContinuousRoundedCornerShape(20.dp), fallback = container)
     val anchor = rememberFoldAnchor()
     // 只在竖折痕（书本、双竖）上分两段；左段放不下封面、歌名和三个按钮时当没有折痕。
     // 没有折痕时不读 anchor：平板首次摆放后不必为它多重组一次
@@ -163,7 +164,6 @@ fun BottomPlayerBar(
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .frosted(if (blur) container.copy(alpha = 0.85f) else container)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .height(BottomPlayerBarHeight)
             .padding(horizontal = 16.dp)
@@ -234,7 +234,7 @@ fun BottomPlayerBar(
                     seek(Modifier)
                     tail()
                 },
-                modifier = Modifier.fillMaxSize(),
+                modifier = capsule,
             ) { measurables, constraints ->
                 val height = constraints.maxHeight
                 val gap = (if (compact) BottomPlayerBarCompactGap else BottomPlayerBarGap).roundToPx()
@@ -259,7 +259,8 @@ fun BottomPlayerBar(
             val density = LocalDensity.current
             val start = with(density) { split.firstEnd.toDp() }
             val gap = with(density) { (split.secondStart - split.firstEnd).toDp() }
-            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            // 折痕只把内容分成两段，胶囊仍是横跨整条的一整块
+            Row(capsule, verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.width(start), verticalAlignment = Alignment.CenterVertically) {
                     info(Modifier.weight(1f))
                     transport()

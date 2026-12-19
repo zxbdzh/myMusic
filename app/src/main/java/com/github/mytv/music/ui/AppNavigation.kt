@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -137,6 +138,7 @@ import com.github.mytv.music.ui.search.searchRoutes
 import com.github.mytv.music.ui.settings.settingsRoutes
 import com.github.mytv.music.ui.theme.LocalHazeState
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import com.github.mytv.music.ui.theme.PlayerTheme
 import com.github.mytv.music.ui.tv.TvNavRail
 import com.github.mytv.music.widget.SearchRequest
@@ -608,7 +610,7 @@ fun MyMusicApp(model: MusicViewModel) {
                             exit = fadeOut(),
                         ) {
                             ShellChromeTheme(pageChrome) {
-                                selectionDock?.let { SelectionActionDock(it, Modifier.widthIn(max = 560.dp)) }
+                                selectionDock?.let { SelectionActionDock(it, Modifier.widthIn(max = 560.dp).liquidGlass(CircleShape, alpha = { 1f - it.state.backProgress }), glass = true) }
                             }
                         }
                         androidx.compose.animation.AnimatedVisibility(

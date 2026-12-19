@@ -9,8 +9,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,12 +51,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -93,7 +88,6 @@ import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.glassContainer
 import com.github.mytv.music.ui.theme.liquidGlass
 import dev.chrisbanes.haze.glass.ContinuousRoundedCornerShape
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -204,56 +198,21 @@ private fun NavCapsule(
     onExitSelection: (() -> Unit)?,
 ) {
     val shape = ContinuousRoundedCornerShape(percent = 50)
-    val haptic = LocalHapticFeedback.current
     val index = tabs.indexOfFirst { it.route == selected }
     // 按住胶囊左右滑切到相邻标签页（右滑上一个、左滑下一个），到头停住；读屏有同样的自定义操作
-    val switchTab = { step: Int ->
+    val switchTab: (Int) -> Unit = { step ->
         tabs.getOrNull(index + step)?.let {
             onExitSelection?.invoke()
             onSelect(it.route)
         }
     }
-    val currentSwitch by rememberUpdatedState(switchTab)
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = lerp(NavBarHeight, CompactHeight, fraction))
             .liquidGlass(shape)
             .clip(shape)
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    // 先按住不动：提前抬手或先滑走都不算，交给子项当普通点击
-                    val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        while (true) {
-                            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
-                                ?: return@withTimeoutOrNull
-                            if (!change.pressed || (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                                return@withTimeoutOrNull
-                            }
-                        }
-                    }
-                    if (released != null) return@awaitEachGesture
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    var total = 0f
-                    while (true) {
-                        val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        total += change.position.x - change.previousPosition.x
-                        change.consume()
-                        if (abs(total) > 48.dp.toPx()) {
-                            currentSwitch(if (total > 0) -1 else 1)
-                            break
-                        }
-                    }
-                }
-            }
-            .semantics {
-                customActions = listOf(
-                    CustomAccessibilityAction("上一个标签页") { currentSwitch(-1); true },
-                    CustomAccessibilityAction("下一个标签页") { currentSwitch(1); true },
-                )
-            }
+            .holdSwitchTabs(horizontal = true, onSwitch = switchTab)
             .padding(horizontal = PillPadding)
             .selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,

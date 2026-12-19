@@ -2,6 +2,7 @@ package com.github.mytv.music.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -13,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeInput
@@ -28,7 +30,7 @@ import dev.chrisbanes.haze.glass.hazeGlassContainer
 /**
  * 功能层玻璃：导航、迷你播放器、播放页的次要控件。
  * 规则跟 Apple 的一致：只做功能层不进内容层；Regular 用在文字多的地方，Clear 只压在照片上并垫一层暗化；
- * 玻璃本身不染主题色，只透出下面内容的颜色。模糊关闭时退回不透明底色。
+ * 玻璃本身不染主题色，只透出下面内容的颜色。模糊不可用时退回静态玻璃（高光边加接近不透明的底色）。
  */
 enum class GlassVariant { Regular, Clear }
 
@@ -55,8 +57,30 @@ fun Modifier.liquidGlass(
 ): Modifier {
     val policy = LocalBlurPolicy.current
     if (state == null || !policy.enabled) {
-        // 没有模糊时底色自己也要跟着淡
-        return this.background(fallback.copy(alpha = fallback.alpha * alpha()), shape)
+        // 没有模糊源或模糊不可用：静态玻璃，同一套色调加高光边和很轻的内明暗，底色接近不透明
+        val a = alpha()
+        val dark = MaterialTheme.colorScheme.onSurface.luminance() > 0.5f
+        val clear = variant == GlassVariant.Clear
+        val base = if (clear) ClearDim else fallback.copy(alpha = fallback.alpha * 0.97f)
+        val sheen = if (clear) 0.06f else if (dark) 0.07f else 0.10f
+        val shade = if (clear) 0f else if (dark) 0.12f else 0.04f
+        val edgeTop = if (clear) 0.30f else if (dark) 0.26f else 0.60f
+        val edgeBottom = if (clear) 0.35f else if (dark) 0.45f else 0.14f
+        return this
+            .background(base.copy(alpha = base.alpha * a), shape)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.White.fade(sheen, a),
+                    0.45f to Color.Transparent,
+                    1f to Color.Black.fade(shade, a),
+                ),
+                shape,
+            )
+            .border(
+                1.dp,
+                Brush.verticalGradient(0f to Color.White.fade(edgeTop, a), 1f to Color.Black.fade(edgeBottom, a)),
+                shape,
+            )
     }
     val reduceMotion = LocalAppearance.current.reduceMotion
     val shapeState = rememberUpdatedState(shape)
@@ -120,3 +144,6 @@ fun Modifier.liquidGlass(
 @Composable
 fun Modifier.glassContainer(mergeDistance: Dp): Modifier =
     if (LocalBlurPolicy.current.enabled) this.hazeGlassContainer(mergeDistance) else this
+
+/** 静态玻璃的渐变端点色：强度乘 [a]，玻璃淡入淡出时高光边跟着一起淡。 */
+private fun Color.fade(strength: Float, a: Float): Color = copy(alpha = alpha * strength * a)

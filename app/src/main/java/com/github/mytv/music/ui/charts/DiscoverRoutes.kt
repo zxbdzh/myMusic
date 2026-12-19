@@ -31,7 +31,7 @@ fun NavGraphBuilder.discoverRoutes(app: AppNav) {
         }
     }
     composable("charts") {
-        TvExitBackHandler()
+        TvExitBackHandler(app.model)
         CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
         val state by app.model.state.collectAsState()
         val charts by app.model.chartsState.collectAsState()
@@ -57,7 +57,7 @@ fun NavGraphBuilder.discoverRoutes(app: AppNav) {
         }
     }
     composable("playlists") {
-        TvExitBackHandler()
+        TvExitBackHandler(app.model)
         CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
         val state by app.model.state.collectAsState()
         val playlists by app.model.playlistsState.collectAsState()

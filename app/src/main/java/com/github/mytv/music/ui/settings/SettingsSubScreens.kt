@@ -249,8 +249,8 @@ fun AppearanceSettingsScreen(
                     modifier = groupWidth,
                 )
                 SettingsNote(
-                    if (tv) "电视三米开外看着调，调到看得清为止。只放大文字，卡片和列表会跟着长高。"
-                    else "只放大界面文字和歌词，间距、图标尺寸不变。",
+                    if (tv) "电视三米开外看着调，调到看得清为止。只调整文字大小，卡片和列表会跟着变化。"
+                    else "只调整界面文字和歌词大小，间距、图标尺寸不变。",
                 )
             }
         }
@@ -1692,6 +1692,7 @@ private fun AccountRow(
     onResetPrompt: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val triggerFocus = remember { FocusRequester() }
     // 已登录且拿到资料时展示账号卡片：头像、昵称、会员/等级；拿不到资料就保持原来的平台行
     val avatar = profile?.avatar.orEmpty()
     val summary = when {
@@ -1740,7 +1741,7 @@ private fun AccountRow(
                     Box {
                         IconButton(
                             onClick = { menuOpen = true },
-                            modifier = Modifier.tvFocusRing(CircleShape),
+                            modifier = Modifier.focusRequester(triggerFocus).tvFocusRing(CircleShape),
                         ) {
                             Icon(
                                 Icons.Filled.MoreVert,
@@ -1748,7 +1749,7 @@ private fun AccountRow(
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        AppDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        AppDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, restoreFocus = triggerFocus) {
                             DropdownMenuItem(
                                 text = { Text("导入我的歌单…") },
                                 onClick = {
@@ -1911,22 +1912,30 @@ private fun QrLoginBody(
             val url = login?.session?.url.orEmpty()
             when {
                 image.startsWith("data:") -> {
-                    // 平台直接返回的二维码图片：解码放后台线程，放大时用最近邻，保持边缘清晰
-                    val bitmap by produceState<ImageBitmap?>(initialValue = null, image) {
+                    // 平台直接返回的二维码图片：解码放后台线程，放大时用最近邻，保持边缘清晰。
+                    // 解不出来（坏 data URL）不能让方框一直空着，给个错误图标让用户去刷新
+                    val decoded by produceState<Pair<Boolean, ImageBitmap?>>(false to null, image) {
                         value = withContext(Dispatchers.Default) {
-                            runCatching {
+                            val bitmap = runCatching {
                                 val bytes = android.util.Base64.decode(image.substringAfter(','), android.util.Base64.DEFAULT)
                                 android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                             }.getOrNull()
+                            true to bitmap
                         }
                     }
-                    val decoded = bitmap
-                    if (decoded != null) {
-                        androidx.compose.foundation.Image(
-                            decoded,
+                    val (done, bitmap) = decoded
+                    when {
+                        bitmap != null -> androidx.compose.foundation.Image(
+                            bitmap,
                             "登录二维码",
                             Modifier.fillMaxSize(),
                             filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+                        )
+                        done -> Icon(
+                            Icons.Filled.ErrorOutline,
+                            "没有二维码",
+                            Modifier.size(48.dp),
+                            tint = MaterialTheme.colorScheme.error,
                         )
                     }
                 }

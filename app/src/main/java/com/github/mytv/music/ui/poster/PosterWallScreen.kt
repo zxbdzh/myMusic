@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -52,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -83,9 +86,13 @@ import com.github.mytv.music.ui.player.AmbientClock
 import com.github.mytv.music.ui.player.rememberScreenReaderOn
 import com.github.mytv.music.ui.providerName
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.GlassVariant
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import dev.chrisbanes.haze.hazeSource
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -118,6 +125,8 @@ internal fun PosterWallScreen(
     val current = state.current ?: return
     val window = LocalAppWindow.current
     val tv = window.isTv
+    // 墙是浮层玻璃的模糊来源；被播放页盖住时 AppNavigation 不给来源，浮层退回静态玻璃
+    val wallSource = LocalPlayerHaze.current?.let { Modifier.hazeSource(it) } ?: Modifier
     // 海报墙是慢慢逛的，手一直悬在屏幕前点来点去：开着时常亮，别逛到一半熄屏（电视走设置里的开关）
     RequestKeepScreenOn(!tv && active)
     val songs = state.queue
@@ -202,6 +211,7 @@ internal fun PosterWallScreen(
     ) {
         PosterWall(
             state = wall,
+            modifier = wallSource,
             songs = songs,
             currentIndex = currentIndex,
             feed = feed?.let { PosterFeed(it.appending, it.stalled) },
@@ -404,8 +414,14 @@ private val PillHeight = 48.dp
 private val PhonePillTop = 8.dp
 private val PillShape = RoundedCornerShape(24.dp)
 private val ChromeShadow = 6.dp
+
+/**
+ * 海报墙浮层的玻璃：Clear 压在照片上；电视没有模糊来源，只画静态玻璃。
+ */
+@Composable
+internal fun Modifier.posterGlass(shape: CornerBasedShape): Modifier =
+    liquidGlass(shape, GlassVariant.Clear, if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current)
 private const val ChromeFadeMs = 500
-private const val ChromeScrimAlpha = 0.86f
 
 /**
  * 手机 / 平板：胶囊在左上，定位和设置在右下（平板留得更宽）。读屏开着时胶囊下面多一个“以列表浏览”。
@@ -471,9 +487,9 @@ private fun SettingsButton(onSettings: () -> Unit, enabled: Boolean) {
     Surface(
         onClick = onSettings,
         enabled = enabled,
-        modifier = Modifier.size(56.dp).tvFocusRing(RoundedCornerShape(16.dp)),
+        modifier = Modifier.size(56.dp).tvFocusRing(RoundedCornerShape(16.dp)).posterGlass(RoundedCornerShape(16.dp)),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.primaryContainer,
+        color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         shadowElevation = ChromeShadow,
     ) {
@@ -537,9 +553,13 @@ private fun rememberChromeAlpha(wall: PosterWallState): State<Float> {
 @Composable
 private fun WallTitlePill(title: String, subtitle: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.heightIn(min = PillHeight),
+        modifier = modifier
+            .heightIn(min = PillHeight)
+            // 带字的胶囊压在亮色海报上：垫一层底色托住字，玻璃再压在上面
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f), PillShape)
+            .posterGlass(PillShape),
         shape = PillShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = ChromeScrimAlpha),
+        color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = ChromeShadow,
     ) {
@@ -580,7 +600,7 @@ private fun LocateButton(wall: PosterWallState, enabled: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<androidx.compose.ui.graphics.Color>()
     val container by animateColorAsState(
-        if (hot) scheme.primary else scheme.surfaceContainerHigh.copy(alpha = ChromeScrimAlpha),
+        if (hot) scheme.primary else Color.Transparent,
         effects,
         label = "posterLocate",
     )
@@ -588,7 +608,8 @@ private fun LocateButton(wall: PosterWallState, enabled: Boolean) {
     Surface(
         onClick = wall::locate,
         enabled = enabled,
-        modifier = Modifier.size(48.dp).tvFocusRing(CircleShape),
+        // 高亮时整颗钮填主色，底下不用再画玻璃
+        modifier = Modifier.size(48.dp).tvFocusRing(CircleShape).then(if (hot) Modifier else Modifier.posterGlass(CircleShape)),
         shape = CircleShape,
         color = container,
         contentColor = content,

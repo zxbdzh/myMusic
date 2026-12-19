@@ -11,6 +11,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Piano
@@ -51,6 +52,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -85,11 +87,13 @@ import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.sync.KaraokePanelHandlers
 import com.github.mytv.music.playback.karaoke.AccompanimentSource
 import com.github.mytv.music.playback.karaoke.AudioRoutes
+import com.github.mytv.music.playback.karaoke.BleedGuard
 import com.github.mytv.music.playback.karaoke.Karaoke
 import com.github.mytv.music.playback.karaoke.KaraokePrefs
 import com.github.mytv.music.playback.karaoke.KaraokeState
-import com.github.mytv.music.playback.karaoke.LatencyProbe
+import com.github.mytv.music.playback.karaoke.MicCalibration
 import com.github.mytv.music.playback.karaoke.MicEngine
+import com.github.mytv.music.playback.karaoke.OutputReference
 import com.github.mytv.music.playback.karaoke.OutputRoute
 import com.github.mytv.music.playback.karaoke.PitchReference
 import com.github.mytv.music.playback.karaoke.ScoreLevel
@@ -116,7 +120,6 @@ import com.github.mytv.music.ui.player.BackdropScrim
 import com.github.mytv.music.ui.player.LyricsBackdrop
 import com.github.mytv.music.ui.player.PlayerToolbar
 import com.github.mytv.music.ui.player.ToolbarIconButton
-import com.github.mytv.music.ui.player.TransportButtonGroup
 import com.github.mytv.music.ui.player.TransportGroupSize
 import com.github.mytv.music.ui.player.rememberBackdropPulse
 import com.github.mytv.music.ui.player.rememberParsedLyrics
@@ -129,6 +132,8 @@ import com.github.mytv.music.ui.player.stage.isKnown
 import com.github.mytv.music.ui.player.stage.pin
 import com.github.mytv.music.ui.player.stage.rememberAnimationDraft
 import com.github.mytv.music.ui.player.stage.rememberLyricDirector
+import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -136,6 +141,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import dev.chrisbanes.haze.hazeSource
 import kotlin.math.abs
 
 /** 进度跳了这么多（拖进度、切歌）就当重新开始，之前的话筒帧不和新位置混在一起。 */
@@ -171,7 +177,8 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
     val prefs by KaraokePrefs.state.collectAsState()
     RequestKeepScreenOn(true)
 
-    val clock = remember { SongClock() }
+    // 歌曲时间取音频输出端（AudioSink 报的位置，已扣输出延迟），不再只靠播放页 100ms 报一次的进度外推
+    val clock = remember { SongClock((app as? MyMusicApp)?.rhythmAnalyzer?.clock) }
     val audio = remember { StageAudio(app, clock) }
     val session = remember(song.key) { KaraokeSession(song.key) }
     val playing by rememberUpdatedState(state.playing)
@@ -188,6 +195,12 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
     val setAlign: (Int) -> Unit = { value ->
         alignMs = value
         KaraokePrefs.setAlignMs(route.key, value)
+    }
+    // 串音增益也按输出设备记（校准时测）
+    var couplingDb by remember(route) { mutableFloatStateOf(KaraokePrefs.couplingDb(route.key)) }
+    val setCoupling: (Float) -> Unit = { value ->
+        couplingDb = value
+        KaraokePrefs.setCouplingDb(route.key, value)
     }
 
     /** 这首的录音收尾、重开：跳进度时长的存下来，[keepLong] 为 false（重唱）时直接丢。 */
@@ -206,6 +219,8 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
     val onJump by rememberUpdatedState { restartRecorder(keepLong = true) }
 
     LaunchedEffect(clock, session) {
+        // 换了一首：渲染器时间轴上的偏移跟着换，重新估
+        clock.resetOffset()
         snapshotFlow { position.value to playing }.collect { (ms, on) ->
             val predicted = clock.now()
             clock.update(ms, on)
@@ -262,17 +277,28 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
     val lyricMode = lyricDirector.mode(state.lyricStage)
     var animationOpen by remember { mutableStateOf(false) }
     val animationDraft = rememberAnimationDraft(animationOpen, state.lyricStage)
-
-    // 参考音高：人声轨（平台伴奏版或本机分离）就绪才有；实时消人声的人声估计混着乐器，不拿来打分；
-    // 直接放的伴奏版没有人声轨
-    val stemKind = karaoke.active?.takeIf { it != AccompanimentSource.Live && !karaoke.direct }
-    LaunchedEffect(session, stemKind, karaoke.mediaId) {
-        session.notes = emptyList()
-        if (stemKind == null || karaoke.mediaId != song.key) return@LaunchedEffect
-        val stem = Karaoke.currentStem?.takeIf { it.mediaId == song.key } ?: return@LaunchedEffect
-        session.notes = withContext(Dispatchers.Default) {
-            stem.file?.let(PitchReference::cached) ?: PitchReference.extract(stem, stem.file) { !isActive }
+    var guideOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!KaraokePrefs.state.value.guideSeen) {
+            KaraokePrefs.update { it.copy(guideSeen = true) }
+            guideOpen = true
         }
+    }
+
+    // 参考音高：干净人声轨（对上了的平台伴奏版做差、本机分离的人声）就绪才有；实时消人声没有干净人声不出线、不打分；
+    // 直接放的伴奏版自己没有人声轨，本机分离过就借分离的人声。逐帧音高离线提一次、按歌缓存；伴奏换了一版（来源状态变了）重提
+    val stemKind = karaoke.active?.takeIf { it != AccompanimentSource.Live && (!karaoke.direct || Karaoke.currentVocal != null) }
+    LaunchedEffect(session, stemKind, karaoke.mediaId, karaoke.instrumental.state, karaoke.stem.state) {
+        session.contour = null
+        if (stemKind == null || karaoke.mediaId != song.key) return@LaunchedEffect
+        val vocal = Karaoke.currentVocal?.takeIf { it.mediaId == song.key } ?: return@LaunchedEffect
+        session.contour = withContext(Dispatchers.Default) { PitchReference.contour(vocal) { !isActive } }
+    }
+    // 切音符：有逐字歌词按字切，没有按有声段 + 半音变化切；歌词偏移、对唱声部变了只重切
+    LaunchedEffect(session, session.contour, session.lines) {
+        val contour = session.contour
+        val cuts = syllableCuts(session.lines)
+        session.notes = if (contour == null) emptyList() else withContext(Dispatchers.Default) { PitchReference.notes(contour, cuts) }
     }
     LaunchedEffect(session, session.notes, session.lines, prefs.score) {
         session.scorer = if (session.notes.isNotEmpty() && session.lines.isNotEmpty() && prefs.score != ScoreLevel.Off) {
@@ -311,14 +337,38 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
         }
     }
     LaunchedEffect(prefs.micGain) { mic.gain = prefs.micGain }
-    val align by rememberUpdatedState(alignMs)
+
+    // 串音判定：K 歌页开着时接上伴唱处理器送出去的声音当参考，关页时摘掉
+    val reference = remember { OutputReference() }
+    val guard = remember(reference) { BleedGuard(reference) }
+    DisposableEffect(reference) {
+        Karaoke.outputTap = reference
+        onDispose { if (Karaoke.outputTap === reference) Karaoke.outputTap = null }
+    }
+    LaunchedEffect(guard, couplingDb) { guard.couplingDb = couplingDb }
+    LaunchedEffect(guard, karaoke.keyShift) { guard.keyShift = karaoke.keyShift }
+    LaunchedEffect(guard, session.lines) {
+        val own = session.lines.filter { it.own }
+        guard.setSinging(LongArray(own.size) { own[it].startMs }, LongArray(own.size) { own[it].endMs })
+    }
+    // 话筒帧在分析线程上按采集时刻换成歌曲时间（输出端时钟），只扣校准剩下的人声对齐
+    DisposableEffect(mic, clock, guard) {
+        mic.songTime = MicEngine.SongTime { nanos -> if (clock.playing) clock.at(nanos) - audio.alignMs else Long.MIN_VALUE }
+        mic.bleed = guard
+        onDispose {
+            mic.songTime = null
+            mic.bleed = null
+        }
+    }
     LaunchedEffect(mic, session) {
         mic.frames.collect { frame ->
-            if (!clock.playing) return@collect
-            val songMs = clock.at(frame.atNanos) - align
-            session.trail.add(songMs, frame.midi)
+            val songMs = frame.songMs
+            if (!clock.playing || songMs == Long.MIN_VALUE) return@collect
+            // 串音帧不画、不计分
+            val midi = if (frame.bleed) Float.NaN else frame.midi
+            session.trail.add(songMs, midi)
             val scorer = session.scorer ?: return@collect
-            scorer.addFrame(songMs, frame.midi)
+            scorer.addFrame(songMs, midi)
             session.onScored(scorer.completeUpTo(songMs), SystemClock.uptimeMillis())
         }
     }
@@ -450,7 +500,9 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
     val measure: () -> Unit = measure@{
         if (audio.measuring) return@measure
         if (route != OutputRoute.Speaker) {
-            setAlign(LatencyProbe.HEADPHONE_ESTIMATE_MS)
+            // 耳机：输入输出两头都按系统给的时延算，残差归零；也不会串音
+            setAlign(0)
+            setCoupling(KaraokePrefs.NO_COUPLING_DB)
             return@measure
         }
         if (!granted) {
@@ -467,9 +519,12 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
                 val wasPlaying = playing
                 if (wasPlaying) actions.transport("play")
                 delay(400)
-                val measured = LatencyProbe.measure(mic)
+                // 外放：放 440 Hz 校准音量剩余延迟，再放一段伴奏样声量串音耦合
+                val measured = MicCalibration.run(mic)
                 if (wasPlaying) actions.transport("play")
-                if (measured != null) setAlign(measured) else measureFailed = true
+                val latency = measured?.latencyMs
+                if (latency != null) setAlign(latency) else measureFailed = true
+                measured?.couplingDb?.let(setCoupling)
             } finally {
                 audio.measuring = false
             }
@@ -500,7 +555,7 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
             }
         }
     }
-    BackHandler(enabled = result == null && editing == null, onBack = if (window.isTv) tvBack else exit)
+    BackHandler(enabled = result == null && editing == null && !guideOpen, onBack = if (window.isTv) tvBack else exit)
 
     val index = state.queue.indexOfFirst { it.key == song.key }
     val next = if (index >= 0 && !state.shuffle) state.queue.getOrNull(index + 1) else null
@@ -516,6 +571,7 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
         recording = audio.recordOn,
         next = next,
         queued = queued,
+        onGuide = { guideOpen = true },
         onExit = exit,
         onRestart = {
             actions.seek(0)
@@ -571,13 +627,16 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
         null
     }
 
+    val appearance = LocalAppearance.current
+    val effWidth = window.widthDp * 100f / appearance.interfaceScale.coerceAtLeast(50)
+    val effHeight = window.heightDp * 100f / appearance.interfaceScale.coerceAtLeast(50)
     val tabletop = window.posture == Posture.Tabletop
-    val book = window.posture == Posture.Book && window.widthDp >= 600
+    val book = window.posture == Posture.Book && window.widthDp >= 600 && effWidth >= 600f
     val layout = when {
         tabletop -> StageLayout.Tabletop
         book -> StageLayout.Book
-        window.widthDp >= 840 && window.heightDp >= 480 -> StageLayout.Tablet
-        window.widthDp > window.heightDp -> StageLayout.Landscape
+        effWidth >= 840f && effHeight >= 480f -> StageLayout.Tablet
+        effWidth > effHeight -> StageLayout.Landscape
         else -> StageLayout.Phone
     }
     val wide = layout != StageLayout.Phone && layout != StageLayout.Tabletop
@@ -598,6 +657,7 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
             pulse = rememberBackdropPulse(),
             rhythmOffsetMs = state.rhythmOffsetMs,
             scrim = if (wide) BackdropScrim.WideFocus else BackdropScrim.PhoneLyrics,
+            modifier = LocalPlayerHaze.current?.let { Modifier.hazeSource(it) } ?: Modifier,
         )
         val lane: @Composable ColumnScope.(Dp, TextUnit, TextUnit) -> Unit = { laneHeight, size, bigSize ->
             LaneAndLyrics(
@@ -678,6 +738,7 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
                 )
             }
         }
+        if (guideOpen) KaraokeGuideOverlay { guideOpen = false }
     }
 
     if (tuneOpen) {
@@ -701,6 +762,10 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
             onSource = {
                 tuneOpen = false
                 KaraokeUi.openSheet()
+            },
+            onGuide = {
+                tuneOpen = false
+                guideOpen = true
             },
             onDismiss = { tuneOpen = false },
         )
@@ -802,6 +867,7 @@ internal class StageControls(
     val recording: Boolean,
     val next: Song?,
     val queued: Int,
+    val onGuide: () -> Unit,
     val onExit: () -> Unit,
     val onRestart: () -> Unit,
     val onPlayPause: () -> Unit,
@@ -871,46 +937,67 @@ private fun PhoneStage(
         NextChip(c.next, c.queued, Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
         WavySeekBar(position, duration, c.playing, actions::seek, Modifier.fillMaxWidth().padding(horizontal = 24.dp))
         VocalToggle(c.karaoke, Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp))
-        Row(
+        StageControlBar(
+            c,
+            TransportGroupSize.Phone.copy(sideWidth = 44.dp, pressGrow = 12.dp),
             Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StageTransport(c, TransportGroupSize.Phone.copy(sideWidth = 44.dp, pressGrow = 12.dp))
-            StageTools(c, height = 56.dp)
+            gap = 8.dp,
+        )
+    }
+}
+
+/** 手机横屏：顶上浮动工具栏放全部按钮；宽屏一行放歌名、原唱 / 伴奏、总分，窄屏（大字号）拆成两行；下面音准线和歌词。 */
+@Composable
+private fun LandscapeStage(c: StageControls, lane: @Composable ColumnScope.(Dp, TextUnit, TextUnit) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
+        val compact = maxHeight < 460.dp
+        val singleRow = maxWidth >= 880.dp
+        val button = if (singleRow) 48.dp else ((maxWidth.value - 52f) / 8f).coerceIn(24f, 48f).dp
+        Column(Modifier.fillMaxSize()) {
+            if (singleRow) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LandscapeToolbar(c, 48.dp, 56.dp)
+                    Text(buildTitle(c.song), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    VocalToggle(c.karaoke, Modifier.width(228.dp), compact = true)
+                    if (c.session.scoring) ScoreRing(c.session.total)
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LandscapeToolbar(c, button, toolBarHeight(button))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(buildTitle(c.song), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        VocalToggle(c.karaoke, Modifier.weight(1.2f, fill = false).widthIn(max = 228.dp), compact = true)
+                        if (c.session.scoring) ScoreRing(c.session.total)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f).padding(top = if (compact) 4.dp else 8.dp)) {
+                if (compact) lane(84.dp, 22.sp, 26.sp) else lane(116.dp, 28.sp, 32.sp)
+            }
         }
     }
 }
 
-/** 手机横屏：顶上一条浮动工具栏放全部按钮，旁边歌名、原唱 / 伴奏、总分；下面音准线和歌词。 */
 @Composable
-private fun LandscapeStage(c: StageControls, lane: @Composable ColumnScope.(Dp, TextUnit, TextUnit) -> Unit) {
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PlayerToolbar(height = 56.dp) {
-                ToolbarIconButton(Icons.Filled.Close, "退出 K 歌", c.onExit)
-                ToolbarIconButton(Icons.Filled.Replay, "重唱", c.onRestart)
-                ToolbarIconButton(if (c.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (c.playing) "暂停" else "播放", c.onPlayPause, selected = true)
-                ToolbarIconButton(Icons.Filled.SkipNext, "切歌", c.onNext)
-                VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp))
-                ToolbarIconButton(Icons.Filled.Piano, "升降调", c.onKey, selected = c.karaoke.keyShift != 0)
-                RecordButton(c)
-                ToolbarIconButton(Icons.Filled.Tune, "调音", c.onTune)
-                AnimationSheetButton(hint = c.animationHint, onClick = c.onAnimation)
-            }
-            Text(
-                buildTitle(c.song),
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            VocalToggle(c.karaoke, Modifier.width(228.dp), compact = true)
-            if (c.session.scoring) ScoreRing(c.session.total)
-        }
-        Column(Modifier.weight(1f).padding(top = 8.dp)) {
-            lane(116.dp, 28.sp, 32.sp)
-        }
+private fun LandscapeToolbar(c: StageControls, button: Dp, height: Dp) {
+    val icon = button * 0.5f
+    PlayerToolbar(height = height) {
+        ToolbarIconButton(Icons.Filled.Close, "退出 K 歌", c.onExit, size = button, iconSize = icon)
+        ToolbarIconButton(Icons.Filled.Replay, "重唱", c.onRestart, size = button, iconSize = icon)
+        ToolbarIconButton(
+            if (c.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            if (c.playing) "暂停" else "播放",
+            c.onPlayPause,
+            selected = true,
+            size = button,
+            iconSize = icon,
+        )
+        ToolbarIconButton(Icons.Filled.SkipNext, "切歌", c.onNext, size = button, iconSize = icon)
+        VerticalDivider(Modifier.height((button * 0.5f).coerceAtLeast(16.dp)).padding(horizontal = 4.dp))
+        ToolbarIconButton(Icons.Filled.Piano, "升降调", c.onKey, selected = c.karaoke.keyShift != 0, size = button, iconSize = icon)
+        RecordButton(c, button, icon)
+        ToolbarIconButton(Icons.Filled.Tune, "调音", c.onTune, size = button, iconSize = icon)
+        AnimationSheetButton(hint = c.animationHint, onClick = c.onAnimation, size = button, iconSize = icon)
     }
 }
 
@@ -952,10 +1039,12 @@ private fun SideStage(
             Spacer(Modifier.weight(1f))
             WavySeekBar(position, duration, c.playing, actions::seek, Modifier.fillMaxWidth())
             VocalToggle(c.karaoke, Modifier.fillMaxWidth())
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                StageTransport(c, TransportGroupSize.Tablet.copy(sideWidth = 64.dp, pressGrow = 14.dp))
-                StageTools(c, height = 56.dp)
-            }
+            StageControlBar(
+                c,
+                TransportGroupSize.Tablet.copy(sideWidth = 64.dp, pressGrow = 14.dp),
+                Modifier.fillMaxWidth(),
+                gap = 12.dp,
+            )
             NextChip(c.next, c.queued)
         }
         Column(Modifier.weight(1f).fillMaxHeight().padding(top = 40.dp)) {
@@ -985,10 +1074,12 @@ private fun TabletopStage(
         ) {
             WavySeekBar(position, duration, c.playing, actions::seek, Modifier.widthIn(max = 560.dp).fillMaxWidth())
             VocalToggle(c.karaoke, Modifier.widthIn(max = 560.dp).fillMaxWidth())
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                StageTransport(c, TransportGroupSize.Tablet.copy(sideWidth = 64.dp, pressGrow = 14.dp))
-                StageTools(c, height = 56.dp)
-            }
+            StageControlBar(
+                c,
+                TransportGroupSize.Tablet.copy(sideWidth = 64.dp, pressGrow = 14.dp),
+                Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                gap = 24.dp,
+            )
             NextChip(c.next, c.queued)
         }
     }
@@ -997,7 +1088,7 @@ private fun TabletopStage(
 /** 标题行：退出、歌名 + 歌手（升降调写在歌手后面）、总分圈、更多。 */
 @Composable
 private fun StageHeader(c: StageControls, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = c.onExit, modifier = Modifier.tvFocusRing(CircleShape)) { Icon(Icons.Filled.Close, "退出 K 歌") }
         Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
             Text(c.song.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1013,24 +1104,41 @@ private fun StageHeader(c: StageControls, modifier: Modifier = Modifier) {
 @Composable
 private fun StageMore(c: StageControls) {
     var open by remember { mutableStateOf(false) }
+    val triggerFocus = remember { FocusRequester() }
     Box {
-        IconButton(onClick = { open = true }, modifier = Modifier.tvFocusRing(CircleShape)) { Icon(Icons.Filled.MoreVert, "更多") }
-        AppDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("伴奏来源") }, onClick = {
-                open = false
-                KaraokeUi.openSheet()
-            })
-            if (c.session.scores.isNotEmpty() || c.recording) {
-                DropdownMenuItem(text = { Text("结束演唱") }, onClick = {
+        IconButton(onClick = { open = true }, modifier = Modifier.focusRequester(triggerFocus).tvFocusRing(CircleShape)) { Icon(Icons.Filled.MoreVert, "更多") }
+        AppDropdownMenu(expanded = open, onDismissRequest = { open = false }, restoreFocus = triggerFocus) {
+            DropdownMenuItem(
+                text = { Text("伴奏来源") },
+                onClick = {
                     open = false
-                    c.onFinish()
-                })
+                    KaraokeUi.openSheet()
+                },
+                modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
+            )
+            DropdownMenuItem(
+                text = { Text("使用引导") },
+                onClick = {
+                    open = false
+                    c.onGuide()
+                },
+                modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
+            )
+            if (c.session.scores.isNotEmpty() || c.recording) {
+                DropdownMenuItem(
+                    text = { Text("结束演唱") },
+                    onClick = {
+                        open = false
+                        c.onFinish()
+                    },
+                    modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
+                )
             }
         }
     }
 }
 
-/** 原唱 / 导唱 / 伴奏三档；人声比例不是三档之一时都不选中。直接放伴奏版时导唱变灰。 */
+/** 原唱 / 导唱 / 伴奏（没有真伴奏轨时叫「消人声」）三档；人声比例不是三档之一时都不选中。直接放伴奏版时导唱变灰。 */
 @Composable
 private fun VocalToggle(karaoke: KaraokeState, modifier: Modifier = Modifier, compact: Boolean = false) {
     ConnectedToggleGroup(
@@ -1040,50 +1148,11 @@ private fun VocalToggle(karaoke: KaraokeState, modifier: Modifier = Modifier, co
             if (!karaoke.enabled) Karaoke.setEnabled(true)
             Karaoke.setVocalPercent(choice.percent)
         },
-        label = { it.label },
+        label = { it.labelFor(karaoke) },
         modifier = modifier,
         compact = compact,
         enabled = { !karaoke.direct || it != Preset.Guide },
-    )
-}
-
-/** 按钮组：左右换成「重唱」「切歌」，K 歌里上一首没意义。 */
-@Composable
-private fun StageTransport(c: StageControls, size: TransportGroupSize) {
-    val window = LocalAppWindow.current
-    val focus = remember { FocusRequester() }
-    TransportButtonGroup(
-        playing = c.playing,
-        onPrevious = c.onRestart,
-        onPlayPause = c.onPlayPause,
-        onNext = c.onNext,
-        size = size,
-        playFocusRequester = focus.takeIf { window.isTv },
-        leadIcon = Icons.Filled.Replay,
-        leadLabel = "重唱",
-        trailIcon = Icons.Filled.SkipNext,
-        trailLabel = "切歌",
-    )
-    if (window.isTv) LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-}
-
-/** 工具栏：升降调（不是原调时染主色）、录音（录音中变红）、调音。 */
-@Composable
-private fun StageTools(c: StageControls, height: Dp) {
-    PlayerToolbar(height = height) {
-        ToolbarIconButton(Icons.Filled.Piano, "升降调", c.onKey, selected = c.karaoke.keyShift != 0)
-        RecordButton(c)
-        ToolbarIconButton(Icons.Filled.Tune, "调音", c.onTune)
-    }
-}
-
-@Composable
-private fun RecordButton(c: StageControls) {
-    ToolbarIconButton(
-        Icons.Filled.FiberManualRecord,
-        if (c.recording) "停止录音" else "录音",
-        c.onRecord,
-        tint = if (c.recording) MaterialTheme.colorScheme.error else Color.Unspecified,
+        progress = { it.progressFor(karaoke) },
     )
 }
 

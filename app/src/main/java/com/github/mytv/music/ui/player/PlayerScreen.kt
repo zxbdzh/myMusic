@@ -120,7 +120,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -135,6 +137,7 @@ import com.github.mytv.music.data.RhythmIntensity
 import com.github.mytv.music.data.SavedSong
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.TabletopTop
+import com.github.mytv.music.data.TvDockAction
 import com.github.mytv.music.playback.PlaybackSpeed
 import com.github.mytv.music.playback.SleepTimerState
 import com.github.mytv.music.data.LyricTextPrefs
@@ -461,13 +464,20 @@ fun PlayerScreen(
         // 收起播放页，打开第一位歌手的歌手页（专辑在歌手页里点得到）
         val artist = if (song.isLive) "" else splitArtistNames(song.artist).firstOrNull().orEmpty()
         buildList {
-            add(TvDockItem(Icons.Filled.Bedtime, if (sleep.active) "定时 ${sleepLabel(sleep)}" else "定时关闭", onOpenTimer, sleep.active))
+            add(TvDockItem(
+                Icons.Filled.Bedtime,
+                if (sleep.active) "定时 ${sleepLabel(sleep)}" else "定时关闭",
+                onOpenTimer,
+                sleep.active,
+                action = TvDockAction.Timer,
+            ))
             add(TvDockItem(
                 Icons.Filled.Speed,
                 "播放速度 ${PlaybackSpeed.label(speedEntry.speed)}",
                 { speedOpen = true },
                 speedEntry.speed != PlaybackSpeed.DEFAULT,
                 state = "当前 ${PlaybackSpeed.label(speedEntry.speed)}",
+                action = TvDockAction.Speed,
             ))
             add(TvDockItem(
                 if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -475,6 +485,7 @@ fun PlayerScreen(
                 { actions.favorite(song) },
                 favorite,
                 state = if (favorite) "已收藏" else "未收藏",
+                action = TvDockAction.Favorite,
             ))
             // 确认键打开右侧的加到歌单面板，返回键关掉后焦点回到这里
             add(TvDockItem(
@@ -484,28 +495,43 @@ fun PlayerScreen(
                 addedToPlaylist,
                 state = if (addedToPlaylist) "已在歌单里" else "不在歌单里",
                 focus = TvDockFocus.AddToPlaylist,
+                action = TvDockAction.AddToPlaylist,
             ))
             // 电视没有长按歌词的手势，分享入口放在控制条上；分享页里只保留听歌链接
             LocalShareLyricsRequest.current?.let { shareLyrics ->
-                add(TvDockItem(Icons.Filled.Share, "分享歌词", shareLyrics))
+                add(TvDockItem(Icons.Filled.Share, "分享歌词", shareLyrics, action = TvDockAction.ShareLyrics))
             }
-            add(TvDockItem(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", onOpenQueue))
-            add(TvDockItem(Icons.Filled.GridView, "海报墙", actions::openPosterWall))
-            add(TvDockItem(Icons.Filled.SwapHoriz, "换音源", onOpenSource))
+            add(TvDockItem(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", onOpenQueue, action = TvDockAction.Queue))
+            add(TvDockItem(Icons.Filled.GridView, "海报墙", actions::openPosterWall, action = TvDockAction.PosterWall))
+            add(TvDockItem(Icons.Filled.SwapHoriz, "换音源", onOpenSource, action = TvDockAction.Source))
             add(TvDockItem(
                 Icons.Filled.Mic,
                 if (vocal.enabled) "伴唱：人声 ${vocal.vocalPercent}%" else "伴唱",
                 com.github.mytv.music.ui.karaoke.KaraokeUi::openSheet,
                 vocal.enabled,
                 state = if (vocal.enabled) "已开启" else "未开启",
+                action = TvDockAction.Karaoke,
             ))
-            qualityEntry?.let { add(TvDockItem(Icons.Filled.HighQuality, "当前歌曲音质", it.open)) }
-            add(TvDockItem(Icons.Filled.Timer, "歌词延迟", lyricOffsetEntry.open))
-            if (artist.isNotBlank()) {
-                add(TvDockItem(Icons.Filled.Person, "歌手：$artist", { actions.openArtistByName(artist, song) }))
+            qualityEntry?.let {
+                add(TvDockItem(Icons.Filled.HighQuality, "当前歌曲音质", it.open, action = TvDockAction.Quality))
             }
-            add(TvDockItem(Icons.Filled.AutoAwesome, "歌词动画", stage.onOpenSheet, focus = TvDockFocus.Animation))
-        }
+            add(TvDockItem(Icons.Filled.Timer, "歌词延迟", lyricOffsetEntry.open, action = TvDockAction.LyricOffset))
+            if (artist.isNotBlank()) {
+                add(TvDockItem(
+                    Icons.Filled.Person,
+                    "歌手：$artist",
+                    { actions.openArtistByName(artist, song) },
+                    action = TvDockAction.Artist,
+                ))
+            }
+            add(TvDockItem(
+                Icons.Filled.AutoAwesome,
+                "歌词动画",
+                stage.onOpenSheet,
+                focus = TvDockFocus.Animation,
+                action = TvDockAction.Animation,
+            ))
+        }.filter { state.tvDock.isVisible(it.action) }
     } else {
         emptyList()
     }
@@ -992,6 +1018,7 @@ internal fun MoreMenu(
         if (FloatingLyricsService.hasPermission(context)) actions.setFloatingLyricsEnabled(true)
     }
     var open by remember { mutableStateOf(false) }
+    val triggerFocus = remember { FocusRequester() }
     var commentsOpen by remember(song.key) { mutableStateOf(false) }
     var speedOpen by remember { mutableStateOf(false) }
     if (commentsOpen) CommentsSheet(song, actions, onDismiss = { commentsOpen = false })
@@ -999,10 +1026,11 @@ internal fun MoreMenu(
     Box {
         IconButton(
             onClick = { open = true },
-            modifier = Modifier.playerControlGlass(),
+            modifier = Modifier.focusRequester(triggerFocus).playerControlGlass(),
         ) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
-        AppDropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {
-            DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) })
+        val itemModifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp))
+        AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
+            DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) }, modifier = itemModifier)
             if (speedEntry != null) {
                 DropdownMenuItem(
                     text = { Text("播放速度") },
@@ -1019,6 +1047,7 @@ internal fun MoreMenu(
                         )
                     },
                     onClick = { open = false; speedOpen = true },
+                    modifier = itemModifier,
                 )
             }
             if (lyricOffset != null) {
@@ -1026,6 +1055,7 @@ internal fun MoreMenu(
                     text = { Text("歌词延迟") },
                     leadingIcon = { Icon(Icons.Filled.Timer, null) },
                     onClick = { open = false; lyricOffset.open() },
+                    modifier = itemModifier,
                 )
             }
             // 电视没有长按手势、手机也想更好找：菜单直接进分享选句层，按当前唱到的那句开局
@@ -1057,16 +1087,18 @@ internal fun MoreMenu(
                                 .onFailure { actions.setFloatingLyricsEnabled(true) }
                         }
                     },
+                    modifier = itemModifier,
                 )
             }
             // 收起播放页，露出队列海报墙
-            DropdownMenuItem(text = { Text("海报墙") }, leadingIcon = { Icon(Icons.Filled.GridView, null) }, onClick = { open = false; actions.openPosterWall() })
-            DropdownMenuItem(text = { Text("选择音源") }, leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) }, onClick = { open = false; onOpenSource() })
+            DropdownMenuItem(text = { Text("海报墙") }, leadingIcon = { Icon(Icons.Filled.GridView, null) }, onClick = { open = false; actions.openPosterWall() }, modifier = itemModifier)
+            DropdownMenuItem(text = { Text("选择音源") }, leadingIcon = { Icon(Icons.Filled.SwapHoriz, null) }, onClick = { open = false; onOpenSource() }, modifier = itemModifier)
             if (quality != null) {
                 DropdownMenuItem(
                     text = { Text("当前歌曲音质") },
                     leadingIcon = { Icon(Icons.Filled.HighQuality, null) },
                     onClick = { open = false; quality.open() },
+                    modifier = itemModifier,
                 )
             }
             if (comments != null) {
@@ -1074,6 +1106,7 @@ internal fun MoreMenu(
                     text = { Text("查看评论") },
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.Comment, null) },
                     onClick = { open = false; comments.open() },
+                    modifier = itemModifier,
                 )
             }
             // 只有平台真的实现了相似接口才显示：点开后作为只读临时歌单详情页，不直接改动当前队列
@@ -1082,6 +1115,7 @@ internal fun MoreMenu(
                     text = { Text("相似歌曲") },
                     leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) },
                     onClick = { open = false; actions.openSimilarSongs(song) },
+                    modifier = itemModifier,
                 )
             }
             // 和歌名行的「加到歌单」按钮是同一个面板；控件淡出、矮窗口里也总能在这里找到
@@ -1089,6 +1123,7 @@ internal fun MoreMenu(
                 text = { Text("加到歌单…") },
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
                 onClick = { open = false; onAddToPlaylist() },
+                modifier = itemModifier,
             )
             // 收起播放页，打开歌手页 / 专辑页；直播（电台）没有这两项
             if (!song.isLive) {
@@ -1097,6 +1132,7 @@ internal fun MoreMenu(
                         text = { Text("歌手：$name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { Icon(Icons.Filled.Person, null) },
                         onClick = { open = false; actions.openArtistByName(name, song) },
+                        modifier = itemModifier,
                     )
                 }
                 if (song.album.isNotBlank()) {
@@ -1104,20 +1140,22 @@ internal fun MoreMenu(
                         text = { Text("专辑：${song.album}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { Icon(Icons.Filled.Album, null) },
                         onClick = { open = false; actions.openAlbumOf(song) },
+                        modifier = itemModifier,
                     )
                 }
             }
-            DropdownMenuItem(text = { Text("下载到本机") }, leadingIcon = { Icon(Icons.Filled.Download, null) }, onClick = { open = false; actions.download(song) })
+            DropdownMenuItem(text = { Text("下载到本机") }, leadingIcon = { Icon(Icons.Filled.Download, null) }, onClick = { open = false; actions.download(song) }, modifier = itemModifier)
             // 补封面：只给有封面地址的歌显示，没下载时点了会提示先下载
             com.github.mytv.music.ui.CoverExportUi.save?.takeIf { song.cover.isNotBlank() }?.let { save ->
                 DropdownMenuItem(
                     text = { Text("保存封面到相册") },
                     leadingIcon = { Icon(Icons.Filled.Image, null) },
                     onClick = { open = false; save(song) },
+                    modifier = itemModifier,
                 )
             }
             if (deepLink.isNotBlank()) {
-                DropdownMenuItem(text = { Text("在平台打开") }, onClick = { open = false; actions.openDeepLink() })
+                DropdownMenuItem(text = { Text("在平台打开") }, onClick = { open = false; actions.openDeepLink() }, modifier = itemModifier)
             }
         }
     }

@@ -108,6 +108,8 @@ import com.github.mytv.music.ui.player.rememberParsedLyrics
 import com.github.mytv.music.ui.player.rememberSystemAnimationsOff
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalBlurPolicy
+import com.github.mytv.music.ui.theme.GlassVariant
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -873,9 +875,10 @@ private fun EqBars(animate: Boolean, color: Color) {
 private fun CardIconButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     IconButton(
         onClick = onClick,
-        modifier = modifier.size(40.dp).tvFocusRing(CircleShape),
+        // 卡上的圆钮不占实时模糊预算：静态 Clear 玻璃（暗化加高光边）
+        modifier = modifier.size(40.dp).tvFocusRing(CircleShape).liquidGlass(CircleShape, GlassVariant.Clear, state = null),
         colors = IconButtonDefaults.iconButtonColors(
-            containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ),
     ) {

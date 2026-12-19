@@ -99,9 +99,12 @@ import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.player.AmbientClock
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalSeedColor
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlin.coroutines.cancellation.CancellationException
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 
 /**
  * 详情页海报视图里的动作。播放类都不弹出播放页：队列换成这张歌单（和列表里点一行一样），
@@ -221,6 +224,7 @@ internal fun CollectionPosterView(
     }
 
     val tv = window.isTv
+    val wallSource = LocalPlayerHaze.current?.let { Modifier.hazeSource(it) } ?: Modifier
     val hasSongs = songs.isNotEmpty()
     val hasMessage = message != null
     // 电视进页面焦点直接给墙：等墙按这份歌排好（换歌单时墙在应用阶段重排）再选中一格，在放就是大卡。
@@ -303,7 +307,7 @@ internal fun CollectionPosterView(
         }
     }
 
-    CollectionPosterTheme(cover, actions, followPlaying = currentIndex >= 0) {
+    CollectionPosterTheme(cover, actions, followPlaying = currentIndex >= 0, shown = shown) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -321,6 +325,7 @@ internal fun CollectionPosterView(
         ) {
             PosterWall(
                 state = wall,
+                modifier = wallSource,
                 songs = songs,
                 currentIndex = currentIndex,
                 feed = if (loading && songs.isEmpty()) LoadingFeed else null,
@@ -551,6 +556,7 @@ private fun CollectionPosterTheme(
     cover: String,
     actions: MusicActions,
     followPlaying: Boolean,
+    shown: Boolean,
     content: @Composable () -> Unit,
 ) {
     var seed by remember(cover) { mutableStateOf<Int?>(null) }
@@ -569,8 +575,10 @@ private fun CollectionPosterTheme(
     val scheme = if (appearance.reduceMotion) target else animateColorScheme(target, animationSpec = { tween(COLOR_TRANSITION_MS) })
     // 手机底栏、平板导航栏和底部播放条跟着用这套深色
     ShareChromeScheme(scheme)
+    // 墙是浮层和面板的模糊来源；被播放页或队列海报墙盖住时不给，浮层退回静态玻璃
+    val haze = remember { HazeState() }
     MaterialExpressiveTheme(colorScheme = scheme) {
-        CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
+        CompositionLocalProvider(LocalContentColor provides scheme.onSurface, LocalPlayerHaze provides haze.takeIf { shown }, content = content)
     }
 }
 
@@ -586,9 +594,13 @@ private fun TitlePill(
     onSourceSettings: (() -> Unit)? = null,
 ) {
     Surface(
-        modifier = modifier.heightIn(min = PILL_HEIGHT.dp),
+        modifier = modifier
+            .heightIn(min = PILL_HEIGHT.dp)
+            // 带字的胶囊压在亮色海报上：垫一层底色托住字，玻璃再压在上面
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f), CircleShape)
+            .posterGlass(CircleShape),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+        color = Color.Transparent,
         shadowElevation = 3.dp,
     ) {
         Row(
@@ -740,9 +752,9 @@ private fun PosterToolbar(
     val height = chrome.itemHeight.dp
     HorizontalFloatingToolbar(
         expanded = true,
-        modifier = modifier.height(chrome.toolbarHeight.dp),
+        modifier = modifier.height(chrome.toolbarHeight.dp).posterGlass(CircleShape),
         colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-            toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+            toolbarContainerColor = Color.Transparent,
             toolbarContentColor = MaterialTheme.colorScheme.onSurface,
         ),
         contentPadding = PaddingValues(horizontal = chrome.toolbarPadding.dp),

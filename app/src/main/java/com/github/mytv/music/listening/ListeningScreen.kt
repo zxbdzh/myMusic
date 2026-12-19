@@ -123,7 +123,7 @@ fun ListeningScreen(model: MusicViewModel, connect: () -> Unit) {
 
 @Composable
 private fun ListeningPages(model: MusicViewModel, connect: () -> Unit) {
-    TvExitBackHandler()
+    TvExitBackHandler(model)
     val api = model.fanqie
     val history = model.listeningHistory
     val points by history.points.collectAsState()

@@ -152,8 +152,8 @@ class MyMusicApp : Application(), ViewModelStoreOwner, Configuration.Provider {
         get() = Configuration.Builder().build()
 
     /**
-     * K 歌：本机偏好和伴奏来源调度。找伴奏版按这首歌的平台优先，再按设置里启用的平台顺序
-     * （自动查找只取前三个，选伴奏面板里手动搜全部）。
+     * K 歌：本机偏好和伴奏来源调度。找伴奏版的搜索和应用内搜索页同一个聚合搜索、同一份启用平台；
+     * 「我的歌单」查自建、导入 / 绑定的平台歌单、我的收藏和本地音乐。
      */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun initKaraoke() {
@@ -161,12 +161,15 @@ class MyMusicApp : Application(), ViewModelStoreOwner, Configuration.Provider {
         com.github.mytv.music.playback.karaoke.KaraokeSources.init(
             context = this,
             currentSong = { if (musicViewModelLazy.isInitialized()) musicViewModel.state.value.current else null },
-            providers = { song ->
-                val searchable = repository.providers().filter { it.search }.map { it.id }
-                val enabled = settings.state.first().aggregation.enabledOrDefault(searchable)
-                (listOf(song.source) + enabled.ifEmpty { listOf("netease", "qq", "kugou", "kuwo") })
-                    .filter { it.isNotBlank() && it in searchable }
-                    .distinct()
+            searchNet = { query ->
+                if (musicViewModelLazy.isInitialized()) {
+                    musicViewModel.searchForAccompaniment(query)
+                } else {
+                    kotlinx.coroutines.flow.flowOf(emptyList())
+                }
+            },
+            searchMine = { query ->
+                if (musicViewModelLazy.isInitialized()) musicViewModel.searchMineForAccompaniment(query) else emptyList()
             },
             search = { provider, query ->
                 val cookies = settings.state.first().cookies
@@ -175,6 +178,27 @@ class MyMusicApp : Application(), ViewModelStoreOwner, Configuration.Provider {
             resolver = { candidate ->
                 val cookies = settings.state.first().cookies
                 repository.downloadUrl(candidate, cookies[candidate.source].orEmpty()).takeIf { it.isNotBlank() }
+            },
+            cookies = { if (musicViewModelLazy.isInitialized()) musicViewModel.state.value.cookies else emptyMap() },
+            upcoming = {
+                if (musicViewModelLazy.isInitialized()) {
+                    val state = musicViewModel.state.value
+                    val index = state.queue.indexOfFirst { it.key == state.current?.key }
+                    if (index >= 0) state.queue.drop(index + 1) else emptyList()
+                } else {
+                    emptyList()
+                }
+            },
+            twins = { song ->
+                if (musicViewModelLazy.isInitialized()) {
+                    val state = musicViewModel.state.value
+                    (listOfNotNull(state.currentTrack) + state.canonicalQueue)
+                        .firstOrNull { track -> track.sources.any { it.song.key == song.key } }
+                        ?.sources?.map { it.song }
+                        .orEmpty()
+                } else {
+                    emptyList()
+                }
             },
         )
     }
@@ -191,6 +215,8 @@ class MyMusicApp : Application(), ViewModelStoreOwner, Configuration.Provider {
                 .onFailure { android.util.Log.w("MyMusicApp", "音源能力表重探失败：${it.message}") }
         }
         AppleTokenCache.attach(this)
+        // 电视没有可靠的 System WebView：QQ 扫码直接用原生取码，不再先等隐藏 WebView 超时
+        com.github.mytv.music.data.native.configureQQPreferNativeQr(isTelevision())
         val backgroundWork = BackgroundWork.available(this)
         if (!backgroundWork) {
             android.util.Log.w("MyMusicApp", "设备保护存储或未解锁上下文：跳过桌面组件与 WorkManager 后台调度")

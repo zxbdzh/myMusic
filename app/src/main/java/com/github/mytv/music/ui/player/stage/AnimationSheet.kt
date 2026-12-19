@@ -123,6 +123,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.mytv.music.data.LyricAutoSwitch
@@ -485,7 +486,13 @@ internal fun AnimationSheet(
  * ✦：打开歌词动画面板，48dp，和收藏按钮同款。还没打开过面板时外面一圈主色呼吸（减少动态效果时是静止的一圈）。
  */
 @Composable
-internal fun AnimationSheetButton(hint: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun AnimationSheetButton(
+    hint: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+    iconSize: Dp = 24.dp,
+) {
     val scheme = MaterialTheme.colorScheme
     val reduceMotion = LocalAppearance.current.reduceMotion
     val breath = if (hint && !reduceMotion) {
@@ -501,7 +508,7 @@ internal fun AnimationSheetButton(hint: Boolean, onClick: () -> Unit, modifier: 
     IconButton(
         onClick = onClick,
         modifier = modifier
-            .size(48.dp)
+            .size(size)
             .tvFocusRing(CircleShape)
             .then(
                 if (hint) {
@@ -510,7 +517,7 @@ internal fun AnimationSheetButton(hint: Boolean, onClick: () -> Unit, modifier: 
                         val stroke = 2.dp.toPx()
                         drawCircle(
                             scheme.primary.copy(alpha = 0.35f + 0.55f * t),
-                            radius = size.minDimension / 2 - stroke / 2 - 2.dp.toPx() * (1f - t),
+                            radius = this.size.minDimension / 2 - stroke / 2 - 2.dp.toPx() * (1f - t),
                             style = Stroke(stroke),
                         )
                     }
@@ -519,7 +526,7 @@ internal fun AnimationSheetButton(hint: Boolean, onClick: () -> Unit, modifier: 
                 },
             ),
     ) {
-        Icon(Icons.Filled.AutoAwesome, "歌词动画", tint = scheme.onSurface)
+        Icon(Icons.Filled.AutoAwesome, "歌词动画", Modifier.size(iconSize), tint = scheme.onSurface)
     }
 }
 
@@ -580,13 +587,17 @@ private fun SongModeRow(
             FilledTonalButton(onClick = onUnpin, modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp))) { Text("取消固定") }
         } else {
             var open by remember { mutableStateOf(false) }
+            val triggerFocus = remember { FocusRequester() }
             Box {
-                FilledTonalButton(onClick = { open = true }, modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp))) {
+                FilledTonalButton(
+                    onClick = { open = true },
+                    modifier = Modifier.focusRequester(triggerFocus).tvFocusRing(RoundedCornerShape(20.dp)),
+                ) {
                     Icon(Icons.Filled.PushPin, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (row.decision is SongDecision.Fixed) "单独指定…" else "改…")
                 }
-                ModeMenu(open, saved.cards(), current = row.shownId, onDismiss = { open = false }) { id ->
+                ModeMenu(open, saved.cards(), current = row.shownId, onDismiss = { open = false }, restoreFocus = triggerFocus) { id ->
                     open = false
                     onPin(id)
                 }
@@ -818,8 +829,15 @@ private val SONG_ROW_INLINE_WIDTH = 330.dp
 
 /** 列出全部卡片的下拉菜单，[current] 那个打勾。 */
 @Composable
-private fun ModeMenu(open: Boolean, cards: List<LyricVisualizer>, current: String?, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    AppDropdownMenu(open, onDismissRequest = onDismiss, shape = RoundedCornerShape(20.dp)) {
+private fun ModeMenu(
+    open: Boolean,
+    cards: List<LyricVisualizer>,
+    current: String?,
+    onDismiss: () -> Unit,
+    restoreFocus: FocusRequester? = null,
+    onPick: (String) -> Unit,
+) {
+    AppDropdownMenu(open, onDismissRequest = onDismiss, restoreFocus = restoreFocus, shape = RoundedCornerShape(20.dp)) {
         cards.forEach { mode ->
             DropdownMenuItem(
                 text = { Text(mode.label) },
@@ -982,7 +1000,7 @@ private fun ModeCard(
             }
         }
         if (menu != null) {
-            AppDropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }, shape = RoundedCornerShape(20.dp)) {
+            AppDropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }, restoreFocus = focus, shape = RoundedCornerShape(20.dp)) {
                 menu().forEach { item ->
                     DropdownMenuItem(
                         text = { Text(item.label, color = if (item.danger) MaterialTheme.colorScheme.error else Color.Unspecified) },
@@ -1088,16 +1106,18 @@ private fun TempoRows(rules: List<TempoRule>, prefs: LyricStagePrefs, onChange: 
     SegmentedGroup {
         rules.forEachIndexed { index, rule ->
             var open by remember { mutableStateOf(false) }
+            val triggerFocus = remember { FocusRequester() }
             Box {
                 ListRow(
                     title = TEMPO_NAMES.getOrElse(index) { "第 ${index + 1} 档" },
                     index = index,
                     count = rules.size,
                     onClick = { open = true },
+                    modifier = Modifier.focusRequester(triggerFocus),
                     summary = tempoRange(rules, index),
                     value = prefs.modeOf(rule.mode).label,
                 )
-                ModeMenu(open, prefs.cards(), current = rule.mode, onDismiss = { open = false }) { id ->
+                ModeMenu(open, prefs.cards(), current = rule.mode, onDismiss = { open = false }, restoreFocus = triggerFocus) { id ->
                     open = false
                     onChange(index, id)
                 }
@@ -1143,14 +1163,15 @@ private fun ModeSettings(
     val write: (String, String) -> Unit = { key, value -> onWrite { it + (key to value) } }
     SectionLabel("设置") {
         var open by remember { mutableStateOf(false) }
+        val triggerFocus = remember { FocusRequester() }
         Box {
             AssistChip(
                 onClick = { open = true },
                 label = { Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(18.dp)) },
-                modifier = Modifier.widthIn(max = 200.dp).tvFocusRing(RoundedCornerShape(8.dp)),
+                modifier = Modifier.focusRequester(triggerFocus).widthIn(max = 200.dp).tvFocusRing(RoundedCornerShape(8.dp)),
             )
-            ModeMenu(open, draft.cards(), current = target, onDismiss = { open = false }) { id ->
+            ModeMenu(open, draft.cards(), current = target, onDismiss = { open = false }, restoreFocus = triggerFocus) { id ->
                 open = false
                 onTarget(id)
             }

@@ -472,6 +472,7 @@ class SettingsStore(private val context: Context) {
     private val localMusicKey = stringPreferencesKey("local_music")
     private val dynamicColorKey = booleanPreferencesKey("dynamic_color")
     private val reduceMotionKey = booleanPreferencesKey("reduce_motion")
+    private val highContrastKey = booleanPreferencesKey("high_contrast")
     private val volumeNormalizationKey = booleanPreferencesKey("volume_normalization")
     /** 播放器音量（百分比），独立于系统音量；100 等于不改动。 */
     private val playerVolumeKey = intPreferencesKey("player_volume")
@@ -635,6 +636,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             }.getOrDefault(LocalMusicSettings()),
             dynamicColor = values[dynamicColorKey] ?: false,
             reduceMotion = values[reduceMotionKey] ?: false,
+            highContrast = values[highContrastKey] ?: false,
             volumeNormalization = values[volumeNormalizationKey] ?: false,
             playerVolume = (values[playerVolumeKey] ?: 100).coerceIn(0, 100),
             playbackSpeed = PlaybackSpeed.normalize(values[playbackSpeedKey] ?: PlaybackSpeed.DEFAULT),
@@ -756,6 +758,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun layoutMode(value: String) = context.dataStore.edit { it[layoutModeKey] = value }
     suspend fun dynamicColor(value: Boolean) = context.dataStore.edit { it[dynamicColorKey] = value }
     suspend fun reduceMotion(value: Boolean) = context.dataStore.edit { it[reduceMotionKey] = value }
+    suspend fun highContrast(value: Boolean) = context.dataStore.edit { it[highContrastKey] = value }
     suspend fun volumeNormalization(value: Boolean) = context.dataStore.edit { it[volumeNormalizationKey] = value }
     suspend fun playerVolume(value: Int) =
         context.dataStore.edit { it[playerVolumeKey] = value.coerceIn(0, 100) }
@@ -1503,6 +1506,8 @@ data class AppSettings(
     val localMusic: LocalMusicSettings = LocalMusicSettings(),
     val dynamicColor: Boolean = false,
     val reduceMotion: Boolean = false,
+    /** 玻璃高对比度：玻璃加实线描边、底色更实，背后内容不再透出。 */
+    val highContrast: Boolean = false,
     val volumeNormalization: Boolean = false,
     /**
      * 播放器音量（0..100 的百分比）。应用内的增益，和系统音量相乘：

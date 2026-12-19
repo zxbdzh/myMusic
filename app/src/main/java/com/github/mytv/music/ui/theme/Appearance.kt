@@ -81,6 +81,7 @@ data class Appearance(
     val amoled: Boolean = false,
     val blur: BlurMode = BlurMode.Auto,
     val reduceMotion: Boolean = false,
+    val highContrast: Boolean = false,
     val hapticStrength: HapticStrength = HapticStrength.Standard,
     val lastSeed: Int = 0,
 ) {

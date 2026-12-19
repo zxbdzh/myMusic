@@ -31,6 +31,7 @@ import dev.chrisbanes.haze.glass.hazeGlassContainer
  * 功能层玻璃：导航、迷你播放器、播放页的次要控件。
  * 规则跟 Apple 的一致：只做功能层不进内容层；Regular 用在文字多的地方，Clear 只压在照片上并垫一层暗化；
  * 玻璃本身不染主题色，只透出下面内容的颜色。模糊不可用时退回静态玻璃（高光边加接近不透明的底色）。
+ * 「高对比度」开启时玻璃加实线描边、底色更实，背后内容不再透出。
  */
 enum class GlassVariant { Regular, Clear }
 
@@ -58,10 +59,14 @@ fun Modifier.liquidGlass(
     val policy = LocalBlurPolicy.current
     if (state == null || !policy.enabled) {
         // 没有模糊源或模糊不可用：静态玻璃，同一套色调加高光边和很轻的内明暗，底色接近不透明
+        // shortcut: 静态玻璃（电视、关掉模糊、没有模糊源）没有按压放大；需要时在静态分支里补上。
         val a = alpha()
-        val dark = MaterialTheme.colorScheme.onSurface.luminance() > 0.5f
+        val onSurface = MaterialTheme.colorScheme.onSurface
+        val dark = onSurface.luminance() > 0.5f
         val clear = variant == GlassVariant.Clear
-        val base = if (clear) ClearDim else fallback.copy(alpha = fallback.alpha * 0.97f)
+        // 高对比度：底色完全不透明，高光边换成实线描边，背后内容不再透出
+        val highContrast = LocalAppearance.current.highContrast
+        val base = if (highContrast) fallback.copy(alpha = 1f) else if (clear) ClearDim else fallback.copy(alpha = fallback.alpha * 0.97f)
         val sheen = if (clear) 0.06f else if (dark) 0.07f else 0.10f
         val shade = if (clear) 0f else if (dark) 0.12f else 0.04f
         val edgeTop = if (clear) 0.30f else if (dark) 0.26f else 0.60f
@@ -76,22 +81,23 @@ fun Modifier.liquidGlass(
                 ),
                 shape,
             )
-            .border(
-                1.dp,
-                Brush.verticalGradient(0f to Color.White.fade(edgeTop, a), 1f to Color.Black.fade(edgeBottom, a)),
-                shape,
+            .then(
+                if (highContrast) Modifier.border(1.5.dp, onSurface.copy(alpha = 0.9f * a), shape)
+                else Modifier.border(1.dp, Brush.verticalGradient(0f to Color.White.fade(edgeTop, a), 1f to Color.Black.fade(edgeBottom, a)), shape),
             )
     }
     val reduceMotion = LocalAppearance.current.reduceMotion
+    val highContrast = LocalAppearance.current.highContrast
     val shapeState = rememberUpdatedState(shape)
     val alphaState = rememberUpdatedState(alpha)
     // 库的深浅色预设是 internal，降级底色也只读系统深浅色；播放页和它的面板固定深色主题，
     // 系统是浅色时白字会糊在浅色玻璃上，所以本地主题和系统不一致时在这里把玻璃掰回来
     val localDark = MaterialTheme.colorScheme.onSurface.luminance() > 0.5f
+    val onSurface = MaterialTheme.colorScheme.onSurface
     val systemDark = isSystemInDarkTheme()
     // 本地主题和系统不一致时底色要够实才托得住字：库的 tint 和降级底色都只读系统深浅色
     val tintAlpha = 0.75f
-    val style = remember(variant, pressedScale, reduceMotion, localDark, systemDark, fallback) {
+    val style = remember(variant, pressedScale, reduceMotion, highContrast, localDark, systemDark, fallback) {
         val base = when (variant) {
             GlassVariant.Regular -> GlassStyle.regular.then {
                 if (localDark != systemDark) {
@@ -110,8 +116,22 @@ fun Modifier.liquidGlass(
                     edgeOutline(Color.Black.copy(alpha = 0.6f), 0.7.dp, topAndBottomStrength = 0.1f)
                     rimHighlight(0.25f, 1.dp, 0f)
                 }
+                if (highContrast) {
+                    // 高对比度：底色垫到接近不透明，再加一圈实线描边
+                    tint(fallback.copy(alpha = 0.92f))
+                    fallbackColor(fallback.copy(alpha = 0.92f))
+                    edgeOutline(onSurface.copy(alpha = 0.9f), 1.5.dp)
+                }
             }
-            GlassVariant.Clear -> GlassStyle.clear.then { tint(ClearDim) }
+            GlassVariant.Clear -> GlassStyle.clear.then {
+                if (highContrast) {
+                    tint(fallback.copy(alpha = 0.92f))
+                    fallbackColor(fallback.copy(alpha = 0.92f))
+                    edgeOutline(onSurface.copy(alpha = 0.9f), 1.5.dp)
+                } else {
+                    tint(ClearDim)
+                }
+            }
         }.then {
             when (val current = shapeState.value) {
                 is ContinuousRoundedCornerShape -> shape(current)
@@ -126,7 +146,7 @@ fun Modifier.liquidGlass(
     // shortcut: 玻璃着色器的模糊在 MuMu 上实测是空的（只画出边缘），真机未验证；Regular 先垫一层经典模糊兜底。
     // 真机若也这样糊，说明着色器路径本身有问题，再撤这层查。
     val under = if (variant == GlassVariant.Regular) {
-        this.clip(shape).hazeBlur(input, style = HazeMaterials.regular(fallback.copy(alpha = 0.6f)).then { blurEnabled(true); alpha(alphaState.value()) })
+        this.clip(shape).hazeBlur(input, style = HazeMaterials.regular(fallback.copy(alpha = if (highContrast) 0.92f else 0.6f)).then { blurEnabled(true); alpha(alphaState.value()) })
     } else {
         this
     }

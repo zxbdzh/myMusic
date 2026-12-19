@@ -9931,6 +9931,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setCrossfadeMode(value: com.github.mytv.music.data.CrossfadeMode) =
         viewModelScope.launch { app.settings.crossfadeMode(value) }
     fun setReduceMotion(value: Boolean) = viewModelScope.launch { app.settings.reduceMotion(value) }
+    fun setHighContrast(value: Boolean) = viewModelScope.launch { app.settings.highContrast(value) }
     fun setVolumeNormalization(value: Boolean) =
         viewModelScope.launch { app.settings.volumeNormalization(value) }
 
@@ -12118,6 +12119,7 @@ internal fun AppSettings.toAppearance() = Appearance(
     amoled = amoled,
     blur = BlurMode.entries.find { it.name == blurMode } ?: BlurMode.Auto,
     reduceMotion = reduceMotion,
+    highContrast = highContrast,
     hapticStrength = hapticStrength,
     lastSeed = lastSeed,
 )

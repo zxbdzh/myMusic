@@ -456,6 +456,7 @@ class MusicActions(internal val model: MusicViewModel) {
     fun setCrossfadeAnimation(value: CrossfadeAnimation) = model.setCrossfadeAnimation(value)
     fun setCrossfadeMode(value: CrossfadeMode) = model.setCrossfadeMode(value)
     fun setReduceMotion(value: Boolean) = model.setReduceMotion(value)
+    fun setHighContrast(value: Boolean) = model.setHighContrast(value)
     fun setVolumeNormalization(value: Boolean) = model.setVolumeNormalization(value)
     fun setPlayerVolume(value: Int) = model.setPlayerVolume(value)
     fun setPlaybackSpeed(value: Float) = model.setPlaybackSpeed(value)

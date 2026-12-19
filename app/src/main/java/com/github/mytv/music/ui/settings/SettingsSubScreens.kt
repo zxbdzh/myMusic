@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -341,6 +342,17 @@ fun AppearanceSettingsScreen(
             SettingsNote(
                 if (tv) "电视在“自动”下不做实时模糊，迷你播放器和导航栏改用不透明底色，滑动更流畅。"
                 else "自动：Android 12 以上且内存充足时，迷你播放器和导航栏用磨砂底；关闭后改用不透明底色。",
+            )
+        }
+        item(key = "glassContrast", contentType = "switch") {
+            SwitchRow(
+                title = "玻璃高对比度",
+                checked = appearance.highContrast,
+                onCheckedChange = { actions.setHighContrast(it) },
+                index = 0,
+                count = 1,
+                summary = "玻璃加描边、底色更实，背后内容不再透出",
+                icon = Icons.Filled.Opacity,
             )
         }
     }

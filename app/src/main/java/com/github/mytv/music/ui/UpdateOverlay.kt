@@ -59,6 +59,9 @@ import com.github.mytv.music.data.update.formatSize
 import com.github.mytv.music.ui.adaptive.DialogAvoidsFold
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.theme.LocalHazeState
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
 import java.time.ZoneId
 
@@ -131,7 +134,8 @@ private fun UpdateReminderPill(info: UpdateInfo, actions: MusicActions, modifier
     Row(
         modifier
             .clip(CircleShape)
-            .background(scheme.surfaceContainerHigh)
+.liquidGlass(CircleShape, state = LocalPlayerHaze.current ?: LocalHazeState.current, fallback = scheme.surfaceContainerHigh)
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.45f), CircleShape)
             .clickable(onClick = actions::reopenUpdatePrompt)
             .tvFocusRing(CircleShape)
             .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
@@ -240,7 +244,8 @@ private fun UpdatePill(info: UpdateInfo, update: UpdateUiState, progress: () -> 
     Row(
         modifier
             .clip(CircleShape)
-            .background(scheme.surfaceContainerHigh)
+.liquidGlass(CircleShape, state = LocalPlayerHaze.current ?: LocalHazeState.current, fallback = scheme.surfaceContainerHigh)
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.45f), CircleShape)
             .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)
             .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
@@ -280,7 +285,8 @@ private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, modi
     Row(
         modifier
             .clip(RoundedCornerShape(28.dp))
-            .background(scheme.errorContainer)
+.liquidGlass(RoundedCornerShape(28.dp), state = LocalPlayerHaze.current ?: LocalHazeState.current, fallback = scheme.errorContainer)
+            .background(scheme.errorContainer.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
             .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -322,7 +328,8 @@ private fun InstallPermissionCard(
     Column(
         modifier
             .clip(RoundedCornerShape(28.dp))
-            .background(scheme.surfaceContainerHigh)
+.liquidGlass(RoundedCornerShape(28.dp), state = LocalPlayerHaze.current ?: LocalHazeState.current, fallback = scheme.surfaceContainerHigh)
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

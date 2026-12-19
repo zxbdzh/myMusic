@@ -71,6 +71,8 @@ import com.github.mytv.music.ui.components.Posture
 import com.github.mytv.music.ui.player.playerFoldSplit
 import com.github.mytv.music.ui.player.rememberSystemAnimationsOff
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.launch
 
 /**
@@ -184,15 +186,16 @@ private fun PickTopBar(count: Int, hintInBar: Boolean, topPadding: Dp, onClose: 
 
 @Composable
 private fun PickHint(modifier: Modifier) {
-    Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Text(
-            "点句子增减 · 最多 $SHARE_MAX_LINES 句",
-            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-    }
+    Text(
+        "点句子增减 · 最多 $SHARE_MAX_LINES 句",
+        modifier
+            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        fontSize = 13.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+    )
 }
 
 /** 按时间排的歌词列表，底部 15% 渐隐。 */

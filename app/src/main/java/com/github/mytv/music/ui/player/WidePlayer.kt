@@ -106,6 +106,8 @@ import com.github.mytv.music.ui.player.stage.rememberLyricsFallback
 import com.github.mytv.music.ui.player.stage.ToolbarAnimationButton
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlin.math.roundToInt
 
 /**
@@ -649,16 +651,17 @@ private fun DockPlayButton(playing: Boolean, onClick: () -> Unit) {
 @Composable
 internal fun WideNotice(notice: String) {
     if (notice.isBlank()) return
-    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)) {
-        Text(
-            notice,
-            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-        )
-    }
+    Text(
+        notice,
+        Modifier
+            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        textAlign = TextAlign.Center,
+    )
 }
 
 /**

@@ -98,6 +98,8 @@ import com.github.mytv.music.ui.CoverBox
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.formatTime
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.LocalPlayerHaze
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -598,19 +600,17 @@ private fun DockAction(
 @Composable
 private fun TvNotice(notice: String, alpha: () -> Float) {
     if (notice.isBlank()) return
-    Surface(
-        Modifier.graphicsLayer { this.alpha = alpha() },
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-    ) {
-        Text(
-            notice,
-            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
+    Text(
+        notice,
+        Modifier
+            .graphicsLayer { this.alpha = alpha() }
+            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 /**

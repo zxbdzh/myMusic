@@ -126,6 +126,8 @@ import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.components.sharedCollectionCover
 import com.github.mytv.music.ui.relativeTime
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.GlassVariant
+import com.github.mytv.music.ui.theme.liquidGlass
 import java.util.Locale
 
 /** 轮播里放前几个榜单，其余进“更多榜单”网格，两处不重复。 */
@@ -1136,21 +1138,20 @@ internal fun DiscoverCard(
     }
 }
 
-/** 封面上的播放量：半透明表面色底，不用实时模糊（每屏模糊层有上限）。 */
+/** 封面上的播放量：Clear 静态玻璃（暗化加高光边），压在封面上不占实时模糊预算；字用白色托在暗化层上。 */
 @Composable
 internal fun PlayCountTag(text: String, modifier: Modifier = Modifier) {
     Row(
         modifier
             .heightIn(min = 22.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.78f))
+            .liquidGlass(RoundedCornerShape(12.dp), GlassVariant.Clear, state = null)
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .semantics { contentDescription = "$text 次播放" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Icon(Icons.Filled.PlayArrow, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurface)
-        Text(text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+        Icon(Icons.Filled.PlayArrow, null, Modifier.size(13.dp), tint = Color.White)
+        Text(text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
     }
 }
 

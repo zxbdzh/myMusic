@@ -122,7 +122,8 @@ fun PageScaffold(
                                 alpha = { scroll.state.overlappedFraction },
                             )
                         } else if (large) {
-                            Modifier
+                            // 展开态垫一层页面底色：进程被杀后列表会恢复滚动位置，内容停在顶栏下面，不能透出来
+                            Modifier.background(MaterialTheme.colorScheme.surface)
                         } else {
                             Modifier.background(MaterialTheme.colorScheme.surface)
                         },

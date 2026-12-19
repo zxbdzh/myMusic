@@ -7,6 +7,7 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -398,10 +399,21 @@ private class AccentFocusNode(
     }
 }
 
-/** 播放控件共用流光背景；电视和没有背景来源的场景只画静态玻璃。 */
+/**
+ * 播放控件共用流光背景；电视和没有背景来源的场景只画静态玻璃。
+ * [pressedScale] 给可点的单个小控件传 1.04f，工具栏整条不传；[interactionSource] 给玻璃垫在点击区后面的情况用。
+ */
 @Composable
-internal fun Modifier.playerControlGlass(): Modifier =
-    liquidGlass(CircleShape, GlassVariant.Clear, if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current)
+internal fun Modifier.playerControlGlass(
+    pressedScale: Float = 1f,
+    interactionSource: InteractionSource? = null,
+): Modifier = liquidGlass(
+    CircleShape,
+    GlassVariant.Clear,
+    if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current,
+    pressedScale = pressedScale,
+    interactionSource = interactionSource,
+)
 
 /** 横向工具栏：手机高 60dp，平板 56dp；调用方按顺序放入 48dp 的按钮。 */
 @Composable

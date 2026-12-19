@@ -85,6 +85,7 @@ import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.player.AmbientClock
 import com.github.mytv.music.ui.player.rememberScreenReaderOn
 import com.github.mytv.music.ui.providerName
+import com.github.mytv.music.ui.theme.GlassPressedScale
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.GlassVariant
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
@@ -419,8 +420,8 @@ private val ChromeShadow = 6.dp
  * 海报墙浮层的玻璃：Clear 压在照片上；电视没有模糊来源，只画静态玻璃。
  */
 @Composable
-internal fun Modifier.posterGlass(shape: CornerBasedShape): Modifier =
-    liquidGlass(shape, GlassVariant.Clear, if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current)
+internal fun Modifier.posterGlass(shape: CornerBasedShape, pressedScale: Float = 1f): Modifier =
+    liquidGlass(shape, GlassVariant.Clear, if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current, pressedScale = pressedScale)
 private const val ChromeFadeMs = 500
 
 /**
@@ -487,7 +488,7 @@ private fun SettingsButton(onSettings: () -> Unit, enabled: Boolean) {
     Surface(
         onClick = onSettings,
         enabled = enabled,
-        modifier = Modifier.size(56.dp).tvFocusRing(RoundedCornerShape(16.dp)).posterGlass(RoundedCornerShape(16.dp)),
+        modifier = Modifier.size(56.dp).tvFocusRing(RoundedCornerShape(16.dp)).posterGlass(RoundedCornerShape(16.dp), GlassPressedScale),
         shape = RoundedCornerShape(16.dp),
         color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -609,7 +610,7 @@ private fun LocateButton(wall: PosterWallState, enabled: Boolean) {
         onClick = wall::locate,
         enabled = enabled,
         // 高亮时整颗钮填主色，底下不用再画玻璃
-        modifier = Modifier.size(48.dp).tvFocusRing(CircleShape).then(if (hot) Modifier else Modifier.posterGlass(CircleShape)),
+        modifier = Modifier.size(48.dp).tvFocusRing(CircleShape).then(if (hot) Modifier else Modifier.posterGlass(CircleShape, GlassPressedScale)),
         shape = CircleShape,
         color = container,
         contentColor = content,

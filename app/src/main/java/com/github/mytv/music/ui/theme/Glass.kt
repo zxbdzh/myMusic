@@ -2,6 +2,7 @@ package com.github.mytv.music.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +36,9 @@ import dev.chrisbanes.haze.glass.hazeGlassContainer
  */
 enum class GlassVariant { Regular, Clear }
 
+/** 可点的玻璃控件按下时的放大倍数；整块胶囊（里面有多个按钮）不传，保持 1f。 */
+const val GlassPressedScale = 1.04f
+
 /** 播放页自己的模糊来源（流光背景），给压在封面上的次要控件取背景。 */
 val LocalPlayerHaze = staticCompositionLocalOf<HazeState?> { null }
 
@@ -45,7 +49,8 @@ private val ClearDim = Color.Black.copy(alpha = 0.35f)
  * 给这个控件铺一层玻璃。
  *
  * [shape]、[alpha] 可以在动画里逐帧变：样式只建一次，变化在绘制阶段重新解析，不触发重组。
- * [pressedScale] 大于 1 时按下会让玻璃轻微放大；整块胶囊不该跟着单个按钮动的地方传 1f。
+ * [pressedScale] 大于 1 时按下会让玻璃轻微放大；可点的控件传 [GlassPressedScale]，整块胶囊保持 1f。
+ * [interactionSource] 给玻璃不在点击区自己这条链上的情况用（玻璃垫在两个点击区后面）。
  */
 @Composable
 fun Modifier.liquidGlass(
@@ -55,11 +60,12 @@ fun Modifier.liquidGlass(
     fallback: Color = MaterialTheme.colorScheme.surfaceContainer,
     alpha: () -> Float = { 1f },
     pressedScale: Float = 1f,
+    interactionSource: InteractionSource? = null,
 ): Modifier {
     val policy = LocalBlurPolicy.current
     if (state == null || !policy.enabled) {
         // 没有模糊源或模糊不可用：静态玻璃，同一套色调加高光边和很轻的内明暗，底色接近不透明
-        // shortcut: 静态玻璃（电视、关掉模糊、没有模糊源）没有按压放大；需要时在静态分支里补上。
+        // shortcut: 静态玻璃（电视、关掉模糊、没有模糊源）没有按压放大；需要时在静态分支里按 interactionSource 接 scale。
         val a = alpha()
         val onSurface = MaterialTheme.colorScheme.onSurface
         val dark = onSurface.luminance() > 0.5f
@@ -153,6 +159,7 @@ fun Modifier.liquidGlass(
     return under.hazeGlass(
         input = input,
         style = style,
+        interactionSource = interactionSource,
         memberTransition = if (reduceMotion) GlassMemberTransition.None else GlassMemberTransition.MatchedGeometry,
     )
 }

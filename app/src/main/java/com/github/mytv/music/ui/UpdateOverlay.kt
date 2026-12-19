@@ -60,6 +60,7 @@ import com.github.mytv.music.ui.adaptive.DialogAvoidsFold
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.theme.LocalHazeState
+import com.github.mytv.music.ui.theme.GlassPressedScale
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
@@ -134,7 +135,7 @@ private fun UpdateReminderPill(info: UpdateInfo, actions: MusicActions, modifier
     Row(
         modifier
             .clip(CircleShape)
-.liquidGlass(CircleShape, state = LocalPlayerHaze.current ?: LocalHazeState.current, fallback = scheme.surfaceContainerHigh)
+.liquidGlass(CircleShape, state = LocalHazeState.current, fallback = scheme.surfaceContainerHigh, pressedScale = GlassPressedScale)
             .background(scheme.surfaceContainerHigh.copy(alpha = 0.45f), CircleShape)
             .clickable(onClick = actions::reopenUpdatePrompt)
             .tvFocusRing(CircleShape)

@@ -19,6 +19,7 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,6 +66,7 @@ import com.github.mytv.music.ui.player.share.ShareSession
 import com.github.mytv.music.ui.player.share.initialPick
 import com.github.mytv.music.ui.player.share.pickLines
 import com.github.mytv.music.ui.player.share.shareLink
+import com.github.mytv.music.ui.theme.GlassPressedScale
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalSeedColor
 import com.github.mytv.music.ui.theme.isTelevision
@@ -992,7 +994,7 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit)
 
 @Composable
 internal fun CollapsePlayerButton(onClose: () -> Unit) {
-    IconButton(onClick = onClose, modifier = Modifier.playerControlGlass()) {
+    IconButton(onClick = onClose, modifier = Modifier.playerControlGlass(pressedScale = GlassPressedScale)) {
         Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface)
     }
 }
@@ -1026,7 +1028,7 @@ internal fun MoreMenu(
     Box {
         IconButton(
             onClick = { open = true },
-            modifier = Modifier.focusRequester(triggerFocus).playerControlGlass(),
+            modifier = Modifier.focusRequester(triggerFocus).playerControlGlass(pressedScale = GlassPressedScale),
         ) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
         val itemModifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp))
         AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
@@ -1298,7 +1300,7 @@ internal fun SourcePill(
             modifier = modifier
                 .height(32.dp)
                 .tvFocusRing(RoundedCornerShape(16.dp))
-                .playerControlGlass()
+                .playerControlGlass(pressedScale = GlassPressedScale)
                 .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
             shape = RoundedCornerShape(16.dp),
             color = Color.Transparent,
@@ -1330,12 +1332,15 @@ internal fun SourcePill(
     val rightShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
     // 只显示播放器实际解出的码率；档位名只出现在音质面板里
     val qualityText = sourceDetail.ifBlank { "音质" }
+    // 玻璃垫在两个点击区后面，自己收不到指针事件；两个点击区共用一个交互源把按下状态传给它
+    val press = remember { MutableInteractionSource() }
     Box(modifier.height(48.dp)) {
         // 两个点击区共用一块 32dp 玻璃，避免中间两道高光，也不裁掉电视焦点环。
-        Box(Modifier.matchParentSize().padding(vertical = 8.dp).playerControlGlass())
+        Box(Modifier.matchParentSize().padding(vertical = 8.dp).playerControlGlass(pressedScale = GlassPressedScale, interactionSource = press))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(
                 onClick = onOpenSource,
+                interactionSource = press,
                 modifier = Modifier.height(48.dp).tvFocusRing(leftShape)
                     .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
                 shape = leftShape,
@@ -1361,6 +1366,7 @@ internal fun SourcePill(
             Box(Modifier.width(1.dp).height(16.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)))
             Surface(
                 onClick = quality.open,
+                interactionSource = press,
                 modifier = Modifier.height(48.dp).tvFocusRing(rightShape)
                     .semantics { contentDescription = "当前音质：$qualityText。点按切换当前歌曲音质" },
                 shape = rightShape,

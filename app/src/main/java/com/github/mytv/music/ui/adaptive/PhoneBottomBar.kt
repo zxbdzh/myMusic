@@ -110,7 +110,7 @@ private val CompactItemWidth = 48.dp
 /** 两块玻璃相距小于这个值才开始融合；静止时相距 [MiniGap]，各自成块。 */
 private val MergeDistance = 6.dp
 
-/** 导航条一项的宽：4 项加左右各 8dp ≈ 304dp。 */
+/** 导航条一项的宽：4 项加左右各 8dp ≈ 304dp，5 项 376dp；屏幕放不下时按可用宽度收窄。 */
 private val PillItemWidth = 72.dp
 private val PillPadding = 8.dp
 
@@ -170,12 +170,13 @@ fun PhoneBottomBar(
     ) { (mini, nav), constraints ->
         val width = constraints.maxWidth
         val pad = PillPadding.roundToPx()
-        val navExpanded = tabs.size * PillItemWidth.roundToPx() + pad * 2
+        // 360dp 级的屏幕放不下 5 项的 376dp；收窄到可用宽度，各项 weight 平分，右边才不会被切
+        val navExpanded = (tabs.size * PillItemWidth.roundToPx() + pad * 2).coerceAtMost(width)
         val miniCompact = CompactMiniWidth.roundToPx()
         // 紧凑时两块并排，导航项收成只留图标；屏幕窄就再收一点
         val navCompact = ((width - miniCompact - pad * 2) / tabs.size).coerceAtMost(CompactItemWidth.roundToPx()) * tabs.size + pad * 2
         // 展开时迷你播放器跟导航胶囊同宽，两块的左右边才对得齐
-        val miniWidth = lerp(navExpanded.coerceAtMost(width), miniCompact, fraction)
+        val miniWidth = lerp(navExpanded, miniCompact, fraction)
         val m = mini.firstOrNull()?.measure(Constraints(minWidth = miniWidth, maxWidth = miniWidth))
         val navWidth = lerp(navExpanded, navCompact, fraction)
         val n = nav.first().measure(Constraints(minWidth = navWidth, maxWidth = navWidth))

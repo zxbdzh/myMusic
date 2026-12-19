@@ -398,25 +398,23 @@ private class AccentFocusNode(
     }
 }
 
-/**
- * 播放页的浮动工具栏：surfaceContainerHigh 84% 的胶囊、柔和阴影，里面放 48dp 的项。
- * 手机高 60，平板 56；项由调用方按顺序放（歌词、队列、定时、音源、更多）。
- * [glass] 时底色换成 Clear 玻璃，透出流光背景和封面。
- */
+/** 播放控件共用流光背景；电视和没有背景来源的场景只画静态玻璃。 */
+@Composable
+internal fun Modifier.playerControlGlass(): Modifier =
+    liquidGlass(CircleShape, GlassVariant.Clear, if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current)
+
+/** 横向工具栏：手机高 60dp，平板 56dp；调用方按顺序放入 48dp 的按钮。 */
 @Composable
 fun PlayerToolbar(
     modifier: Modifier = Modifier,
     height: Dp = 60.dp,
-    glass: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     HorizontalFloatingToolbar(
         expanded = true,
-        modifier = modifier.height(height).then(
-            if (glass) Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current) else Modifier,
-        ),
+        modifier = modifier.height(height).playerControlGlass(),
         colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-            toolbarContainerColor = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f),
+            toolbarContainerColor = Color.Transparent,
             toolbarContentColor = MaterialTheme.colorScheme.onSurface,
         ),
         contentPadding = PaddingValues(horizontal = 6.dp),

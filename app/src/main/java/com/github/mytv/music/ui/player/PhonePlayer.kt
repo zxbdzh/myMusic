@@ -25,10 +25,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -91,10 +87,7 @@ import com.github.mytv.music.ui.player.stage.LyricStage
 import com.github.mytv.music.ui.player.stage.StageBinding
 import com.github.mytv.music.ui.player.stage.StageInsets
 import com.github.mytv.music.ui.theme.LocalAppearance
-import androidx.compose.foundation.shape.CircleShape
-import com.github.mytv.music.ui.theme.GlassVariant
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
-import com.github.mytv.music.ui.theme.liquidGlass
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
 
@@ -307,12 +300,12 @@ private fun PhoneTopBar(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose, modifier = Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current)) { Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface) }
+            CollapsePlayerButton(onClose)
             // 顶部始终是音源；定时只在工具栏里显示剩余时间
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 SourcePill(song, sourceProvider, sourceDetail, playbackMode, onOpenSource)
             }
-            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist, glass = true)
+            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
         }
     }
 }
@@ -341,13 +334,13 @@ private fun PhoneShortTopBar(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose, modifier = Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current)) { Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface) }
+            CollapsePlayerButton(onClose)
             Spacer(Modifier.weight(1f))
             ToolbarLyricsButton(on = false, onToggle = onLyricsMode)
             ToolbarQueueButton(onOpenQueue)
             ToolbarSleepButton(sleep, onOpenTimer)
             com.github.mytv.music.ui.karaoke.ToolbarVocalButton(compact = true)
-            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist, glass = true)
+            MoreMenu(song, deepLink, actions, floatingLyrics, floatingLyricsLocked, onOpenSource, onLyricsMode, onAddToPlaylist)
         }
     }
 }
@@ -633,7 +626,7 @@ private fun PhoneControls(
                 size = if (short) TransportGroupSize.Compact else TransportGroupSize.Phone,
             )
             if (!short) {
-                PlayerToolbar(Modifier.padding(top = 18.dp), glass = true) {
+                PlayerToolbar(Modifier.padding(top = 18.dp)) {
                     ToolbarLyricsButton(on = false, onToggle = onLyricsMode)
                     ToolbarQueueButton(onOpenQueue)
                     ToolbarSleepButton(sleep, onOpenTimer)

@@ -35,14 +35,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -212,7 +210,7 @@ internal fun WidePlayer(
                 {
                     if (showDefault) {
                         WideGuard(idle, lyricsMode, Modifier.graphicsLayer { alpha = defaultChrome() }) {
-                            IconButton(onClick = onClose) { Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface) }
+                            CollapsePlayerButton(onClose)
                         }
                     }
                 },
@@ -490,9 +488,9 @@ private fun FocusDock(
         VerticalFloatingToolbar(
             expanded = true,
             // 和横向工具栏定高一样定宽：不给宽度时它比内容宽得多
-            modifier = Modifier.width(DockWidth),
+            modifier = Modifier.width(DockWidth).playerControlGlass(),
             colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                toolbarContainerColor = Color.Transparent,
                 toolbarContentColor = MaterialTheme.colorScheme.onSurface,
             ),
             contentPadding = PaddingValues(horizontal = DockSidePadding, vertical = DockPadding),

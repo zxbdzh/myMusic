@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
@@ -68,9 +67,7 @@ import com.github.mytv.music.ui.player.share.shareLink
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalSeedColor
 import com.github.mytv.music.ui.theme.isTelevision
-import com.github.mytv.music.ui.theme.GlassVariant
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
-import com.github.mytv.music.ui.theme.liquidGlass
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import com.github.mytv.music.ui.AddToPlaylistSheet
@@ -966,6 +963,13 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit)
 }
 
 @Composable
+internal fun CollapsePlayerButton(onClose: () -> Unit) {
+    IconButton(onClick = onClose, modifier = Modifier.playerControlGlass()) {
+        Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
 internal fun MoreMenu(
     song: Song,
     deepLink: String,
@@ -975,7 +979,6 @@ internal fun MoreMenu(
     onOpenSource: () -> Unit,
     onLyricsMode: (Boolean) -> Unit,
     onAddToPlaylist: () -> Unit,
-    glass: Boolean = false,
 ) {
     val context = LocalContext.current
     val quality = LocalPlayerQuality.current
@@ -994,7 +997,7 @@ internal fun MoreMenu(
     Box {
         IconButton(
             onClick = { open = true },
-            modifier = if (glass) Modifier.liquidGlass(CircleShape, GlassVariant.Clear, LocalPlayerHaze.current) else Modifier,
+            modifier = Modifier.playerControlGlass(),
         ) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
         AppDropdownMenu(open, onDismissRequest = { open = false }, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) })
@@ -1255,9 +1258,10 @@ internal fun SourcePill(
             modifier = modifier
                 .height(32.dp)
                 .tvFocusRing(RoundedCornerShape(16.dp))
+                .playerControlGlass()
                 .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f),
+            color = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Row(
@@ -1282,26 +1286,27 @@ internal fun SourcePill(
         return
     }
 
-    val container = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)
     val leftShape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
     val rightShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
     // 只显示播放器实际解出的码率；档位名只出现在音质面板里
     val qualityText = sourceDetail.ifBlank { "音质" }
-    Row(modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Surface(
-            onClick = onOpenSource,
-            modifier = Modifier.height(48.dp).tvFocusRing(leftShape)
-                .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
-            shape = leftShape,
-            color = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Box(
-                Modifier.fillMaxHeight().padding(vertical = 8.dp).background(container, leftShape)
-                    .padding(start = 10.dp, end = 8.dp).clearAndSetSemantics {},
-                contentAlignment = Alignment.Center,
+    Box(modifier.height(48.dp)) {
+        // 两个点击区共用一块 32dp 玻璃，避免中间两道高光，也不裁掉电视焦点环。
+        Box(Modifier.matchParentSize().padding(vertical = 8.dp).playerControlGlass())
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                onClick = onOpenSource,
+                modifier = Modifier.height(48.dp).tvFocusRing(leftShape)
+                    .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
+                shape = leftShape,
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    Modifier.padding(vertical = 8.dp).padding(start = 10.dp, end = 8.dp).clearAndSetSemantics {},
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     ProviderIcon(id = song.source, name = provider, size = 18.dp, corner = 5.dp)
                     Text(
                         provider,
@@ -1313,24 +1318,20 @@ internal fun SourcePill(
                     )
                 }
             }
-        }
-        Box(Modifier.width(1.dp).height(32.dp).background(container), contentAlignment = Alignment.Center) {
             Box(Modifier.width(1.dp).height(16.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)))
-        }
-        Surface(
-            onClick = quality.open,
-            modifier = Modifier.height(48.dp).tvFocusRing(rightShape)
-                .semantics { contentDescription = "当前音质：$qualityText。点按切换当前歌曲音质" },
-            shape = rightShape,
-            color = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Box(
-                Modifier.fillMaxHeight().padding(vertical = 8.dp).background(container, rightShape)
-                    .padding(start = 8.dp, end = 8.dp).clearAndSetSemantics {},
-                contentAlignment = Alignment.Center,
+            Surface(
+                onClick = quality.open,
+                modifier = Modifier.height(48.dp).tvFocusRing(rightShape)
+                    .semantics { contentDescription = "当前音质：$qualityText。点按切换当前歌曲音质" },
+                shape = rightShape,
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.padding(8.dp).clearAndSetSemantics {},
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(
                         qualityText,
                         Modifier.widthIn(max = 110.dp),

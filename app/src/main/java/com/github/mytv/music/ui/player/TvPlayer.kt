@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +51,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -99,7 +99,6 @@ import com.github.mytv.music.ui.CoverBox
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.formatTime
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlin.math.abs
 import kotlin.math.max
@@ -364,7 +363,7 @@ private fun TvNowPlayingPill(song: Song, ambient: Boolean, fade: State<Float>, a
             .widthIn(max = 380.dp)
             .height(64.dp)
             .clip(RoundedCornerShape(32.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(32.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 8.dp, end = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -496,7 +495,7 @@ private fun TvDock(
             .fillMaxWidth()
             .graphicsLayer { this.alpha = alpha() }
             .blockTouchesWhen(ambient)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f), RoundedCornerShape(DockCorner))
+            .liquidGlass(RoundedCornerShape(DockCorner), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -584,6 +583,7 @@ private fun DockAction(
         onClick = onClick,
         modifier = modifier
             .size(48.dp)
+            .liquidGlass(CircleShape, state = null, fallback = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
             .tvFocusRing(CircleShape)
             .semantics {
                 role = Role.Button
@@ -591,7 +591,7 @@ private fun DockAction(
             },
         shape = CircleShape,
         // 开着只把图标染主色，不换底色：电视 dock 一排圆钮，哪块变色都抢焦点
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+        color = Color.Transparent,
         contentColor = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
     ) {
         Box(contentAlignment = Alignment.Center) { Icon(icon, label) }
@@ -606,8 +606,7 @@ private fun TvNotice(notice: String, alpha: () -> Float) {
         notice,
         Modifier
             .graphicsLayer { this.alpha = alpha() }
-            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .liquidGlass(RoundedCornerShape(12.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,

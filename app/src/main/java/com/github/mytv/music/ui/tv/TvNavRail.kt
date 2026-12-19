@@ -1,10 +1,10 @@
 package com.github.mytv.music.ui.tv
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -54,6 +54,7 @@ import androidx.compose.ui.zIndex
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.ui.Cover
 import com.github.mytv.music.ui.TopTab
+import com.github.mytv.music.ui.theme.liquidGlass
 
 private val Collapsed = 88.dp
 private val Expanded = 240.dp
@@ -84,7 +85,7 @@ fun TvNavRail(
                 Modifier
                     .fillMaxHeight()
                     .animatedWidth(width)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .liquidGlass(RoundedCornerShape(0.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerLow)
                     .onFocusChanged { expanded = it.hasFocus }
                     .focusProperties { onEnter = { selectedFocus?.requestFocus() } }
                     .focusGroup()

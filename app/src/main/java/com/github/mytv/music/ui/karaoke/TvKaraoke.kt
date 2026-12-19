@@ -121,6 +121,7 @@ import com.github.mytv.music.ui.player.TransportGroupSize
 import com.github.mytv.music.ui.player.TvSeekStepMs
 import com.github.mytv.music.ui.player.seekStepTarget
 import com.github.mytv.music.ui.settings.QrCodeImage
+import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -321,9 +322,9 @@ private fun StageHintChip(hint: StageHint?, modifier: Modifier = Modifier) {
     }
     val current = shown ?: return
     Surface(
-        modifier.graphicsLayer { this.alpha = alpha.value },
+        modifier.graphicsLayer { this.alpha = alpha.value }.liquidGlass(RoundedCornerShape(24.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f)),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
+        color = Color.Transparent,
     ) {
         Row(
             Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -347,7 +348,7 @@ private fun NowSinging(c: StageControls, modifier: Modifier = Modifier) {
             .widthIn(max = 380.dp)
             .height(64.dp)
             .clip(RoundedCornerShape(32.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(32.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 8.dp, end = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -375,7 +376,7 @@ private fun QueuedPill(queued: Int, next: Song?) {
         Modifier
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(24.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 8.dp, end = 20.dp)
             .widthIn(max = 320.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -407,7 +408,7 @@ private fun OrderQr(url: String, modifier: Modifier = Modifier) {
     Row(
         modifier
             .clip(RoundedCornerShape(24.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(24.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 10.dp, end = 18.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -425,7 +426,7 @@ private fun MicPill(mic: Pair<ImageVector, String>, modifier: Modifier = Modifie
         modifier
             .height(40.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(20.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 12.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -467,7 +468,7 @@ private fun StageDock(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f), RoundedCornerShape(28.dp))
+            .liquidGlass(RoundedCornerShape(28.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -546,9 +547,9 @@ private fun VocalChip(karaoke: KaraokeState, modifier: Modifier = Modifier) {
     val accompaniment = karaoke.enabled && karaoke.effectivePercent == Karaoke.PRESET_ACCOMPANIMENT
     Surface(
         onClick = { toggleAccompaniment(karaoke) },
-        modifier = modifier.height(48.dp).tvFocusRing(CircleShape).semantics { role = Role.Button },
+        modifier = modifier.height(48.dp).tvFocusRing(CircleShape).liquidGlass(CircleShape, state = null, fallback = if (accompaniment) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)).semantics { role = Role.Button },
         shape = CircleShape,
-        color = if (accompaniment) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+        color = Color.Transparent,
         contentColor = if (accompaniment) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
     ) {
         Row(Modifier.padding(start = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -574,12 +575,13 @@ private fun StageDockAction(
         modifier = Modifier
             .size(size)
             .tvFocusRing(CircleShape)
+            .liquidGlass(CircleShape, state = null, fallback = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
             .semantics {
                 role = Role.Button
                 if (on) stateDescription = "已开启"
             },
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+        color = Color.Transparent,
         contentColor = tint ?: if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
     ) {
         Box(contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(iconSize)) }

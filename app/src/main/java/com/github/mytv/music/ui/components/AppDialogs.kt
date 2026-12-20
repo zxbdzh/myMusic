@@ -153,20 +153,16 @@ fun AppDropdownMenu(
 }
 
 
-private val SnackbarShape = RoundedCornerShape(24.dp)
+private val SnackbarShape = RoundedCornerShape(20.dp)
 
 /**
- * 提示条也是功能层浮层，统一走玻璃。
- * 底色从 M3 的反色改回主题色：浅色主题下玻璃是浅的，反色的白字会糊在上面。
+ * 提示条是功能层浮层，但比按钮大得多：整条都开实时模糊时，背后列表的字会被折进玻璃里，
+ * 和提示文字叠在一起，真机上看就是一块脏的磨砂板。这里用静态玻璃——底色几乎不透，
+ * 只留很轻的高光边，字始终压干净的底上；别的玻璃控件照样实时模糊。
  */
 @Composable
-private fun Modifier.snackbarGlass(): Modifier {
-    val glass = LocalPlayerHaze.current ?: LocalHazeState.current
-    val base = MaterialTheme.colorScheme.surfaceContainer
-    return liquidGlass(SnackbarShape, state = glass, fallback = base)
-        // 提示条常压在列表文字上，着色器的折射会把下面的字翻出来叠在提示文字上，再垫一层底色压住
-        .background(base.copy(alpha = 0.45f), SnackbarShape)
-}
+private fun Modifier.snackbarGlass(): Modifier =
+    liquidGlass(SnackbarShape, state = null, fallback = MaterialTheme.colorScheme.surfaceContainer)
 
 @Composable
 fun AppSnackbarHost(

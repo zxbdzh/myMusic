@@ -51,6 +51,7 @@ private val ClearDim = Color.Black.copy(alpha = 0.35f)
  *
  * [shape]、[alpha] 可以在动画里逐帧变：样式只建一次，变化在绘制阶段重新解析，不触发重组。
  * [pressedScale] 大于 1 时按下会让玻璃轻微放大；可点的控件传 [GlassPressedScale]，整块胶囊保持 1f。
+ * [tintAlpha] 压住背后内容、托住上面的字：tint 铺在模糊之上、高光边之下，密度够时不用再往玻璃上盖实色。
  * [interactionSource] 给玻璃不在点击区自己这条链上的情况用（玻璃垫在两个点击区后面）。
  */
 @Composable
@@ -61,6 +62,7 @@ fun Modifier.liquidGlass(
     fallback: Color = MaterialTheme.colorScheme.surfaceContainer,
     alpha: () -> Float = { 1f },
     pressedScale: Float = 1f,
+    tintAlpha: Float = 0f,
     interactionSource: InteractionSource? = null,
 ): Modifier {
     val policy = LocalBlurPolicy.current
@@ -73,7 +75,8 @@ fun Modifier.liquidGlass(
         val clear = variant == GlassVariant.Clear
         // 高对比度：底色完全不透明，高光边换成实线描边，背后内容不再透出
         val highContrast = LocalAppearance.current.highContrast
-        val base = if (highContrast) fallback.copy(alpha = 1f) else if (clear) ClearDim else fallback.copy(alpha = fallback.alpha * 0.97f)
+        // 静态玻璃本来就不透，tintAlpha 只抬不降，免得没模糊的设备反倒更透
+        val base = if (highContrast) fallback.copy(alpha = 1f) else if (clear) ClearDim else fallback.copy(alpha = fallback.alpha * maxOf(0.97f, tintAlpha))
         val sheen = if (clear) 0.06f else if (dark) 0.07f else 0.10f
         val shade = if (clear) 0f else if (dark) 0.12f else 0.04f
         val edgeTop = if (clear) 0.30f else if (dark) 0.26f else 0.60f
@@ -104,14 +107,14 @@ fun Modifier.liquidGlass(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val systemDark = isSystemInDarkTheme()
     // 本地主题和系统不一致时底色要够实才托得住字：库的 tint 和降级底色都只读系统深浅色
-    val tintAlpha = 0.75f
-    val style = remember(variant, pressedScale, reduceMotion, highContrast, localDark, systemDark, fallback) {
+    val mismatchTint = 0.75f
+    val style = remember(variant, pressedScale, reduceMotion, highContrast, localDark, systemDark, fallback, tintAlpha) {
         val base = when (variant) {
             GlassVariant.Regular -> GlassStyle.regular.then {
                 if (localDark != systemDark) {
                     // 有模糊时 tint 垫在模糊上面；没有模糊时 fallbackColor 才是底色
-                    tint(fallback.copy(alpha = tintAlpha))
-                    fallbackColor(fallback.copy(alpha = tintAlpha))
+                    tint(fallback.copy(alpha = mismatchTint))
+                    fallbackColor(fallback.copy(alpha = mismatchTint))
                 }
                 if (localDark) {
                     // 按库自己的 regularDark 抄的
@@ -141,6 +144,8 @@ fun Modifier.liquidGlass(
                 }
             }
         }.then {
+            // 带字的玻璃加密度：tint 在模糊之上、高光边之下，比另盖一层实色干净
+            if (tintAlpha > 0f && !highContrast) tint(fallback.copy(alpha = tintAlpha.coerceIn(0f, 1f)))
             when (val current = shapeState.value) {
                 is ContinuousRoundedCornerShape -> shape(current)
                 is RoundedCornerShape -> shape(current)

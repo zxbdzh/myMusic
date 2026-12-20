@@ -189,8 +189,7 @@ private fun PickHint(modifier: Modifier) {
     Text(
         "点句子增减 · 最多 $SHARE_MAX_LINES 句",
         modifier
-            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh, tintAlpha = 0.85f)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         fontSize = 13.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

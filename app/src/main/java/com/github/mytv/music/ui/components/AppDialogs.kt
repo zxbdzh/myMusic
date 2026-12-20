@@ -2,44 +2,54 @@ package com.github.mytv.music.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.AlertDialogDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
-
 import com.github.mytv.music.ui.theme.LocalHazeState
 import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
+
 /** Dialog / Popup 是独立窗口，主窗口根节点的点按检测覆盖不到，统一在各自内容容器上补一层。 */
 @Composable
 fun AppAlertDialog(
@@ -58,13 +68,14 @@ fun AppAlertDialog(
     tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
     properties: DialogProperties = DialogProperties(),
 ) {
-    // 弹窗底色改成透明，玻璃垫在它下面；模糊关掉时玻璃自己退回 containerColor
+    // 弹窗底色改成透明，玻璃垫在它下面；模糊关掉时自己退回 containerColor
+    // 弹窗和菜单都是「厚」材质：压在彩色封面上时 0.75 的 tint 会把整块黄绿糊上来，垫到 0.92
     val glass = LocalPlayerHaze.current ?: LocalHazeState.current
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,
         modifier = modifier.appTapHaptics().then(
-            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor) else Modifier
+            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor, tintAlpha = 0.92f) else Modifier
         ),
         dismissButton = dismissButton,
         icon = icon,
@@ -137,8 +148,9 @@ fun AppDropdownMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
+        // 弹窗和菜单一样是「厚」材质：压在彩色封面上时，0.75 的 tint 会把整块黄绿糊上来，垫到 0.92
         modifier = focusModifier.appTapHaptics().then(
-            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor) else Modifier
+            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor, tintAlpha = 0.92f) else Modifier
         ),
         offset = offset,
         scrollState = scrollState,
@@ -151,7 +163,6 @@ fun AppDropdownMenu(
         content = content,
     )
 }
-
 
 private val SnackbarShape = RoundedCornerShape(20.dp)
 
@@ -173,34 +184,59 @@ fun AppSnackbarHost(
     SnackbarHost(hostState, modifier, snackbar)
 }
 
+/**
+ * 提示条：贴在底栏上方的小胶囊，按内容收窄（上限 360dp）、最多两行。
+ * 底色用反色（和平台默认提示条一致）：提示条是纯文字状态，压在彩色封面上深底最稳，也不跟页面一个色。
+ */
 @Composable
 fun AppSnackbar(snackbarData: SnackbarData, modifier: Modifier = Modifier) {
-    Snackbar(
-        snackbarData = snackbarData,
-        modifier = modifier.snackbarGlass(),
-        shape = SnackbarShape,
-        containerColor = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        actionColor = MaterialTheme.colorScheme.primary,
-        actionContentColor = MaterialTheme.colorScheme.primary,
-        dismissActionContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+    val visuals = snackbarData.visuals
+    Row(
+        modifier
+            .widthIn(max = 360.dp)
+            .clip(SnackbarShape)
+            .background(MaterialTheme.colorScheme.inverseSurface)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            visuals.message,
+            color = MaterialTheme.colorScheme.surface,
+            // 内容短时按文字收窄，长了下到两行再省略，不撑满整屏
+            modifier = Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val label = visuals.actionLabel
+        if (label != null) {
+            TextButton(
+                onClick = snackbarData::performAction,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
+            ) { Text(label) }
+        }
+    }
 }
 
+/** 同一条提示条，内容自己给（AI 分类进度、电视的撤销键都要自定义内容）。 */
 @Composable
 fun AppSnackbar(
     modifier: Modifier = Modifier,
     action: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Snackbar(
-        modifier = modifier.snackbarGlass(),
-        action = action,
-        shape = SnackbarShape,
-        containerColor = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        actionContentColor = MaterialTheme.colorScheme.primary,
-        dismissActionContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        content = content,
-    )
+    Row(
+        modifier
+            .widthIn(max = 360.dp)
+            .clip(SnackbarShape)
+            .snackbarGlass()
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        content()
+        action?.invoke()
+    }
 }

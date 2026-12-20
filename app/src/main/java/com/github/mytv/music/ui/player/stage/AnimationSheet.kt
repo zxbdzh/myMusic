@@ -1039,7 +1039,7 @@ private fun TvUndoSnackbar(data: SnackbarData, label: String, onFocused: (Boolea
                         true
                     }
                     .tvFocusRing(RoundedCornerShape(20.dp)),
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.inversePrimary),
             ) { Text(label) }
         },
     ) { Text(data.visuals.message) }

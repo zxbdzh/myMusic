@@ -18,6 +18,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SnackbarData
@@ -26,6 +27,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -167,13 +169,12 @@ fun AppDropdownMenu(
 private val SnackbarShape = RoundedCornerShape(20.dp)
 
 /**
- * 提示条是功能层浮层，但比按钮大得多：整条都开实时模糊时，背后列表的字会被折进玻璃里，
- * 和提示文字叠在一起，真机上看就是一块脏的磨砂板。这里用静态玻璃——底色几乎不透，
- * 只留很轻的高光边，字始终压干净的底上；别的玻璃控件照样实时模糊。
+ * 提示条统一一种样式：反色深底、白字（和平台 Snackbar 一致）。提示条是纯文字状态，
+ * 压在彩色封面和列表上都最深最稳，也不再跟页面底色混成一块浅板。
  */
 @Composable
-private fun Modifier.snackbarGlass(): Modifier =
-    liquidGlass(SnackbarShape, state = null, fallback = MaterialTheme.colorScheme.surfaceContainer)
+private fun Modifier.noticeSurface(): Modifier =
+    clip(SnackbarShape).background(MaterialTheme.colorScheme.inverseSurface)
 
 @Composable
 fun AppSnackbarHost(
@@ -193,9 +194,10 @@ fun AppSnackbar(snackbarData: SnackbarData, modifier: Modifier = Modifier) {
     val visuals = snackbarData.visuals
     Row(
         modifier
+            // 窄屏留出左右边距，圆角不至于贴着屏幕边
+            .padding(horizontal = 12.dp)
             .widthIn(max = 360.dp)
-            .clip(SnackbarShape)
-            .background(MaterialTheme.colorScheme.inverseSurface)
+            .noticeSurface()
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -229,14 +231,16 @@ fun AppSnackbar(
 ) {
     Row(
         modifier
+            .padding(horizontal = 12.dp)
             .widthIn(max = 360.dp)
-            .clip(SnackbarShape)
-            .snackbarGlass()
+            .noticeSurface()
             .padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        content()
-        action?.invoke()
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.surface) {
+            content()
+            action?.invoke()
+        }
     }
 }

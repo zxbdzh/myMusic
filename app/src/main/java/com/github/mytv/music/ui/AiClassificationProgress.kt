@@ -30,7 +30,7 @@ internal fun AiClassificationProgress(titles: Collection<String>) {
         ) {
             CircularProgressIndicator(
                 modifier = Modifier.size(18.dp),
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.inversePrimary,
                 strokeWidth = 2.dp,
             )
             Text(

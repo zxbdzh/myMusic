@@ -1144,7 +1144,8 @@ internal fun PlayCountTag(text: String, modifier: Modifier = Modifier) {
     Row(
         modifier
             .heightIn(min = 22.dp)
-            .liquidGlass(RoundedCornerShape(12.dp), GlassVariant.Clear, state = null)
+            // 白字要稳定的深底：Clear 只垫 35% 黑，高对比度下又退回浅色 surfaceContainer，字会花
+            .liquidGlass(RoundedCornerShape(12.dp), fallback = Color(0xFF1C1B1F), state = null)
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .semantics { contentDescription = "$text 次播放" },
         verticalAlignment = Alignment.CenterVertically,

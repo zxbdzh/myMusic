@@ -107,7 +107,12 @@ fun TabletNavRail(selected: String, onSelect: (String) -> Unit, onSettings: () -
             .holdSwitchTabs(horizontal = false, onSwitch = switchTab),
         containerColor = Color.Transparent,
     ) {
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(12.dp))
+        // 矮窗口（544 高）放不下五项加设置：标签区自己滚，设置永远贴在轨底
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
         tabs.forEach { tab ->
             val on = selected == tab.route
             NavigationRailItem(
@@ -118,7 +123,7 @@ fun TabletNavRail(selected: String, onSelect: (String) -> Unit, onSettings: () -
                 modifier = Modifier.padding(vertical = 4.dp),
             )
         }
-        Spacer(Modifier.weight(1f))
+        }
         val on = selected == "settings"
         NavigationRailItem(
             selected = on,

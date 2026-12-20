@@ -169,8 +169,8 @@ fun AppDropdownMenu(
 private val SnackbarShape = RoundedCornerShape(20.dp)
 
 /**
- * 提示条统一一种样式：反色深底、白字（和平台 Snackbar 一致）。提示条是纯文字状态，
- * 压在彩色封面和列表上都最深最稳，也不再跟页面底色混成一块浅板。
+ * 提示条统一一种样式：反色底加反色前景（和平台 Snackbar 一致）。提示条是纯文字状态，
+ * 压在彩色封面和列表上对比最稳，也不再跟页面底色混成一块浅板。
  */
 @Composable
 private fun Modifier.noticeSurface(): Modifier =

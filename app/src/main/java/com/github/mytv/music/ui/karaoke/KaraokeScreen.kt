@@ -1107,7 +1107,7 @@ private fun StageMore(c: StageControls) {
     val triggerFocus = remember { FocusRequester() }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.focusRequester(triggerFocus).tvFocusRing(CircleShape)) { Icon(Icons.Filled.MoreVert, "更多") }
-        AppDropdownMenu(expanded = open, onDismissRequest = { open = false }, restoreFocus = triggerFocus) {
+        AppDropdownMenu(expanded = open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(
                 text = { Text("伴奏来源") },
                 onClick = {

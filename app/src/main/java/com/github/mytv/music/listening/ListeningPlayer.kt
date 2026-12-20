@@ -87,7 +87,7 @@ internal fun ListeningPlayer(
                     val ids = (listOf("0") + List(tones?.length() ?: 0) { tones!!.getString(it) }).distinct()
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         items(ids) { id ->
-                            TextButton(modifier = Modifier.tvFocusRing(), onClick = {
+                            TextButton(modifier = Modifier.fillMaxWidth().tvFocusRing(), onClick = {
                                 if (song.extra["tone"] != id) model.playBook(song.albumId, song.id, tone = id)
                                 panel = ""
                             }) {

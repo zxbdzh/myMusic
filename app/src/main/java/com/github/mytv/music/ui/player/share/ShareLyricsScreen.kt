@@ -1516,7 +1516,7 @@ private fun TextFormatRow(format: ShareTextFormat, hasLink: Boolean, index: Int,
         trailing = {
             Box {
                 Icon(Icons.Filled.ArrowDropDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(16.dp)) {
+                AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
                     ShareTextFormat.entries.forEach { option ->
                         val enabled = option != ShareTextFormat.WithLink || hasLink
                         DropdownMenuItem(

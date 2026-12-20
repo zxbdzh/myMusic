@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -63,15 +64,15 @@ internal fun ListeningAccount(model: MusicViewModel, close: () -> Unit) {
     if (model.listeningHistory.signedIn) {
         AppAlertDialog(onDismissRequest = close, title = { Text(model.listeningHistory.name) },
             text = { Text(warning.ifBlank { "退出后切回游客，保留此账号的收听记录。" }) },
-            confirmButton = { TextButton({ change("") }, enabled = !busy) { Text("退出登录") } },
-            dismissButton = { TextButton(close) { Text("取消") } })
+            confirmButton = { TextButton({ change("") }, Modifier.tvFocusRing(), enabled = !busy) { Text("退出登录") } },
+            dismissButton = { TextButton(close, Modifier.tvFocusRing()) { Text("取消") } })
         return
     }
     Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding()) {
-                Row {
-                    TextButton(close) { Text("取消") }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    TextButton(close, Modifier.tvFocusRing()) { Text("取消") }
                     Text(warning.ifBlank { "在番茄官网登录，完成后点右侧按钮" }, Modifier.weight(1f).padding(12.dp))
                     Button(onClick = {
                         val cookie = CookieManager.getInstance().getCookie(SITE).orEmpty()
@@ -186,7 +187,7 @@ internal fun ReviewDialog(model: MusicViewModel, id: String, dismiss: () -> Unit
         }
     }
     AppAlertDialog(onDismissRequest = dismiss, title = { Text("书评") },
-        confirmButton = { TextButton(dismiss) { Text("关闭") } },
+        confirmButton = { TextButton(dismiss, Modifier.tvFocusRing()) { Text("关闭") } },
         text = {
             Column {
                 if (signedIn) {

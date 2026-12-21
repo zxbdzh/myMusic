@@ -48,8 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
-import com.github.mytv.music.ui.theme.LocalHazeState
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 
 /** Dialog / Popup 是独立窗口，主窗口根节点的点按检测覆盖不到，统一在各自内容容器上补一层。 */
@@ -72,12 +70,11 @@ fun AppAlertDialog(
 ) {
     // 弹窗底色改成透明，玻璃垫在它下面；模糊关掉时自己退回 containerColor
     // 弹窗和菜单都是「厚」材质：压在彩色封面上时 0.75 的 tint 会把整块黄绿糊上来，垫到 0.92
-    val glass = LocalPlayerHaze.current ?: LocalHazeState.current
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,
         modifier = modifier.appTapHaptics().then(
-            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor, tintAlpha = 0.92f) else Modifier
+            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, fallback = containerColor) else Modifier
         ),
         dismissButton = dismissButton,
         icon = icon,
@@ -126,7 +123,6 @@ fun AppDropdownMenu(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // 同上：菜单底色改成透明，玻璃垫在它下面
-    val glass = LocalPlayerHaze.current ?: LocalHazeState.current
     val tv = LocalAppWindow.current.isTv
     val menuFocus = remember { FocusRequester() }
     // 电视：菜单是独立的 Popup 窗口，打开后里面没有焦点目标，遥控器方向键和确认键落不到菜单项上。
@@ -152,7 +148,7 @@ fun AppDropdownMenu(
         onDismissRequest = onDismissRequest,
         // 弹窗和菜单一样是「厚」材质：压在彩色封面上时，0.75 的 tint 会把整块黄绿糊上来，垫到 0.92
         modifier = focusModifier.appTapHaptics().then(
-            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, state = glass, fallback = containerColor, tintAlpha = 0.92f) else Modifier
+            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, fallback = containerColor) else Modifier
         ),
         offset = offset,
         scrollState = scrollState,

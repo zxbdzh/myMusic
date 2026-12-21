@@ -66,8 +66,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.ui.formatTime
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.GlassVariant
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 
 /**
@@ -106,10 +104,8 @@ fun WavySeekBar(
     }
     val spokenFraction = if (duration > 0) (spokenPosition.toFloat() / duration).coerceIn(0f, 1f) else 0f
     Column(modifier) {
-        // 拖动时整条进度条浮成一块 Clear 玻璃，松手淡回；不在播放页里没有模糊来源，不加
-        val playerHaze = LocalPlayerHaze.current
         val glassAlpha by animateFloatAsState(
-            if (dragging && playerHaze != null) 1f else 0f,
+            if (dragging) 1f else 0f,
             if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultEffectsSpec(),
             label = "seekGlass",
         )
@@ -118,8 +114,8 @@ fun WavySeekBar(
                 .fillMaxWidth()
                 .height(32.dp)
                 .then(
-                    if (playerHaze != null && (dragging || glassAlpha > 0f)) {
-                        Modifier.liquidGlass(CircleShape, GlassVariant.Clear, playerHaze, alpha = { glassAlpha })
+                    if (dragging || glassAlpha > 0f) {
+                        Modifier.liquidGlass(CircleShape, alpha = { glassAlpha })
                     } else {
                         Modifier
                     },

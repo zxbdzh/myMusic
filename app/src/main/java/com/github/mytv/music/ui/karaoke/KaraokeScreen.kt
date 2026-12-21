@@ -133,7 +133,6 @@ import com.github.mytv.music.ui.player.stage.pin
 import com.github.mytv.music.ui.player.stage.rememberAnimationDraft
 import com.github.mytv.music.ui.player.stage.rememberLyricDirector
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -141,7 +140,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import dev.chrisbanes.haze.hazeSource
 import kotlin.math.abs
 
 /** 进度跳了这么多（拖进度、切歌）就当重新开始，之前的话筒帧不和新位置混在一起。 */
@@ -657,7 +655,6 @@ fun KaraokeScreen(state: MusicUiState, position: State<Long>, actions: MusicActi
             pulse = rememberBackdropPulse(),
             rhythmOffsetMs = state.rhythmOffsetMs,
             scrim = if (wide) BackdropScrim.WideFocus else BackdropScrim.PhoneLyrics,
-            modifier = LocalPlayerHaze.current?.let { Modifier.hazeSource(it) } ?: Modifier,
         )
         val lane: @Composable ColumnScope.(Dp, TextUnit, TextUnit) -> Unit = { laneHeight, size, bigSize ->
             LaneAndLyrics(

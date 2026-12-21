@@ -87,7 +87,6 @@ import com.github.mytv.music.ui.components.sharedNowPlayingSheet
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.glassContainer
 import com.github.mytv.music.ui.theme.liquidGlass
-import dev.chrisbanes.haze.glass.ContinuousRoundedCornerShape
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -197,7 +196,7 @@ private fun NavCapsule(
     fraction: Float,
     onExitSelection: (() -> Unit)?,
 ) {
-    val shape = ContinuousRoundedCornerShape(percent = 50)
+    val shape = RoundedCornerShape(percent = 50)
     val index = tabs.indexOfFirst { it.route == selected }
     // 按住胶囊左右滑切到相邻标签页（右滑上一个、左滑下一个），到头停住；读屏有同样的自定义操作
     val switchTab: (Int) -> Unit = { step ->
@@ -295,7 +294,7 @@ fun MiniPlayer(
     val currentThreshold by rememberUpdatedState(threshold)
     val currentActions by rememberUpdatedState(actions)
     val container = MaterialTheme.colorScheme.secondaryContainer
-    val shape = ContinuousRoundedCornerShape(lerp(20.dp, CompactHeight / 2, fraction))
+    val shape = RoundedCornerShape(lerp(20.dp, CompactHeight / 2, fraction))
     val source = state.currentSource?.providerName ?: song.source
     val nextLabel = if (song.isChapter) "下一章" else "下一首"
     val queueLabel = if (song.isChapter) "打开目录" else "打开播放队列"

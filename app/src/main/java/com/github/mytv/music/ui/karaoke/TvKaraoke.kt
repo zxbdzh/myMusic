@@ -322,7 +322,7 @@ private fun StageHintChip(hint: StageHint?, modifier: Modifier = Modifier) {
     }
     val current = shown ?: return
     Surface(
-        modifier.graphicsLayer { this.alpha = alpha.value }.liquidGlass(RoundedCornerShape(24.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f)),
+        modifier.graphicsLayer { this.alpha = alpha.value }.liquidGlass(RoundedCornerShape(24.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f)),
         shape = RoundedCornerShape(24.dp),
         color = Color.Transparent,
     ) {
@@ -348,7 +348,7 @@ private fun NowSinging(c: StageControls, modifier: Modifier = Modifier) {
             .widthIn(max = 380.dp)
             .height(64.dp)
             .clip(RoundedCornerShape(32.dp))
-            .liquidGlass(RoundedCornerShape(32.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(32.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 8.dp, end = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -376,7 +376,7 @@ private fun QueuedPill(queued: Int, next: Song?) {
         Modifier
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
-            .liquidGlass(RoundedCornerShape(24.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(24.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 8.dp, end = 20.dp)
             .widthIn(max = 320.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -408,7 +408,7 @@ private fun OrderQr(url: String, modifier: Modifier = Modifier) {
     Row(
         modifier
             .clip(RoundedCornerShape(24.dp))
-            .liquidGlass(RoundedCornerShape(24.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(24.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 10.dp, end = 18.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -426,7 +426,7 @@ private fun MicPill(mic: Pair<ImageVector, String>, modifier: Modifier = Modifie
         modifier
             .height(40.dp)
             .clip(RoundedCornerShape(20.dp))
-            .liquidGlass(RoundedCornerShape(20.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(20.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 12.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -468,7 +468,7 @@ private fun StageDock(
     Column(
         Modifier
             .fillMaxWidth()
-            .liquidGlass(RoundedCornerShape(28.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
+            .liquidGlass(RoundedCornerShape(28.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -547,7 +547,7 @@ private fun VocalChip(karaoke: KaraokeState, modifier: Modifier = Modifier) {
     val accompaniment = karaoke.enabled && karaoke.effectivePercent == Karaoke.PRESET_ACCOMPANIMENT
     Surface(
         onClick = { toggleAccompaniment(karaoke) },
-        modifier = modifier.height(48.dp).tvFocusRing(CircleShape).liquidGlass(CircleShape, state = null, fallback = if (accompaniment) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)).semantics { role = Role.Button },
+        modifier = modifier.height(48.dp).tvFocusRing(CircleShape).liquidGlass(CircleShape, fallback = if (accompaniment) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)).semantics { role = Role.Button },
         shape = CircleShape,
         color = Color.Transparent,
         contentColor = if (accompaniment) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
@@ -575,7 +575,7 @@ private fun StageDockAction(
         modifier = Modifier
             .size(size)
             .tvFocusRing(CircleShape)
-            .liquidGlass(CircleShape, state = null, fallback = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+            .liquidGlass(CircleShape, fallback = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
             .semantics {
                 role = Role.Button
                 if (on) stateDescription = "已开启"

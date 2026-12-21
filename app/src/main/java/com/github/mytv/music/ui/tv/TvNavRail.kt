@@ -85,7 +85,7 @@ fun TvNavRail(
                 Modifier
                     .fillMaxHeight()
                     .animatedWidth(width)
-                    .liquidGlass(RoundedCornerShape(0.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerLow)
+                    .liquidGlass(RoundedCornerShape(0.dp), fallback = MaterialTheme.colorScheme.surfaceContainerLow)
                     .onFocusChanged { expanded = it.hasFocus }
                     .focusProperties { onEnter = { selectedFocus?.requestFocus() } }
                     .focusGroup()

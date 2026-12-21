@@ -108,7 +108,6 @@ import com.github.mytv.music.ui.player.rememberParsedLyrics
 import com.github.mytv.music.ui.player.rememberSystemAnimationsOff
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalBlurPolicy
-import com.github.mytv.music.ui.theme.GlassVariant
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlin.math.PI
 import kotlin.math.cos
@@ -876,7 +875,7 @@ private fun CardIconButton(icon: ImageVector, description: String, onClick: () -
     IconButton(
         onClick = onClick,
         // 卡上的圆钮不占实时模糊预算：静态 Clear 玻璃（暗化加高光边）
-        modifier = modifier.size(40.dp).tvFocusRing(CircleShape).liquidGlass(CircleShape, GlassVariant.Clear, state = null),
+        modifier = modifier.size(40.dp).tvFocusRing(CircleShape).liquidGlass(CircleShape),
         colors = IconButtonDefaults.iconButtonColors(
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,

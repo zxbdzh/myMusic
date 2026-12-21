@@ -71,7 +71,6 @@ import com.github.mytv.music.ui.components.Posture
 import com.github.mytv.music.ui.player.playerFoldSplit
 import com.github.mytv.music.ui.player.rememberSystemAnimationsOff
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.launch
 
@@ -189,7 +188,7 @@ private fun PickHint(modifier: Modifier) {
     Text(
         "点句子增减 · 最多 $SHARE_MAX_LINES 句",
         modifier
-            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh, tintAlpha = 0.85f)
+            .liquidGlass(RoundedCornerShape(12.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         fontSize = 13.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

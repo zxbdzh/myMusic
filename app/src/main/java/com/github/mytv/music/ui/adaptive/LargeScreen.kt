@@ -91,7 +91,6 @@ import com.github.mytv.music.ui.player.TransportGroupSize
 import com.github.mytv.music.ui.player.sleepLabel
 import com.github.mytv.music.ui.theme.PlayerTheme
 import com.github.mytv.music.ui.theme.liquidGlass
-import dev.chrisbanes.haze.glass.ContinuousRoundedCornerShape
 
 /** 平板导航栏：四个入口在上，设置在底部。FAB 菜单不和导航栏同屏，新建入口改在页面里用 Split button。 */
 @Composable
@@ -166,7 +165,7 @@ fun BottomPlayerBar(
     val song = state.current ?: return
     val container = MaterialTheme.colorScheme.surfaceContainer
     // 胶囊本体：玻璃挂在内容节点上（排在上下留白之后），所以玻璃画的就是胶囊自己的范围
-    val capsule = Modifier.fillMaxSize().padding(vertical = 12.dp).liquidGlass(ContinuousRoundedCornerShape(20.dp), fallback = container)
+    val capsule = Modifier.fillMaxSize().padding(vertical = 12.dp).liquidGlass(RoundedCornerShape(20.dp), fallback = container)
     val anchor = rememberFoldAnchor()
     // 只在竖折痕（书本、双竖）上分两段；左段放不下封面、歌名和三个按钮时当没有折痕。
     // 没有折痕时不读 anchor：平板首次摆放后不必为它多重组一次

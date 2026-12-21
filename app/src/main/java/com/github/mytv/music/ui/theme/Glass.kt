@@ -6,21 +6,13 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
-import dev.chrisbanes.haze.HazeState
-
-/** 玻璃变体。材质已回退，只剩类型给调用点兼容。 */
-enum class GlassVariant { Regular, Clear }
 
 /** 可点的玻璃控件按下时的放大倍数；整块胶囊（里面有多个按钮）不传，保持 1f。 */
 const val GlassPressedScale = 1.04f
-
-/** 播放页自己的模糊来源（流光背景），给压在封面上的次要控件取背景。 */
-val LocalPlayerHaze = staticCompositionLocalOf<HazeState?> { null }
 
 /**
  * 给这个控件铺一层表面色。
@@ -31,12 +23,9 @@ val LocalPlayerHaze = staticCompositionLocalOf<HazeState?> { null }
 @Composable
 fun Modifier.liquidGlass(
     shape: CornerBasedShape,
-    variant: GlassVariant = GlassVariant.Regular,
-    state: HazeState? = LocalHazeState.current,
     fallback: Color = MaterialTheme.colorScheme.surfaceContainer,
     alpha: () -> Float = { 1f },
     pressedScale: Float = 1f,
-    tintAlpha: Float = 0f,
     interactionSource: InteractionSource? = null,
 ): Modifier {
     val reduceMotion = LocalAppearance.current.reduceMotion

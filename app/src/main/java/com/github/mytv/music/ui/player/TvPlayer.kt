@@ -369,7 +369,7 @@ private fun TvNowPlayingPill(song: Song, ambient: Boolean, fade: State<Float>, a
             .widthIn(max = 380.dp)
             .height(64.dp)
             .clip(RoundedCornerShape(32.dp))
-            .liquidGlass(RoundedCornerShape(32.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+            .liquidGlass(RoundedCornerShape(32.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .padding(start = 8.dp, end = 22.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -502,7 +502,7 @@ private fun TvDock(
             .fillMaxWidth()
             .graphicsLayer { this.alpha = alpha() }
             .blockTouchesWhen(ambient)
-            .liquidGlass(RoundedCornerShape(DockCorner), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
+            .liquidGlass(RoundedCornerShape(DockCorner), fallback = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.9f))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -617,7 +617,7 @@ private fun DockAction(
         onClick = onClick,
         modifier = modifier
             .size(size)
-            .liquidGlass(CircleShape, state = null, fallback = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+            .liquidGlass(CircleShape, fallback = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
             .tvFocusRing(CircleShape)
             .semantics {
                 role = Role.Button
@@ -678,7 +678,7 @@ private fun TvNotice(notice: String, alpha: () -> Float) {
         notice,
         Modifier
             .graphicsLayer { this.alpha = alpha() }
-            .liquidGlass(RoundedCornerShape(12.dp), state = null, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
+            .liquidGlass(RoundedCornerShape(12.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,

@@ -241,11 +241,6 @@ dependencies {
     implementation(libs.androidx.compose.material.icons)
     implementation(libs.material.kolor)
     implementation(libs.material.kolor.palette)
-    implementation(libs.haze)
-    implementation(libs.haze.blur)
-    implementation(libs.haze.blur.materials)
-    implementation(libs.haze.glass)
-    implementation(libs.haze.glass.material3)
     implementation(libs.androidx.media3.common)
     // music.op.wiki 的音频要绕过证书校验，OkHttp 数据源是按域名接进播放器的那一层
     implementation(libs.androidx.media3.datasource.okhttp)

@@ -70,9 +70,6 @@ import com.github.mytv.music.ui.theme.GlassPressedScale
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalSeedColor
 import com.github.mytv.music.ui.theme.isTelevision
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import com.github.mytv.music.ui.AddToPlaylistSheet
 import com.github.mytv.music.ui.defaultPlaylistGroup
 import androidx.compose.material.icons.filled.Download
@@ -275,8 +272,6 @@ fun PlayerScreen(
         }
     }
     val pulse = rememberBackdropPulse()
-    // 播放页自己的模糊来源：流光背景和封面。压在上面的次要控件从这里取背景
-    val playerHaze = LocalPlayerHaze.current ?: remember { HazeState() }
     val favoriteKeys = remember(favorites) { favorites.mapTo(HashSet()) { it.key } }
     val favorite = remember(favoriteKeys, song.key, state.current, state.currentTrack) {
         isFavoriteForCurrentPlayback(song, state.current, state.currentTrack?.primarySource?.song, favoriteKeys)
@@ -591,7 +586,6 @@ fun PlayerScreen(
             pulse = pulse,
             rhythmOffsetMs = state.rhythmOffsetMs,
             scrim = scrim,
-            modifier = Modifier.hazeSource(playerHaze),
         )
         // 自己画背景、又想用流光当背景的模式（AMLL 选“流光”）：宿主的流光停掉以后由模式按同样的参数再画一份
         val stagePulse = rememberBackdropPulse()
@@ -631,7 +625,6 @@ fun PlayerScreen(
             LocalShareLyricsRequest provides { openShare() },
             LocalStageBackdrop provides stageBackdrop,
             LocalStageLatent provides latentReport,
-            LocalPlayerHaze provides playerHaze,
         ) {
             when {
                 window.isTv -> TvPlayer(

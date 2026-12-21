@@ -149,19 +149,11 @@ import com.github.mytv.music.ui.settings.LocalTvPhonePanel
 import com.github.mytv.music.ui.settings.TvPhonePanelHost
 import com.github.mytv.music.ui.settings.TvPhonePanelRoot
 import com.github.mytv.music.ui.settings.settingsRoutes
-import com.github.mytv.music.ui.theme.LocalBlurPolicy
-import com.github.mytv.music.ui.theme.LocalGlassTilt
-import com.github.mytv.music.ui.theme.LocalHazeState
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import com.github.mytv.music.ui.theme.PlayerTheme
-import com.github.mytv.music.ui.theme.rememberGlassTilt
 import com.github.mytv.music.ui.tv.TvNavRail
 import com.github.mytv.music.widget.SearchRequest
 import com.github.mytv.music.widget.WidgetTarget
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 
 /** 顶层入口。设置不再占一格：手机在“我的”右上角，平板和电视在导航栏底部。 */
 enum class TopTab(val route: String, val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
@@ -252,12 +244,6 @@ fun MyMusicApp(model: MusicViewModel) {
     var anchorFocusable by remember { mutableStateOf(false) }
     // 播放页打开时它自己上报底部控件区的高度，更新胶囊读它让开
     val playerChrome = remember { PlayerBottomChrome() }
-    val hazeState = rememberHazeState()
-    // 播放页的模糊来源：播放页里的次要控件和盖在它上面的面板共用
-    val playerHaze = remember { HazeState() }
-    // 海报墙和 K 歌各自的模糊来源（墙 / 流光背景）
-    val posterHaze = remember { HazeState() }
-    val karaokeHaze = remember { HazeState() }
     val pageChrome = remember { PageChromeScheme() }
     val selectionChrome = remember { SelectionChrome() }
     // 启动页只在建图时定一次；记住的是用户选的那个，切走的tab由返回栈同步
@@ -599,15 +585,11 @@ fun MyMusicApp(model: MusicViewModel) {
         value = withContext(Dispatchers.IO) { LyricFonts.resolve(context, state.lyricFonts) }
     }
 
-    // 玻璃材质已回退，倾斜高光不再需要；保留提供者让调用点不用改
-    val glassTilt = rememberGlassTilt(enabled = false)
 
     CompositionLocalProvider(
         LocalListeningAvailable provides model.fanqie.available,
         LocalAppWindow provides window,
         LocalLyricFont provides lyricFont,
-        LocalHazeState provides hazeState,
-        LocalGlassTilt provides glassTilt,
         LocalAppSnackbar provides snackbar,
         // 电视不滑：不给环境，整套滑动代码不进组合
         LocalSongSwipeEnv provides if (window.isTv) null else swipeEnv,
@@ -686,7 +668,7 @@ fun MyMusicApp(model: MusicViewModel) {
                                 navController = nav,
                                 startDestination = startupTab.route,
                                 // 手指一滚列表，开着的那一行收起
-                                modifier = Modifier.fillMaxSize().nestedScroll(swipeEnv.coordinator.scrollConnection).nestedScroll(barScroll).hazeSource(hazeState),
+                                modifier = Modifier.fillMaxSize().nestedScroll(swipeEnv.coordinator.scrollConnection).nestedScroll(barScroll),
                                 enterTransition = { if (state.reduceMotion) EnterTransition.None else fadeIn(enterSpec) },
                                 exitTransition = { if (state.reduceMotion) ExitTransition.None else fadeOut(exitSpec) },
                                 popEnterTransition = { if (state.reduceMotion) EnterTransition.None else fadeIn(enterSpec) },
@@ -753,7 +735,7 @@ fun MyMusicApp(model: MusicViewModel) {
             ) {
                 PlayerTheme {
                     val playlists by model.localPlaylists.collectAsState()
-                    CompositionLocalProvider(LocalPlayerHaze provides posterHaze.takeIf { !playerVisible && !karaokeVisible }) {
+                    run {
                         PosterWallScreen(
                             state = state,
                             position = position,
@@ -777,7 +759,7 @@ fun MyMusicApp(model: MusicViewModel) {
                     playerComposed.value = true
                     onDispose { playerComposed.value = false }
                 }
-                CompositionLocalProvider(LocalCoverVisibilityScope provides this, LocalPlayerHaze provides playerHaze) {
+                CompositionLocalProvider(LocalCoverVisibilityScope provides this) {
                 PlayerTheme {
                     Box(Modifier.sharedNowPlayingSheet().fillMaxSize()) {
                         PlayerScreen(
@@ -818,7 +800,7 @@ fun MyMusicApp(model: MusicViewModel) {
                 exit = fadeOut(),
             ) {
                 PlayerTheme {
-                    CompositionLocalProvider(LocalPlayerHaze provides karaokeHaze) {
+                    run {
                         com.github.mytv.music.ui.karaoke.KaraokeScreen(state, position, actions)
                     }
                 }
@@ -843,7 +825,7 @@ fun MyMusicApp(model: MusicViewModel) {
         }
 
         // 播放页在最上面时，这一片面板的玻璃模糊的是播放页的流光背景；否则模糊的是下面的页面
-        CompositionLocalProvider(LocalPlayerHaze provides playerHaze.takeIf { playerVisible && !posterVisible && !karaokeVisible }) {
+        run {
         if (queueOpen) {
             PlayerTheme {
                 if (state.current?.source == "fanqie") com.github.mytv.music.listening.ChapterDialog(state, actions) { queueOpen = false }

@@ -126,7 +126,6 @@ import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.components.sharedCollectionCover
 import com.github.mytv.music.ui.relativeTime
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.GlassVariant
 import com.github.mytv.music.ui.theme.liquidGlass
 import java.util.Locale
 
@@ -1145,7 +1144,7 @@ internal fun PlayCountTag(text: String, modifier: Modifier = Modifier) {
         modifier
             .heightIn(min = 22.dp)
             // 白字要稳定的深底：Clear 只垫 35% 黑，高对比度下又退回浅色 surfaceContainer，字会花
-            .liquidGlass(RoundedCornerShape(12.dp), fallback = Color(0xFF1C1B1F), state = null)
+            .liquidGlass(RoundedCornerShape(12.dp), fallback = Color(0xFF1C1B1F))
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .semantics { contentDescription = "$text 次播放" },
         verticalAlignment = Alignment.CenterVertically,

@@ -87,13 +87,10 @@ import com.github.mytv.music.ui.player.rememberScreenReaderOn
 import com.github.mytv.music.ui.providerName
 import com.github.mytv.music.ui.theme.GlassPressedScale
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.GlassVariant
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import dev.chrisbanes.haze.hazeSource
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -127,7 +124,6 @@ internal fun PosterWallScreen(
     val window = LocalAppWindow.current
     val tv = window.isTv
     // 墙是浮层玻璃的模糊来源；被播放页盖住时 AppNavigation 不给来源，浮层退回静态玻璃
-    val wallSource = LocalPlayerHaze.current?.let { Modifier.hazeSource(it) } ?: Modifier
     // 海报墙是慢慢逛的，手一直悬在屏幕前点来点去：开着时常亮，别逛到一半熄屏（电视走设置里的开关）
     RequestKeepScreenOn(!tv && active)
     val songs = state.queue
@@ -212,7 +208,6 @@ internal fun PosterWallScreen(
     ) {
         PosterWall(
             state = wall,
-            modifier = wallSource,
             songs = songs,
             currentIndex = currentIndex,
             feed = feed?.let { PosterFeed(it.appending, it.stalled) },
@@ -421,7 +416,7 @@ private val ChromeShadow = 6.dp
  */
 @Composable
 internal fun Modifier.posterGlass(shape: CornerBasedShape, pressedScale: Float = 1f): Modifier =
-    liquidGlass(shape, GlassVariant.Clear, if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current, pressedScale = pressedScale)
+    liquidGlass(shape, pressedScale = pressedScale)
 private const val ChromeFadeMs = 500
 
 /**

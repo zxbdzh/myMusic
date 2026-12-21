@@ -44,8 +44,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.ui.theme.liquidGlass
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.roundToInt
 
 /**
@@ -93,7 +91,6 @@ fun PageScaffold(
     // 顶栏叠在内容上面：大顶栏的底色从透明渐变成玻璃，内容滚到它下面才有东西可模糊。
     // 固定顶栏（large = false）没有可用的滚动状态，保持不透明底色。
     val glassOn by remember { derivedStateOf { large && scroll.state.overlappedFraction > 0f } }
-    val barHaze = rememberHazeState()
     var headerHeight by remember { mutableIntStateOf(0) }
     Scaffold(
         modifier = modifier.nestedScroll(scroll.nestedScrollConnection).semantics { paneTitle = title },
@@ -102,7 +99,7 @@ fun PageScaffold(
         floatingActionButton = floatingActionButton,
     ) {
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.followTopBar { scroll.state.heightOffset }.hazeSource(barHaze)) {
+            Box(Modifier.followTopBar { scroll.state.heightOffset }) {
                 content(
                     PaddingValues(
                         top = with(LocalDensity.current) { (headerHeight - scroll.state.heightOffset).toDp() },
@@ -117,7 +114,6 @@ fun PageScaffold(
                         if (glassOn) {
                             Modifier.liquidGlass(
                                 RoundedCornerShape(0.dp),
-                                state = barHaze,
                                 fallback = MaterialTheme.colorScheme.surfaceContainer,
                                 alpha = { scroll.state.overlappedFraction },
                             )

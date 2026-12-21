@@ -17,7 +17,6 @@ composeBom = "2026.09.00"
 material3Expressive = "1.5.0-alpha25"
 materialKolor = "6.0.0"
 # 固定 2.2.0：2.3.0 起要求 minSdk 24、compileSdk 37.1 和 Compose Multiplatform 1.13.0，本项目 minSdk 23 用不了
-haze = "2.2.0"
 baselineprofile = "1.5.0"
 benchmarkMacro = "1.5.0"
 profileinstaller = "1.4.1"
@@ -67,11 +66,6 @@ androidx-compose-window-size = { module = "androidx.compose.material3:material3-
 androidx-compose-material-icons = { module = "androidx.compose.material:material-icons-extended" }
 material-kolor = { module = "com.materialkolor:material-kolor-material3", version.ref = "materialKolor" }
 material-kolor-palette = { module = "com.materialkolor:material-kolor-palette", version.ref = "materialKolor" }
-haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
-haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
-haze-blur-materials = { module = "dev.chrisbanes.haze:haze-blur-materials", version.ref = "haze" }
-haze-glass = { module = "dev.chrisbanes.haze:haze-glass", version.ref = "haze" }
-haze-glass-material3 = { module = "dev.chrisbanes.haze:haze-glass-material3", version.ref = "haze" }
 androidx-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 androidx-media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
 androidx-media3-decoder = { module = "androidx.media3:media3-decoder", version.ref = "media3" }

@@ -202,7 +202,6 @@ import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.linkProviderId
 import com.github.mytv.music.ui.providerMark
 import com.github.mytv.music.ui.providerName
-import com.github.mytv.music.ui.theme.LocalHazeState
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -622,7 +621,7 @@ private fun SearchField(
             .heightIn(min = 56.dp)
             .tvFocusRing(shape, scale = 1.02f)
             .clip(shape)
-            .liquidGlass(shape, state = LocalHazeState.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh, tintAlpha = 0.85f)
+            .liquidGlass(shape, fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
             .then(if (focused && !tv) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
             .padding(start = if (onBack != null) 4.dp else 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -709,7 +708,7 @@ private fun HomePage(ctx: SearchCtx, narrow: Modifier) {
             // 平板：与 Docked search view 同样的面板，宽度跟搜索框一致
             Box(
                 narrow
-                    .liquidGlass(DockedShape, state = LocalHazeState.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh, tintAlpha = 0.85f),
+                    .liquidGlass(DockedShape, fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
                 HomeContent(ctx, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), readClipboard = true)
             }
@@ -735,7 +734,7 @@ private fun DockedPanel(ctx: SearchCtx, onDismiss: () -> Unit) {
                 .widthIn(max = 640.dp)
                 .fillMaxWidth()
                 .heightIn(max = 560.dp)
-                .liquidGlass(DockedShape, state = LocalHazeState.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh, tintAlpha = 0.85f),
+                .liquidGlass(DockedShape, fallback = MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                 KindToggle(ctx, Modifier.fillMaxWidth())

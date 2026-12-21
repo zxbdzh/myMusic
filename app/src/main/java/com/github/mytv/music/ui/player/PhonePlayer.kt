@@ -88,9 +88,7 @@ import com.github.mytv.music.ui.player.stage.LyricStage
 import com.github.mytv.music.ui.player.stage.StageBinding
 import com.github.mytv.music.ui.player.stage.StageInsets
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
-import dev.chrisbanes.haze.hazeSource
 import kotlin.math.roundToInt
 
 /**
@@ -256,7 +254,7 @@ internal fun PhonePlayer(
                     onDoubleTap = onFavoriteBurst,
                     sharedElement = true,
                     // 歌词页左上角的小圆就是“回到封面”按钮；图层缩放后点按范围也跟着缩到小圆
-                    modifier = (LocalPlayerHaze.current?.let { Modifier.hazeSource(it) } ?: Modifier).then(
+                    modifier = Modifier.then(
                         if (lyricsMode) {
                             Modifier
                                 .clickable(interactionSource = null, indication = null, role = Role.Button) { onLyricsMode(false) }
@@ -649,7 +647,7 @@ private fun PhoneNotice(notice: String, alpha: () -> Float) {
         notice,
         Modifier
             .graphicsLayer { this.alpha = alpha() }
-            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh, tintAlpha = 0.85f)
+            .liquidGlass(RoundedCornerShape(12.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,

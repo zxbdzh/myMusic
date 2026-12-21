@@ -106,7 +106,6 @@ import com.github.mytv.music.ui.player.stage.rememberLyricsFallback
 import com.github.mytv.music.ui.player.stage.ToolbarAnimationButton
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlin.math.roundToInt
 
@@ -654,7 +653,7 @@ internal fun WideNotice(notice: String) {
     Text(
         notice,
         Modifier
-            .liquidGlass(RoundedCornerShape(12.dp), state = LocalPlayerHaze.current, fallback = MaterialTheme.colorScheme.surfaceContainerHigh, tintAlpha = 0.85f)
+            .liquidGlass(RoundedCornerShape(12.dp), fallback = MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,

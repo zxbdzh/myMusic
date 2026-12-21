@@ -79,8 +79,6 @@ import com.github.mytv.music.ui.adaptive.DialogFoldAnchor
 import com.github.mytv.music.ui.adaptive.dialogFoldAnchor
 import com.github.mytv.music.ui.adaptive.rememberDialogFoldSplit
 import com.github.mytv.music.ui.theme.LocalAppearance
-import com.github.mytv.music.ui.theme.LocalHazeState
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -145,7 +143,6 @@ fun AdaptiveSheet(
     val window = LocalAppWindow.current
     val guard = rememberUpdatedState(dismissGuard)
     // 面板底色是 Regular 玻璃：模糊的是面板后面那一页；播放页在最上面时取播放页自己的流光背景
-    val glassState = LocalPlayerHaze.current ?: LocalHazeState.current
     if (window.isPhone) {
         // 按钮刚点过：面板从按钮的位置长出来，不从底部滑上来；平板、电视分支不用，但也在这里取走
         val origin = remember { SheetOrigin.take() }
@@ -214,7 +211,7 @@ fun AdaptiveSheet(
             BackHandler(enabled = dismissGuard?.blocked() == true) { guard.value?.onBlocked() }
             // 玻璃挂在面板内容里而不是面板本体上：本体上排在位移前面，玻璃会画在没位移的位置并把内容裁掉
             Box(Modifier.fillMaxWidth()) {
-                Box(Modifier.matchParentSize().liquidGlass(sheetShape, state = glassState, fallback = sheetColor))
+                Box(Modifier.matchParentSize().liquidGlass(sheetShape, fallback = sheetColor))
                 Column(Modifier.fillMaxWidth().appTapHaptics().padding(bottom = 16.dp)) {
                     BottomSheetDefaults.DragHandle(Modifier.align(Alignment.CenterHorizontally).clickable { close() })
                     SheetHeader(title, subtitle, subtitleProvider, null)
@@ -340,7 +337,7 @@ fun AdaptiveSheet(
                             translationX = size.width * 0.6f * backProgress * toward
                         }
                         // 平板的侧边面板和手机底部面板一样是玻璃；电视保持不透明
-                        .then(if (tv) Modifier else Modifier.liquidGlass(panelShape, state = glassState, fallback = panelColor)),
+                        .then(if (tv) Modifier else Modifier.liquidGlass(panelShape, fallback = panelColor)),
                     shape = panelShape,
                     color = if (tv) panelColor else Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onSurface,

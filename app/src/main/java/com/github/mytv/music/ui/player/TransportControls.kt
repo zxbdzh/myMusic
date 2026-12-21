@@ -86,8 +86,6 @@ import com.github.mytv.music.playback.SleepTimerState
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.SheetOrigin
 import com.github.mytv.music.ui.components.tvFocusRing
-import com.github.mytv.music.ui.theme.GlassVariant
-import com.github.mytv.music.ui.theme.LocalPlayerHaze
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -416,9 +414,7 @@ internal fun Modifier.playerControlGlass(
     interactionSource: InteractionSource? = null,
 ): Modifier = liquidGlass(
     CircleShape,
-    GlassVariant.Clear,
-    if (LocalAppWindow.current.isTv) null else LocalPlayerHaze.current,
-    pressedScale = pressedScale,
+        pressedScale = pressedScale,
     interactionSource = interactionSource,
 )
 

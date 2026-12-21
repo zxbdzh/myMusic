@@ -107,6 +107,7 @@ import com.github.mytv.music.ui.MusicChip
 import com.github.mytv.music.ui.MusicUiState
 import com.github.mytv.music.ui.PlaylistPickerSheet
 import com.github.mytv.music.ui.TrackActionsSheet
+import com.github.mytv.music.ui.artist.collectionKey
 import com.github.mytv.music.ui.components.AppLoading
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.PageScaffold
@@ -116,6 +117,7 @@ import com.github.mytv.music.ui.components.SelectionBar
 import com.github.mytv.music.ui.components.SelectionPredictiveBack
 import com.github.mytv.music.ui.components.SelectionState
 import com.github.mytv.music.ui.components.selectionBackPreview
+import com.github.mytv.music.ui.components.sharedCollectionCover
 import com.github.mytv.music.ui.components.Skeleton
 import com.github.mytv.music.ui.components.SkeletonRows
 import com.github.mytv.music.ui.components.SongRow
@@ -437,7 +439,7 @@ private fun ChartCarousel(
                 // 不另设 contentDescription：轮播项的描述会落在子节点上，和下面的标题文字一起被读两遍
                 .clickable { onOpen(chart) },
         ) {
-            CoverBox(chart.cover, chart.name, Modifier.fillMaxSize().sharedCollectionCover("${CollectionKind.Chart.name}|${chart.id}", RoundedCornerShape(28.dp)), RectangleShape, 56f)
+            CoverBox(chart.cover, chart.name, Modifier.fillMaxSize().sharedCollectionCover(collectionKey(CollectionKind.Chart, chart.source, chart.id), RoundedCornerShape(28.dp)), RectangleShape, 56f)
             Box(
                 Modifier
                     .fillMaxSize()
@@ -643,7 +645,7 @@ private fun ChartCardRow(
     GridRow(row, columns, modifier) { chart, itemModifier ->
         DiscoverCard(
             cover = chart.cover,
-            coverKey = "${CollectionKind.Chart.name}|${chart.id}",
+            coverKey = collectionKey(CollectionKind.Chart, chart.source, chart.id),
             title = chart.name,
             subtitle = chart.updateFrequency.ifBlank { provider },
             onClick = { onOpen(chart) },
@@ -1095,7 +1097,7 @@ internal fun DiscoverCard(
     coverShape: Shape = RoundedCornerShape(20.dp),
     aspect: Float = 1f,
     badge: String = "",
-    coverKey: String = "",
+    coverKey: String? = null,
     onLongClick: (() -> Unit)? = null,
     onFocused: () -> Unit = {},
     spokenTitle: String = "",

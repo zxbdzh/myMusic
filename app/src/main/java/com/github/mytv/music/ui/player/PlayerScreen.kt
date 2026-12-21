@@ -20,6 +20,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +38,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
@@ -929,7 +929,9 @@ private const val APPLY_FADE_MS = 400
 @Composable
 internal fun rememberIdleAlpha(idle: IdleState, spec: AnimationSpec<Float> = spring()): State<Float> {
     val alpha = remember { Animatable(1f) }
-    val currentSpec by rememberUpdatedState(spec)
+    // 减少动画时控件显隐直接到位，不再起弹簧
+    val reduceMotion = LocalAppearance.current.reduceMotion || rememberSystemAnimationsOff()
+    val currentSpec by rememberUpdatedState(if (reduceMotion) snap() else spec)
     LaunchedEffect(idle, alpha) {
         snapshotFlow { idle.idle }.collectLatest { alpha.animateTo(if (it) 0f else 1f, currentSpec) }
     }
@@ -1378,7 +1380,7 @@ internal fun SourcePill(
                         qualityText,
                         Modifier.weight(1f, fill = false).widthIn(max = 110.dp),
                         style = MaterialTheme.typography.labelLarge,
-                        // 小屏先缩短码率文字的占宽，保留下拉箭头和完整的格式名。
+                        // 小屏空间不够时先缩字号，缩短码率文字的占宽，保留下拉箭头和完整的格式名
                         autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 14.sp, stepSize = 1.sp),
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

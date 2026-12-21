@@ -44,9 +44,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +63,7 @@ import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.theme.GlassPressedScale
 import com.github.mytv.music.ui.theme.liquidGlass
+import com.github.mytv.music.ui.components.requestFocusWithRetry
 import kotlinx.coroutines.delay
 import java.time.ZoneId
 
@@ -107,8 +108,13 @@ fun UpdateOverlay(
     val strip = window.isPhone
     val tv = window.isTv
     val actionFocus = remember { FocusRequester() }
+    val failureFocus = remember { FocusRequester() }
+    // 浮层出现时原焦点往往已经跟着下载按钮消失，必须重试到卡片真正挂上焦点
     LaunchedEffect(update.permissionRequired, tv) {
-        if (update.permissionRequired && tv) runCatching { actionFocus.requestFocus() }
+        if (update.permissionRequired && tv) actionFocus.requestFocusWithRetry()
+    }
+    LaunchedEffect(failure, update.permissionRequired, tv) {
+        if (failure && !update.permissionRequired && tv) failureFocus.requestFocusWithRetry()
     }
     // 不拦截触摸：只有浮层本身占的位置能点到，其余手势照常落到下面的页面
     Box(Modifier.fillMaxSize()) {
@@ -118,7 +124,7 @@ fun UpdateOverlay(
             .then(if (strip) Modifier.fillMaxWidth() else Modifier.width(PillWidth))
         when {
             update.permissionRequired -> InstallPermissionCard(info, actions, actionFocus, slot)
-            failure -> UpdateFailurePill(update, actions, slot)
+            failure -> UpdateFailurePill(update, actions, failureFocus, slot)
             reminder -> UpdateReminderPill(info, actions, slot)
             else -> UpdatePill(info, update, progress, slot)
         }
@@ -139,10 +145,10 @@ private fun UpdateReminderPill(info: UpdateInfo, actions: MusicActions, modifier
             .clickable(onClick = actions::reopenUpdatePrompt)
             .tvFocusRing(CircleShape)
             .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+            // 内部按钮已移除，整条是唯一按钮；读屏仍需报出「按钮」类型
             .semantics(mergeDescendants = true) {
-                liveRegion = LiveRegionMode.Polite
-                // 内部「更新」已不是按钮，整条是唯一的按钮，读屏仍要报类型
                 role = Role.Button
+                liveRegion = LiveRegionMode.Polite
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -190,7 +196,7 @@ fun UpdatePromptDialog(info: UpdateInfo, silentInstallExpected: Boolean, actions
         "下载并校验后系统会弹出安装确认，请点击继续。"
     }
     val confirmFocus = remember { FocusRequester() }
-    LaunchedEffect(tv) { if (tv) runCatching { confirmFocus.requestFocus() } }
+    LaunchedEffect(tv) { if (tv) confirmFocus.requestFocusWithRetry() }
     val zone = remember { ZoneId.systemDefault() }
     val release = remember(info.size, info.publishedAt, zone) {
         buildString {
@@ -284,7 +290,7 @@ private fun UpdatePill(info: UpdateInfo, update: UpdateUiState, progress: () -> 
 
 /** 下载失败的提示：说明原因，可以重试，也可以先收起继续用。 */
 @Composable
-private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, modifier: Modifier) {
+private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, actionFocus: FocusRequester, modifier: Modifier) {
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier
@@ -310,7 +316,10 @@ private fun UpdateFailurePill(update: UpdateUiState, actions: MusicActions, modi
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        TextButton(onClick = actions::downloadUpdate, modifier = Modifier.tvFocusRing(CircleShape)) {
+        TextButton(
+            onClick = actions::downloadUpdate,
+            modifier = Modifier.focusRequester(actionFocus).tvFocusRing(CircleShape),
+        ) {
             Text("重试", color = scheme.onErrorContainer, fontWeight = FontWeight.Bold)
         }
         IconButton(onClick = actions::dismissUpdate, modifier = Modifier.tvFocusRing(CircleShape)) {

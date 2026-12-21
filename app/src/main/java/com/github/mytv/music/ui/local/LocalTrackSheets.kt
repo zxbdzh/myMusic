@@ -78,6 +78,7 @@ import com.github.mytv.music.ui.ConfirmDialog
 import com.github.mytv.music.data.local.LocalIdentity
 import com.github.mytv.music.data.local.LocalItem
 import com.github.mytv.music.data.local.LocalLibrary
+import com.github.mytv.music.data.local.LocalLrc
 import com.github.mytv.music.data.local.LocalMatchMethod
 import com.github.mytv.music.data.local.LocalMatchNetworkException
 import com.github.mytv.music.data.local.LocalTags
@@ -95,6 +96,7 @@ import com.github.mytv.music.ui.components.ProviderIcon
 import com.github.mytv.music.ui.components.SectionLabel
 import com.github.mytv.music.ui.components.SegmentGap
 import com.github.mytv.music.ui.components.segmentShape
+import com.github.mytv.music.ui.components.tvFieldFocusExit
 import com.github.mytv.music.ui.components.tvFocusRing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -154,6 +156,10 @@ internal fun LocalTrackInfoSheet(
     val hasLrc by produceState(initialValue = row.lrcUri.isNotBlank(), row.localId, row.lrcUri, row.dataPath) {
         value = withContext(Dispatchers.IO) { library.hasSidecar(row) }
     }
+    val embedded by produceState<String?>(null, row.localId, row.uri, row.dataPath) {
+        value = withContext(Dispatchers.IO) { library.readEmbedded(row) }
+    }
+    val timedEmbedded = embedded?.let(LocalLrc::looksLikeLrc) == true
     AdaptiveSheet(
         onDismiss = onDismiss,
         title = song.title,
@@ -196,11 +202,13 @@ internal fun LocalTrackInfoSheet(
                 onClick = null,
                 icon = Icons.Filled.Lyrics,
                 summary = when {
+                    timedEmbedded -> "用文件内嵌的歌词"
                     hasLrc && preferLrc -> "用文件旁的同名 .lrc"
                     match != null && hasLrc -> "用${providerName(emptyList(), row.matchProvider)}的歌词；文件旁有同名 .lrc"
                     match != null -> "用${providerName(emptyList(), row.matchProvider)}的歌词"
                     hasLrc -> "用文件旁的同名 .lrc"
-                    else -> "没有歌词：匹配上或在文件旁放同名 .lrc 就有"
+                    embedded != null -> "用文件内嵌的歌词"
+                    else -> "没有歌词：匹配上、文件旁放同名 .lrc 或文件里带歌词就有"
                 },
                 showChevron = false,
             )
@@ -331,7 +339,7 @@ internal fun LocalRematchSheet(target: LocalMatchTarget, library: LocalLibrary, 
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
+                modifier = Modifier.fillMaxWidth().focusRequester(searchFocus).tvFieldFocusExit(),
                 singleLine = true,
                 label = { Text("搜索") },
                 leadingIcon = { Icon(Icons.Filled.Search, null) },

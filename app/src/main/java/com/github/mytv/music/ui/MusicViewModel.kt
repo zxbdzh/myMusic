@@ -516,6 +516,8 @@ data class MusicUiState(
      * 「登录已过期，请重新扫码」，别让一行「已登录」挂在那儿。
      */
     val loginExpiredProviders: Set<String> = emptySet(),
+    val favoriteSync: Map<String, FavoriteSyncPreference> = emptyMap(),
+    val favoriteSyncEnabled: Boolean = true,
     val sourcePickerTrack: CanonicalTrack? = null,
     val sourcePickerQueue: List<CanonicalTrack> = emptyList(),
     val sourcePickerBusy: String = "",

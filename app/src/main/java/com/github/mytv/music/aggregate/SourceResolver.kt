@@ -240,16 +240,25 @@ class SourceResolver(
         qualityOverride: AudioQuality?,
     ): Resolution = coroutineScope {
         val startedAt = System.currentTimeMillis()
-        val probes = ordered.map { source ->
-            val explicit = source.providerId == explicitProvider
-            source to async {
-                probeSource(
+        // 同一平台的多条候选（Apple 的卡密与直连）在组内按顺序走：卡密取不到才去直连，
+        // 不会两种方式同时抢着请求，直连的码率也就顶不掉卡密那路
+        suspend fun probeGroup(sources: List<TrackSource>): Probe {
+            var lastSkip: Probe.Skipped? = null
+            for (source in sources) {
+                val explicit = source.providerId == explicitProvider
+                val probe = probeSource(
                     track, source, cookieMap[source.providerId].orEmpty(), card,
                     // 分享不接受试听：连显式固定的平台也不能返回片段
                     (policy.allowPreview || explicit) && !rejectPreview,
                     customGeneration, customSongs, qualityOverride,
                 )
+                if (probe is Probe.Ready) return probe
+                lastSkip = probe as Probe.Skipped
             }
+            return lastSkip ?: Probe.Skipped("没有候选")
+        }
+        val probes = ordered.groupBy { it.providerId }.values.map { sources ->
+            sources.first() to async { probeGroup(sources) }
         }
         // 洛雪伪源跑的是脚本，单个脚本 15 秒、整轮 30 秒才判超时。原生候选已经有能放的地址时，
         // 不能让每首歌都陪着慢脚本干等（#138：开着洛雪「播放全部」半天不响）——脚本从起跑算最多

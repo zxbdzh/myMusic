@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.LinkedHashMap
 
@@ -214,32 +215,77 @@ class SourceResolver(
         // 首选平台只是排在候选最前，取不到仍按「音乐源」顺序继续回退。
         if (policy.mode != PlaybackMode.Auto) return tryInOrder(ordered)
 
-        // 选定平台先单独试；其余平台并发比较码率。同平台的候选（Apple 的卡密与直连）在组内按顺序走，
-        // 卡密取不到才去直连，不会两种方式同时抢着请求。
-        val (first, remaining) = ordered.partition { it.providerId == explicitProvider }
-        val preferred = tryInOrder(first)
-        if (preferred is Resolution.Ready) {
-            if (!preferred.isPreview || preferred.source.providerId == explicitProvider) return preferred
-        }
-        val results = coroutineScope {
-            remaining.groupBy { it.providerId }.values.map { sources ->
-                async { tryInOrder(sources) }
-            }.awaitAll()
-        }
-        val attempts = (listOf(preferred) + results).flatMap { result ->
-            when (result) {
-                is Resolution.Ready -> result.attempts
-                is Resolution.None -> result.attempts
+        return resolveByQuality(
+            track, ordered, policy, explicitProvider, cookieMap, card, rejectPreview,
+            customGeneration, customSongs, qualityOverride,
+        )
+    }
+
+    /**
+     * 「按音质」：并发问遍所有候选，拿实际码率挑最高的。串行会把第一个能响的当结果，
+     * 哪怕后面的平台能给更高音质。缓存命中的不重复发请求，按已知码率参与竞争；
+     * 显式指定的平台仍然优先，码率竞争只在不指定时才有意义。洛雪伪源同样参与——
+     * 脚本能给更高码率时没理由不用它，并发也不会让总耗时超过最慢的那个。
+     */
+    private suspend fun resolveByQuality(
+        track: CanonicalTrack,
+        ordered: List<TrackSource>,
+        policy: SourcePolicy,
+        explicitProvider: String?,
+        cookieMap: Map<String, String>,
+        card: String,
+        rejectPreview: Boolean,
+        customGeneration: Long,
+        customSongs: Lazy<List<Song>>,
+        qualityOverride: AudioQuality?,
+    ): Resolution = coroutineScope {
+        val startedAt = System.currentTimeMillis()
+        val probes = ordered.map { source ->
+            val explicit = source.providerId == explicitProvider
+            source to async {
+                probeSource(
+                    track, source, cookieMap[source.providerId].orEmpty(), card,
+                    // 分享不接受试听：连显式固定的平台也不能返回片段
+                    (policy.allowPreview || explicit) && !rejectPreview,
+                    customGeneration, customSongs, qualityOverride,
+                )
             }
         }
+        // 洛雪伪源跑的是脚本，单个脚本 15 秒、整轮 30 秒才判超时。原生候选已经有能放的地址时，
+        // 不能让每首歌都陪着慢脚本干等（#138：开着洛雪「播放全部」半天不响）——脚本从起跑算最多
+        // 再给 CUSTOM_QUALITY_WAIT_MS 去抢更高码率，过时不候；原生全都不行时脚本是唯一指望，照常等完。
+        // 用户点名要洛雪的（换源面板里选了它）不在此列，等多久都是他要的
+        val (custom, native) = probes.partition { it.first.providerId == LxPlatform.PROVIDER_ID }
+        native.map { it.second }.awaitAll()
+        val nativeReady = native.any { (_, probe) -> probe.await() is Probe.Ready }
+        if (nativeReady && custom.isNotEmpty() && explicitProvider != LxPlatform.PROVIDER_ID) {
+            val remainingMs = CUSTOM_QUALITY_WAIT_MS - (System.currentTimeMillis() - startedAt)
+            if (remainingMs > 0) withTimeoutOrNull(remainingMs) { custom.map { it.second }.awaitAll() }
+            custom.forEach { (_, probe) -> if (!probe.isCompleted) probe.cancel() }
+        }
+        val attempts = mutableListOf<Attempt>()
+        val ready = mutableListOf<Probe.Ready>()
+        for ((source, deferred) in probes) {
+            if (deferred.isCancelled) {
+                AppLog.d("SourceResolver", "洛雪取流较慢《${track.title}》：已有其他平台可播，不再等脚本")
+                attempts += Attempt(source, "脚本取流较慢，已先用其他平台")
+                continue
+            }
+            when (val probe = deferred.await()) {
+                is Probe.Skipped -> attempts += Attempt(source, probe.reason)
+                is Probe.Ready -> ready += probe
+            }
+        }
+        val deepLink = track.sources.firstOrNull { it.song.link.isNotBlank() }?.song?.link.orEmpty()
         // 码率相同看匹配度，还相同就沿用候选顺序——并发前的排列顺序就是排好的顺序
-        val best = results.filterIsInstance<Resolution.Ready>().maxWithOrNull(
-            compareBy<Resolution.Ready> { !it.isPreview }
-                .thenBy { it.source.bitrateKbps.coerceAtLeast(0) }
-                .thenBy { it.source.matchScore },
-        )
-        if (best != null && !best.isPreview) return best.copy(attempts = attempts)
-        return (preferred as? Resolution.Ready ?: best)?.copy(attempts = attempts)
+        val explicitReady = ready.filter { it.source.providerId == explicitProvider }
+        val best = explicitReady.ifEmpty { ready }
+            .maxWithOrNull(
+                compareBy<Probe.Ready> { !it.preview }
+                    .thenBy { it.source.bitrateKbps.coerceAtLeast(0) }
+                    .thenBy { it.source.matchScore },
+            )
+        best?.let { Resolution.Ready(it.source, it.url, it.preview, it.resolvedAt, attempts.toList()) }
             ?: Resolution.None(attempts, deepLink)
     }
 
@@ -428,5 +474,8 @@ class SourceResolver(
         const val URL_TTL_MS = 3 * 60_000L
         const val NEGATIVE_TTL_MS = 10 * 60_000L
         const val CUSTOM_NEGATIVE_TTL_MS = 60_000L
+
+        /** 「按音质」时原生已有可播地址，洛雪脚本从起跑算最多再等这么久；正常脚本几秒就回。 */
+        const val CUSTOM_QUALITY_WAIT_MS = 5_000L
     }
 }

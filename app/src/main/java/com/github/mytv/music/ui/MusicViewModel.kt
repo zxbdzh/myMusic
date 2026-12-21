@@ -220,6 +220,7 @@ import com.github.mytv.music.superlyric.SuperLyricLoader
 import com.github.mytv.music.superlyric.SuperLyricSink
 import com.github.mytv.music.superlyric.SuperLyricTrackInput
 import com.github.mytv.music.playback.ActualAudioFormat
+import com.github.mytv.music.playback.BackgroundFocus
 import com.github.mytv.music.playback.AppleWidevineDrmCallback
 import com.github.mytv.music.playback.SpotifyWidevineDrmCallback
 import com.github.mytv.music.playback.AudioFormatStatus
@@ -670,10 +671,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var autoPlayLastOnDisk = false
     private var autoPlayLaunchJob: Job? = null
 
+    /** 这次全新启动是从桌面图标进来的（不是通知栏、小组件、打开文件）：进程还活着时也照「启动时自动播放」接着放。 */
+    private var launchedFromLauncher = false
+
     /** 用户在退出弹窗里选了后台播放；许可覆盖尚未完成的恢复，下次回前台失效。 */
     private var allowBackgroundUntilForeground = false
     private var tvInBackground = false
     private var tvHasForegrounded = false
+
+    /** 电视后台播放时放开音频焦点（[BackgroundFocus.relax]）的那一刻；刚放开那一下被抢焦点暂停的要补播。 */
+    private var tvFocusRelaxedAt = 0L
 
     /**
      * 播放是被系统打断的（离开应用时自动暂停、屏保期间别的声音抢了焦点），回到前台要接着放；
@@ -794,6 +801,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var qualitySwitchJob: Job? = null
     private var qualitySwitchInFlight: QualitySwitch? = null
     private var failoverInProgress = false
+
+    /** 正在跑的换源重试；换了整份队列就取消，不然它占着 [failoverInProgress]，新队列的播放错误全被忽略。 */
+    private var failoverJob: Job? = null
 
     /** 本轮播放里已经试过并失败的平台（按曲目）：换源重试要累积排除，不然会在两个源之间来回切。 */
     private val failoverExcluded = mutableMapOf<String, MutableSet<String>>()
@@ -6007,43 +6017,67 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         resetQualitySession()
         // 队列里已经有这首就照队列给的顺序放（newQueue 已把起点轮转过），从它的位置起播；不在就排到最前面
         val ordered = (if (queue.any { it.id == track.id }) queue else listOf(track) + queue).distinctBy { it.id }
-        val startIndex = ordered.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-        val local = localFileFor(track)
-        var playableTrack = track
+        var startIndex = ordered.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        // 实际起播的那首：点中的这首全源失败时往后顺延，见下面的循环
+        var target = track
+        var local = localFileFor(target)
+        var playableTrack = target
         var resolvedReady: Resolution.Ready? = null
         var notice = ""
-        if (local == null) {
-            val result = resolvePlayable(track, pinnedProvider)
+        var startSkipNotice = ""
+        var skipped = 0
+        var firstFailure: Pair<String, String>? = null
+        while (local == null) {
+            // 用户点名的平台只对点中的这首有效，顺延到后面的歌按正常换源规则走
+            val result = resolvePlayable(target, pinnedProvider.takeIf { target.id == track.id })
             // 不让解析较慢的旧点播覆盖后来选中的队列，或清空后重新起播。
             currentCoroutineContext().ensureActive()
             if (!canStart() || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return false
             playableTrack = result.track
             resolvedReady = result.resolution as? Resolution.Ready
-            val ready = resolvedReady
-            if (ready == null) {
+            if (resolvedReady != null) {
+                notice = playbackNotice(result, resolvedReady)
+                break
+            }
+            val reason = noSourceMessage(playableTrack, result.resolution)
+            val (firstReason, firstLink) = firstFailure
+                ?: (reason to (result.resolution as? Resolution.None)?.deepLink.orEmpty()).also { firstFailure = it }
+            skipped++
+            // 「播放全部」碰上第一首全源失败：和放到一半遇到放不了的歌一样，提示原因并从下一首起播，
+            // 不能整份队列都不装、停在提示条上不动（#138）。只有这一首、或者连着
+            // MAX_UNPLAYABLE_SKIPS 首都不行（多半是断网或账号问题）才停下，给「在平台打开」
+            if (startIndex + 1 >= ordered.size || skipped >= MAX_UNPLAYABLE_SKIPS) {
                 base.value = base.value.copy(
-                    playbackNotice = noSourceMessage(playableTrack, result.resolution),
-                    deepLink = (result.resolution as? Resolution.None)?.deepLink.orEmpty(),
+                    playbackNotice = if (skipped > 1) "连续 $skipped 首都没有可用音源：$firstReason" else firstReason,
+                    deepLink = firstLink,
                 )
                 return false
             }
-            notice = playbackNotice(result, ready)
+            AppLog.w("Player", "起播跳过《${target.title}》：$reason")
+            if (startSkipNotice.isEmpty()) startSkipNotice = "已跳过《${target.title}》：$reason"
+            startIndex++
+            target = ordered[startIndex]
+            playableTrack = target
+            local = localFileFor(target)
         }
-        if (pinnedProvider != null) pinnedProviders[playableTrack.id] = pinnedProvider
+        val pinned = pinnedProvider.takeIf { target.id == track.id }
+        if (pinned != null) pinnedProviders[playableTrack.id] = pinned
         val ready = resolvedReady
         val source = local?.first ?: checkNotNull(ready).source
         // 聚合推荐起播时保留推荐来源元数据；本地文件替换只改播放地址。
         val resolvedSong = AggregateFeedMetadata.preserve(
-            track.sources.first().song,
+            target.sources.first().song,
             source.song.copy(url = if (local != null) local.second else checkNotNull(ready).url),
         )
-        val canonicalQueue = ordered.map { if (it.id == track.id) playableTrack else it }
+        val canonicalQueue = ordered.map { if (it.id == target.id) playableTrack else it }
         val queueSongs = canonicalQueue.map { item ->
             if (item.id == playableTrack.id) resolvedSong else preferredSong(item)
         }
-        if (notice.isBlank() && pinnedProvider != null && ready != null && ready.source.providerId != pinnedProvider) {
+        if (notice.isBlank() && pinned != null && ready != null && ready.source.providerId != pinned) {
             notice = "所选平台没有返回可播放地址，已切换到${ready.source.actualProviderName}"
         }
+        // 起播跳过开头几首时把跳过的原因和后续提示并成一条
+        notice = listOf(startSkipNotice, notice).filter { it.isNotBlank() }.joinToString("；")
         val wasBook = base.value.current?.isChapter == true
         val isBook = resolvedSong.isChapter
         var offset = positionMs.coerceAtLeast(0)
@@ -6055,9 +6089,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             toneLyrics = newLyrics
             shouldPlay = player.playWhenReady
             val oldLyrics = base.value.lyrics.takeIf { base.value.lyricsKey == resolvedSong.key }.orEmpty()
-            val (target, estimated) = tonePosition(oldLyrics, newLyrics, dormant?.cursor?.positionMs ?: player.currentPosition,
+            val (toneTarget, estimated) = tonePosition(oldLyrics, newLyrics, dormant?.cursor?.positionMs ?: player.currentPosition,
                 base.value.duration, resolvedSong.extra["durationMs"]?.toLongOrNull() ?: 0L)
-            offset = target
+            offset = toneTarget
             if (estimated) notice = "未匹配到相同字幕，已按章内比例定位"
         }
         if (wasBook != isBook && base.value.queue.isNotEmpty()) {
@@ -6078,7 +6112,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         activeFeed = listening
         _playlists.update { it.copy(listenActive = listening?.mode?.id.orEmpty()) }
         dormant = null
-        if (pinnedProvider != null) pinnedProviders[playableTrack.id] = pinnedProvider
+        // 上一份队列还在换源重试：它占着 failoverInProgress，新队列放不出来时的错误会被直接忽略
+        failoverJob?.cancel()
+        failoverJob = null
+        failoverInProgress = false
         resolvedSources.clear()
         prefetchedNotices.clear()
         resolvedSources[playableTrack.id] = source
@@ -7092,6 +7129,39 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val track = state.canonicalQueue.getOrNull(at) ?: return null
         if (!editPlayNext(player, listOf(track))) return null
         return base.value.queue.indexOfFirst { it.key == songKey }.takeIf { it >= 0 }
+    }
+
+    /**
+     * 手机点歌的上移 / 下移：[songKey]（点的时候在第 [from] 位）挪到第 [to] 位，语义同 Player.moveMediaItem。
+     * 位置在这期间变了就按歌找回，挪动的距离不变。随机播放时 QueueShuffleOrder 把它接到新位置前一首的后面，
+     * 和「下一首播放」一样。挪不成（播放器没好、队列正在换）返回 false。
+     */
+    fun moveQueueItem(from: Int, to: Int, songKey: String): Boolean {
+        val player = controller ?: run {
+            message("播放器尚未就绪")
+            return false
+        }
+        if (!player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+            message("播放器尚未就绪，请稍后再试")
+            return false
+        }
+        materializeDormant(player)
+        val state = base.value
+        val at = if (state.queue.getOrNull(from)?.key == songKey) from else state.queue.indexOfFirst { it.key == songKey }
+        if (at < 0) return false
+        val target = (to + at - from).coerceIn(0, state.queue.lastIndex)
+        if (player.mediaItemCount != state.queue.size || state.canonicalQueue.size != state.queue.size ||
+            player.getMediaItemAt(at).mediaId != songKey
+        ) {
+            message("播放队列正在更新，请稍后再试")
+            return false
+        }
+        if (target == at) return true
+        player.moveMediaItem(at, target)
+        // 手动排过的推荐，之后切推荐来源也不能删掉它（同 editPlayNext）
+        aggregateActiveFeed?.let { feed -> feed.manualTrackIds += state.canonicalQueue[at].id }
+        base.update { it.copy(queue = state.queue.moved(at, target), canonicalQueue = state.canonicalQueue.moved(at, target)) }
+        return true
     }
 
     private val playNextMutex = Mutex()
@@ -8423,6 +8493,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // 队列里还没解析的歌（空地址）的解析任务；同一首只解析一次
         private var resolving: Job? = null
         private var resolvingIndex = -1
+        private var resolvingQueueId = -1
 
         // 连续跳过的放不了的歌数，整个队列都试过一遍就停下；跳过时的提示要留到下一首解析完
         private var unplayableSkips = 0
@@ -8464,6 +8535,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             interruptedBySystem = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
                 reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) resumeAfterLeaveFocusRace()
         }
 
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
@@ -8544,11 +8616,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
          * 所以换上解析出的地址后要重新准备；解析不出来就提示原因并跳到下一首，不停在一首放不了的歌上。
          */
         private fun resolveQueueItem(index: Int, track: CanonicalTrack) {
-            if (resolvingIndex == index && resolving?.isActive == true) return
-            resolvingIndex = index
             // 记下解析开始时的队列项与代次，避免旧解析结果改到新队列。
-            val queued = base.value.queue.getOrNull(index) ?: return
             val queueId = base.value.queueId
+            if (resolvingIndex == index && resolvingQueueId == queueId && resolving?.isActive == true) return
+            // 换了整份队列，旧队列那首还在解析就不用等了
+            if (resolvingQueueId != queueId) resolving?.cancel()
+            val queued = base.value.queue.getOrNull(index) ?: return
+            resolvingIndex = index
+            resolvingQueueId = queueId
             resolving = viewModelScope.launch {
                 val local = localFileFor(track)
                 if (local != null) {
@@ -8710,9 +8785,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 base.value = base.value.copy(playbackNotice = "直播中断，正在重连…")
             }
             val position = controller?.currentPosition ?: 0L
+            // 换源要等解析（开着洛雪能拖几十秒）：期间换了整份队列，结果按下标落下去会改到新队列的歌
             val queueId = base.value.queueId
             failoverInProgress = true
-            viewModelScope.launch {
+            failoverJob = viewModelScope.launch {
                 val local = localFileFor(track)
                 // 坏的就是这个本机文件（下载的 file://、本地音乐的 content://）时别再换回它，交给下面换源，免得原地循环
                 if (local != null && local.second != queued?.url) {
@@ -9363,13 +9439,33 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun maybeAutoPlayOnLaunch() {
         // 有两套队列时等用户确认想继续听哪一边。
         if (dormant?.current?.isChapter == true || (fanqie.available && listeningHistory.points.value.isNotEmpty())) return
-        if (!autoPlayOnLaunch || dormant == null || !autoPlayLastOnDisk || autoPlayLaunchJob?.isActive == true) return
+        if (!autoPlayOnLaunch || !autoPlayLastOnDisk || autoPlayLaunchJob?.isActive == true) return
         val target = dormant
+        if (target == null) {
+            continueLiveQueueOnLaunch()
+            return
+        }
         autoPlayLaunchJob = viewModelScope.launch {
             runLaunchResumeAttempts(
                 shouldContinue = { autoPlayOnLaunch && dormant === target },
                 resume = { launchResume(fromLaunch = true).await() },
             )
+            autoPlayOnLaunch = false
+        }
+    }
+
+    /**
+     * 进程还活着（上次退出时只是暂停，服务没停）：没有从磁盘接上的队列，上次那份还装在播放器里。
+     * 从桌面图标重新打开也是「启动」，照设置接着放。以前这种情况直接跳过——进程被系统回收过就能自动放、
+     * 没回收就不放，所以「启动时自动播放」时灵时不灵（issue #134）。
+     */
+    private fun continueLiveQueueOnLaunch() {
+        if (!launchedFromLauncher || base.value.queue.isEmpty() || restoreJob?.isActive == true) return
+        autoPlayLaunchJob = viewModelScope.launch {
+            val player = awaitController()
+            if (autoPlayOnLaunch && dormant == null && player != null && player.mediaItemCount > 0 && !player.playWhenReady) {
+                if (!holdLaunchForTvBackground()) player.play()
+            }
             autoPlayOnLaunch = false
         }
     }
@@ -9732,10 +9828,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- 桌面小组件 ----------
 
     /** MainActivity 每次创建时调；[fresh] 是全新启动（不是旋转重建），收起上次留下的播放页和海报墙。 */
-    fun onUiLaunched(fresh: Boolean) {
+    fun onUiLaunched(fresh: Boolean, fromLauncher: Boolean = false) {
         if (fresh) {
             base.update { it.copy(playerOpen = false, posterOpen = false) }
             autoPlayOnLaunch = true
+            launchedFromLauncher = fromLauncher
             // 进程可能先被服务或媒体键拉起，restoreDormant 的早退路径不会读到这个设置。
             viewModelScope.launch {
                 autoPlayLastOnDisk = app.settings.state.first().autoPlayLast
@@ -11709,6 +11806,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (isTvLayout()) tvHasForegrounded = true
         tvInBackground = false
         allowBackgroundUntilForeground = false
+        // 回到应用：照「独占播放」设置重新占音频焦点
+        tvFocusRelaxedAt = 0L
+        BackgroundFocus.restore()
         app.sync.syncIfStaleOnForeground()
         if (_settingsReady.value) viewModelScope.launch { restoreSavedFloatingLyrics() }
         if (_settingsReady.value) PlaybackIslandService.sync(app, settingsState.value.playbackIslandMode)
@@ -11750,7 +11850,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (!isTvLayout()) return
         tvInBackground = true
         // 后台播放打开，或用户刚刚在退出弹窗里选择了后台播放：谁都不拦，音乐接着放。
-        if (settingsState.value.tvBackgroundPlay || allowBackgroundUntilForeground) return
+        if (tvBackgroundAllowed()) {
+            relaxFocusForBackground()
+            return
+        }
         if (resumeOnReturn && autoPlayOnLaunch && dormant != null) interruptedBySystem = true
         val player = controller?.takeIf { it.playWhenReady } ?: return
         interruptedBySystem = resumeOnReturn
@@ -11758,9 +11861,44 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         player.pause()
     }
 
+    /**
+     * 人正要离开应用（MainActivity 的 onUserLeaveHint / onStop）。允许后台播放时马上放开音频焦点，
+     * 赶在桌面小窗视频之类申请焦点之前——等 [onAppBackgrounded] 那 600ms 的屏保判断就晚了，
+     * 焦点一丢 ExoPlayer 自己就暂停了（issue #135：开了后台播放，按主页键还是停）。
+     */
+    fun onUserLeaving() {
+        if (!isTvLayout() || !tvBackgroundAllowed()) return
+        relaxFocusForBackground()
+    }
+
+    private fun tvBackgroundAllowed(): Boolean =
+        settingsState.value.tvBackgroundPlay || allowBackgroundUntilForeground
+
+    private fun relaxFocusForBackground() {
+        if (!BackgroundFocus.relaxed.value) tvFocusRelaxedAt = SystemClock.elapsedRealtime()
+        BackgroundFocus.relax()
+    }
+
+    /**
+     * 放开焦点和别人抢焦点几乎同时发生时，焦点丢失可能先到一步，播放器已经自己暂停了：
+     * 刚离开应用的这几秒里因为丢焦点停下的，等放开焦点生效后接着放。
+     */
+    private fun resumeAfterLeaveFocusRace() {
+        val since = SystemClock.elapsedRealtime() - tvFocusRelaxedAt
+        if (tvFocusRelaxedAt == 0L || since > LEAVE_FOCUS_RACE_MS || !BackgroundFocus.relaxed.value) return
+        viewModelScope.launch {
+            delay(LEAVE_FOCUS_SETTLE_MS)
+            if (!BackgroundFocus.relaxed.value) return@launch
+            val player = controller?.takeIf { it.mediaItemCount > 0 && !it.playWhenReady } ?: return@launch
+            interruptedBySystem = false
+            player.play()
+        }
+    }
+
     /** 本次退出保留下次回前台前的后台许可，也覆盖还在解析的启动续播。 */
     fun keepPlayingOnExit() {
         allowBackgroundUntilForeground = true
+        if (isTvLayout()) relaxFocusForBackground()
     }
 
     /** 强制退出：取消待恢复任务、暂停并释放控制器，再停掉服务与通知。 */
@@ -11774,10 +11912,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         allowBackgroundUntilForeground = false
         interruptedBySystem = false
         autoPauseInFlight = false
+        tvFocusRelaxedAt = 0L
+        BackgroundFocus.restore()
         controller?.pause()
         releasePlayer()
-        val context = getApplication<Application>()
-        context.stopService(Intent(context, PlaybackService::class.java))
+        if (!PlaybackService.stopNow()) {
+            val context = getApplication<Application>()
+            context.stopService(Intent(context, PlaybackService::class.java))
+        }
     }
 
     /**
@@ -12017,6 +12159,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         /** 继续播放最多往后试几首、总共等多久：系统要求前台服务 10 秒内起来。 */
         const val RESUME_TRIES = 3
         const val RESUME_TIMEOUT_MS = 6_000L
+
+        /** 放开音频焦点后这么久之内因丢焦点停下的，算抢焦点赛跑输了，补播。 */
+        const val LEAVE_FOCUS_RACE_MS = 5_000L
+
+        /** 补播前等放开焦点在服务里生效（设置流在主线程下一轮才收到）。 */
+        const val LEAVE_FOCUS_SETTLE_MS = 300L
 
         /** 组件的广播接收器最多等播放开始这么久。 */
         const val WIDGET_START_TIMEOUT_MS = 8_000L

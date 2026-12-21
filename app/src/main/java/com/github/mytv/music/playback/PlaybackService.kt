@@ -104,6 +104,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        running = java.lang.ref.WeakReference(this)
         // 不设置的话媒体通知会用 Media3 自带的小图标（一个圈里的播放键），和品牌图标对不上
         setMediaNotificationProvider(
             object : DefaultMediaNotificationProvider(this) {
@@ -203,10 +204,10 @@ class PlaybackService : MediaSessionService() {
                                 // 清单里两把 key 各保各的段：默认 key 保开头 30s 左右，轮换 key
                                 // 保正片。过界时两把 key 要同时在，所以开多会话。
                                 .setMultiSession(true)
-                                // L1 设备的明文只交给安全解码器，详见 provider 的注释
+                                // 安全解码器、L1 拿不到证书退 L3，详见 WidevineMediaDrm
                                 .setUuidAndExoMediaDrmProvider(
                                     C.WIDEVINE_UUID,
-                                    AppleWidevineDrmCallback.SECURE_IF_AVAILABLE_PROVIDER,
+                                    WidevineMediaDrm.PROVIDER,
                                 )
                                 .build(
                                     AppleWidevineDrmCallback(
@@ -289,8 +290,10 @@ class PlaybackService : MediaSessionService() {
     private fun observeExclusivePlayback(app: MyMusicApp?) {
         if (app == null) return
         audioFocusJob = app.appScope.launch {
-            app.settings.state
-                .map { it.exclusivePlayback }
+            // 电视后台播放期间暂时不占焦点，见 BackgroundFocus
+            combine(app.settings.state.map { it.exclusivePlayback }, BackgroundFocus.relaxed) { exclusive, relaxed ->
+                exclusive && !relaxed
+            }
                 .distinctUntilChanged()
                 .collect { exclusive -> player?.setAudioAttributes(MEDIA_ATTRIBUTES, exclusive) }
         }
@@ -567,6 +570,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        if (running?.get() === this) running = null
         buttonStateJob?.cancel()
         audioFocusJob?.cancel()
         audioOutputJob?.cancel()
@@ -700,15 +704,29 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private companion object {
-        val MEDIA_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+    companion object {
+        private val MEDIA_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        const val FOREGROUND_GUARD_MS = 8_000L
-        const val GUARD_CHANNEL = "playback_resume"
-        const val GUARD_NOTIFICATION_ID = 0x6d6d
-        const val OPEN_PLAYER_REQUEST = 0x6d65
+        private const val FOREGROUND_GUARD_MS = 8_000L
+        private const val GUARD_CHANNEL = "playback_resume"
+        private const val GUARD_NOTIFICATION_ID = 0x6d6d
+        private const val OPEN_PLAYER_REQUEST = 0x6d65
+
+        @Volatile
+        private var running: java.lang.ref.WeakReference<PlaybackService>? = null
+
+        /**
+         * 强制退出：和「从最近任务划掉」一样用 [pauseAllPlayersAndStopSelf] 收场，在主线程调。
+         * 只 stopService 不够——正在放时先暂停，Media3 暂停后还会把服务留在前台一阵子、自己再 start 一次，
+         * 服务和通知就一直挂着。服务没起来返回 false。
+         */
+        internal fun stopNow(): Boolean {
+            val service = running?.get() ?: return false
+            service.pauseAllPlayersAndStopSelf()
+            return true
+        }
     }
 }
 

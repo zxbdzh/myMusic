@@ -599,8 +599,8 @@ fun MyMusicApp(model: MusicViewModel) {
         value = withContext(Dispatchers.IO) { LyricFonts.resolve(context, state.lyricFonts) }
     }
 
-    // 玻璃高光跟着设备倾斜走；电视没有传感器，关掉模糊或减少动画时也不动
-    val glassTilt = rememberGlassTilt(enabled = !window.isTv && LocalBlurPolicy.current.enabled && !state.appearance.reduceMotion)
+    // 玻璃材质已回退，倾斜高光不再需要；保留提供者让调用点不用改
+    val glassTilt = rememberGlassTilt(enabled = false)
 
     CompositionLocalProvider(
         LocalListeningAvailable provides model.fanqie.available,

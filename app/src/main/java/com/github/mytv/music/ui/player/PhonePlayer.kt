@@ -300,7 +300,6 @@ private fun PhoneTopBar(
             Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             CollapsePlayerButton(onClose)
             // 顶部始终是音源；定时只在工具栏里显示剩余时间

@@ -229,7 +229,6 @@ private fun TabletopTopBar(
         Modifier.fillMaxWidth().height(TabletopBarHeight).padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         CollapsePlayerButton(onClose)
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {

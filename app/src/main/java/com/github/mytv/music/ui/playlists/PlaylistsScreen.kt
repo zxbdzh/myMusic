@@ -81,7 +81,6 @@ import com.github.mytv.music.data.PlaylistCategory
 import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.ui.CollectionKind
 import com.github.mytv.music.ui.CoverBox
-import com.github.mytv.music.ui.CollectionKind
 import com.github.mytv.music.ui.EmptyState
 import com.github.mytv.music.ui.ErrorBlock
 import com.github.mytv.music.ui.MusicActions

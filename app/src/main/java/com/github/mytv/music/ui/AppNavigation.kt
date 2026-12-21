@@ -5,8 +5,8 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -153,6 +153,7 @@ import com.github.mytv.music.ui.settings.TvPhonePanelRoot
 import com.github.mytv.music.ui.settings.settingsRoutes
 import com.github.mytv.music.ui.theme.liquidGlass
 import com.github.mytv.music.ui.theme.PlayerTheme
+import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.tv.TvNavRail
 import com.github.mytv.music.widget.SearchRequest
 import com.github.mytv.music.widget.WidgetTarget

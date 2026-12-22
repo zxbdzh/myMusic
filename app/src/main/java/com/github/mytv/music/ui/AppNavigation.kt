@@ -132,6 +132,7 @@ import com.github.mytv.music.ui.components.requestFocusWithRetry
 import com.github.mytv.music.ui.components.SelectionChrome
 import com.github.mytv.music.ui.components.rememberAppWindow
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.harness.harnessRoutes
 import com.github.mytv.music.ui.library.libraryRoutes
 import com.github.mytv.music.ui.stats.statsRoutes
 import com.github.mytv.music.ui.player.LocalPlayerBottomChrome
@@ -198,13 +199,6 @@ private sealed interface PendingNav {
 
 internal val LocalListeningAvailable = androidx.compose.runtime.staticCompositionLocalOf { false }
 
-@Composable
-internal fun visibleTabs() = if (LocalListeningAvailable.current) TopTab.entries else TopTab.entries.filterNot { it == TopTab.Listening }
-
-/** 设置里存的启动页路由，空值或无法识别时回到「榜单」。 */
-private fun String?.toTopTab(): TopTab =
-    TopTab.entries.firstOrNull { it.route == this } ?: TopTab.Charts
-
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MyMusicApp(model: MusicViewModel) {
@@ -235,6 +229,10 @@ fun MyMusicApp(model: MusicViewModel) {
     }
 
     val actions = remember(model) { MusicActions(model) }
+    // 进程级 myHarness 运行时；入口在“我的”、播放页和歌单 / 专辑页
+    val harness = remember(context) {
+        (context.applicationContext as com.github.mytv.music.MyMusicApp).harness
+    }
     val snackbar = remember { SnackbarHostState() }
     val aiClassifying by model.aiClassifying.collectAsState()
     val nav = rememberNavController()
@@ -251,8 +249,11 @@ fun MyMusicApp(model: MusicViewModel) {
     val playerChrome = remember { PlayerBottomChrome() }
     val pageChrome = remember { PageChromeScheme() }
     val selectionChrome = remember { SelectionChrome() }
-    // 启动页只在建图时定一次；记住的是用户选的那个，切走的tab由返回栈同步
-    val startupTab = state.startupTab.toTopTab().takeUnless { it == TopTab.Listening && !model.fanqie.available } ?: TopTab.Charts
+    // 导航栏里可见的入口（设置里可以隐藏，听书入口还要看番茄组件在不在）；启动页只在建图时定一次，切走的 tab 由返回栈同步
+    val visibleTabs = remember(state.hiddenTabs, model.fanqie.available) {
+        visibleTopTabs(state.hiddenTabs).filterNot { it == TopTab.Listening && !model.fanqie.available }
+    }
+    val startupTab = visibleTabs.firstOrNull { it.route == state.startupTab } ?: visibleTabs.first()
     var selectedTab by rememberSaveable { mutableStateOf(startupTab.route) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
@@ -428,6 +429,11 @@ fun MyMusicApp(model: MusicViewModel) {
     val route = backStack?.destination?.route
     LaunchedEffect(route, window.isPhone) {
         if (route == null) return@LaunchedEffect
+        if (harness.store.settings.value.permissions.browseRecordTitles) {
+            harness.store.recordBrowse(harness.browseLabel(route))
+        } else {
+            harness.store.recordBrowse(route)
+        }
         val owner = nav.currentBackStack.value.asReversed().firstNotNullOfOrNull { tabOf(it.destination.route, window.isPhone) }
         if (owner != null) selectedTab = owner
     }
@@ -468,6 +474,26 @@ fun MyMusicApp(model: MusicViewModel) {
     LaunchedEffect(Unit) {
         // 两个互不相关的收集器合并成一个 effect，少一套协程与 effect 节点
         launch { model.syncEvents.collect { event -> snackbar.showSnackbar(event.message) } }
+        launch {
+            harness.navigation.collect { target ->
+                when {
+                    target.startsWith("settings") -> openSettings(target)
+                    target == "library" -> openTab(TopTab.Library.route)
+                    target == "charts" -> openTab(TopTab.Charts.route)
+                    target == "playlists" -> openTab(TopTab.Playlists.route)
+                    target == "search" -> openTab(TopTab.Search.route)
+                    target == "favorites" -> navigateRoute("favorites") { launchSingleTop = true }
+                    target == "history" -> navigateRoute("history") { launchSingleTop = true }
+                    target == "downloads" -> navigateRoute("downloads") { launchSingleTop = true }
+                    target == "stats" -> navigateRoute("stats") { launchSingleTop = true }
+                    target == "syncCenter" -> navigateRoute("syncCenter") { launchSingleTop = true }
+                    target == com.github.mytv.music.ui.local.LOCAL_MUSIC_ROUTE ->
+                        navigateRoute(target) { launchSingleTop = true }
+                    target == com.github.mytv.music.ui.local.CLOUD_MUSIC_ROUTE ->
+                        navigateRoute(target) { launchSingleTop = true }
+                }
+            }
+        }
         model.events.collect { event ->
             when (event) {
                 // 详情页按 key 入栈：专辑页里点“更多专辑”、歌手页点专辑都是压一层，返回回到上一层
@@ -547,12 +573,17 @@ fun MyMusicApp(model: MusicViewModel) {
             }
         }
     }
+    // myHarness 的对话与设置页都是沉浸式界面：隐藏迷你播放器 / 底部播放条，把空间留给内容与输入区
+    val hideMiniPlayer = route == "harness" || route?.startsWith("harness/") == true
     val overlayBottom = when {
         // 多选菜单与 MiniPlayer 同槽位；无播放进入时也按「Dock + 贴底导航」让位。
-        window.isPhone -> phoneOverlayHeight(hasMini = selectionDock != null || state.current != null) + navInset
+        window.isPhone -> phoneOverlayHeight(
+            hasMini = selectionDock != null || (state.current != null && !hideMiniPlayer),
+            dockedNavOnly = hideMiniPlayer && selectionDock == null && state.current != null,
+        ) + navInset
         // 横屏和没有固定侧栏的宽页使用悬浮 Dock，原底部播放条此时不再占一排。
         selectionDock != null && !window.isTv -> BottomPlayerBarHeight + navInset
-        window.showBottomPlayerBar && state.current != null -> 0.dp
+        window.showBottomPlayerBar && state.current != null && !hideMiniPlayer -> 0.dp
         else -> navInset
     }
     val playerVisible = state.playerOpen && state.current != null
@@ -579,7 +610,7 @@ fun MyMusicApp(model: MusicViewModel) {
         playerVisible ->
             (if (window.isTv) 0.dp else navInset) + with(LocalDensity.current) { playerChrome.bottomPx.toDp() }
         posterVisible -> navInset + if (window.isTv) 0.dp else PosterWallBottomChrome
-        window.showBottomPlayerBar && state.current != null && selectionDock == null -> BottomPlayerBarHeight + navInset
+        window.showBottomPlayerBar && state.current != null && selectionDock == null && !hideMiniPlayer -> BottomPlayerBarHeight + navInset
         else -> overlayBottom
     }
     // 播放页还在组合里（含退场动画）：墙等它完全退场再拿遥控器焦点（播放页的焦点组退场途中不放焦点出去）
@@ -627,6 +658,7 @@ fun MyMusicApp(model: MusicViewModel) {
                     window.isTv -> TvNavRail(
                         selected = selectedTab,
                         current = state.current,
+                        tabs = visibleTabs,
                         onSelect = ::openTab,
                         onSettings = { openSettings("settings") },
                         onOpenNowPlaying = actions::openNowPlaying,
@@ -634,6 +666,7 @@ fun MyMusicApp(model: MusicViewModel) {
                     window.showRail -> ShellChromeTheme(pageChrome) {
                         TabletNavRail(
                             selected = selectedTab,
+                            tabs = visibleTabs,
                             onSelect = ::openTab,
                             onSettings = { openSettings("settings") },
                         )
@@ -688,6 +721,7 @@ fun MyMusicApp(model: MusicViewModel) {
                                 libraryRoutes(app)
                                 statsRoutes(app)
                                 settingsRoutes(app)
+                                harnessRoutes(app)
                             }
                         }
                         // 横屏与没有固定侧栏的宽页：Dock 只覆盖当前内容区，不跨导航轨和常驻播放窗格。
@@ -721,12 +755,13 @@ fun MyMusicApp(model: MusicViewModel) {
                                         onSelect = ::openTab,
                                         onOpenQueue = { queueOpen = true },
                                         compact = barCompact.value,
+                                        showMiniPlayer = !hideMiniPlayer,
                                     )
                                 }
                             }
                         }
                     }
-                    if (window.showBottomPlayerBar && state.current != null && selectionDock == null) {
+                    if (window.showBottomPlayerBar && state.current != null && selectionDock == null && !hideMiniPlayer) {
                         ShellChromeTheme(pageChrome) {
                             BottomPlayerBar(state, position, actions, onOpenQueue = { queueOpen = true }, visible = !covered)
                         }
@@ -820,7 +855,7 @@ fun MyMusicApp(model: MusicViewModel) {
                         playerVisible -> navInset
                         // 让开海报墙右下角的定位和设置按钮
                         posterVisible -> navInset + if (window.isTv) 0.dp else PosterWallBottomChrome
-                        window.showBottomPlayerBar && state.current != null && selectionDock == null -> BottomPlayerBarHeight + navInset
+                        window.showBottomPlayerBar && state.current != null && selectionDock == null && !hideMiniPlayer -> BottomPlayerBarHeight + navInset
                         else -> overlayBottom
                     },
                 ),
@@ -850,6 +885,12 @@ fun MyMusicApp(model: MusicViewModel) {
             }
             com.github.mytv.music.ui.karaoke.KaraokeUi.resume = actions::ensurePlaying
             com.github.mytv.music.ui.CoverExportUi.save = actions::saveCover
+            // 播放页、歌单 / 专辑页呼出 myHarness：带上场景上下文，关掉盖在上面的播放页再进对话页
+            com.github.mytv.music.harness.HarnessUi.open = { request ->
+                if (request.source == "player") actions.closePlayer()
+                harness.setSceneContext(request)
+                navigateRoute("harness") { launchSingleTop = true }
+            }
         }
         // 伴唱面板：播放页工具栏、电视控制条、K 歌页共用
         if (com.github.mytv.music.ui.karaoke.KaraokeUi.sheetOpen) {

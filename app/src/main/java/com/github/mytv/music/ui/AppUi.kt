@@ -319,6 +319,7 @@ class MusicActions(internal val model: MusicViewModel) {
     /** 收藏后 AI 分类的撤销：只移除本次写进云歌单的那一条。 */
     fun undoAiClassified(playlistId: String, song: Song) = model.undoAiClassified(playlistId, song)
     fun createPlaylistWithSong(name: String, song: Song) = model.createPlaylistWithSongQuietly(name, song)
+    fun createPlaylistWithSongs(name: String, songs: List<Song>) = model.createPlaylistWithSongsQuietly(name, songs)
     fun removeEntry(id: String, position: Int) = model.removePlaylistEntry(id, position)
     fun removeEntries(id: String, positions: List<Int>) = model.removePlaylistEntries(id, positions)
     fun moveEntry(id: String, position: Int, delta: Int) = model.movePlaylistEntry(id, position, delta)
@@ -388,6 +389,10 @@ class MusicActions(internal val model: MusicViewModel) {
     fun setCoverShape(value: com.github.mytv.music.data.CoverShapeChoice) = model.setCoverShape(value)
     fun setTvAmbientClock(value: Boolean) = model.setTvAmbientClock(value)
     fun setTvPlayerDigitShortcuts(value: Boolean) = model.setTvPlayerDigitShortcuts(value)
+    fun setRemoteShortcut(keyCode: Int, longPress: Boolean, action: com.github.mytv.music.data.RemoteShortcutAction) =
+        model.setRemoteShortcut(keyCode, longPress, action)
+    fun removeRemoteShortcut(keyCode: Int, longPress: Boolean) = model.removeRemoteShortcut(keyCode, longPress)
+    fun setTabHidden(route: String, hidden: Boolean) = model.setTabHidden(route, hidden)
     fun setTvDockPrefs(transform: (com.github.mytv.music.data.TvDockPrefs) -> com.github.mytv.music.data.TvDockPrefs) =
         model.setTvDockPrefs(transform)
     fun setTabletopTop(value: com.github.mytv.music.data.TabletopTop) = model.setTabletopTop(value)

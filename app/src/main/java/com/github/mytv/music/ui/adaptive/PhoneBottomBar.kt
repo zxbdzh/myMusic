@@ -75,8 +75,9 @@ import com.github.mytv.music.ui.Cover
 import com.github.mytv.music.ui.MusicActions
 import com.github.mytv.music.ui.MusicUiState
 import com.github.mytv.music.ui.TopTab
+import com.github.mytv.music.ui.LocalListeningAvailable
+import com.github.mytv.music.ui.visibleTopTabs
 import com.github.mytv.music.ui.openLabel
-import com.github.mytv.music.ui.visibleTabs
 import com.github.mytv.music.ui.components.LocalSelectionChrome
 import com.github.mytv.music.ui.components.PlayButtonSize
 import com.github.mytv.music.ui.components.PlayPauseButton
@@ -111,7 +112,7 @@ private val PillPadding = 8.dp
  * 浮层总高度（不含系统导航栏），列表底部要让出这么多。
  * 有歌在播时是迷你播放器 + 导航条；没歌在播时只有导航条。
  */
-fun phoneOverlayHeight(hasMini: Boolean): Dp =
+fun phoneOverlayHeight(hasMini: Boolean, dockedNavOnly: Boolean = false): Dp =
     FloatingBottom * 2 + NavBarHeight + if (hasMini) MiniHeight + MiniGap else 0.dp
 
 /**
@@ -131,6 +132,7 @@ fun PhoneBottomBar(
     onOpenQueue: () -> Unit,
     compact: Boolean,
     modifier: Modifier = Modifier,
+    showMiniPlayer: Boolean = true,
 ) {
     val selection = LocalSelectionChrome.current?.current?.takeIf { it.showDock }
     val reduceMotion = LocalAppearance.current.reduceMotion
@@ -141,13 +143,14 @@ fun PhoneBottomBar(
         if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec(),
         label = "barCompact",
     )
-    val tabs = visibleTabs()
+    val tabs = visibleTopTabs(state.hiddenTabs)
+        .filterNot { it == TopTab.Listening && !LocalListeningAvailable.current }
     Layout(
         contents = listOf(
             {
                 if (selection != null) {
                     SelectionActionDock(selection, Modifier.liquidGlass(CircleShape, alpha = { 1f - selection.state.backProgress }), glass = true)
-                } else if (state.current != null) {
+                } else if (state.current != null && showMiniPlayer) {
                     MiniPlayer(state, position, actions, onOpenQueue, fraction)
                 }
             },

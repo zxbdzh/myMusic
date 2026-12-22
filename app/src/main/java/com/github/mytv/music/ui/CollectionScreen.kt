@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
@@ -178,6 +179,7 @@ fun CollectionScreen(
     actions: MusicActions,
     onBack: () -> Unit,
     onOpenPlaybackSettings: () -> Unit,
+    onOpenHarness: (() -> Unit)? = null,
 ) {
     var target by remember { mutableStateOf<SongAction?>(null) }
     // 电视海报视图里长按 / 菜单键打开时接在单曲操作下面的整页操作；列表视图里为 null
@@ -270,11 +272,12 @@ fun CollectionScreen(
                 holdAwake = target != null || pickerOpen || posterSettingsOpen,
                 settingsOpen = posterSettingsOpen,
                 onSettingsOpenChange = { posterSettingsOpen = it },
+                onOpenHarness = onOpenHarness,
             )
         LocalAppWindow.current.twoPane ->
-            TwoPaneCollection(shownCollection, state, tint, ops, saved, actions, playingKey, onBack, onMore, selection, selectionOps, showPoster, albumSpinning, searchOpen, searchQuery, { searchOpen = it; if (!it) searchQuery = "" }, { searchQuery = it })
+            TwoPaneCollection(shownCollection, state, tint, ops, saved, actions, playingKey, onBack, onMore, selection, selectionOps, showPoster, albumSpinning, searchOpen, searchQuery, { searchOpen = it; if (!it) searchQuery = "" }, { searchQuery = it }, onOpenHarness)
         else ->
-            PhoneCollection(shownCollection, state, tint, ops, saved, actions, playingKey, onBack, onMore, selection, selectionOps, showPoster, albumSpinning, searchOpen, searchQuery, { searchOpen = it; if (!it) searchQuery = "" }, { searchQuery = it })
+            PhoneCollection(shownCollection, state, tint, ops, saved, actions, playingKey, onBack, onMore, selection, selectionOps, showPoster, albumSpinning, searchOpen, searchQuery, { searchOpen = it; if (!it) searchQuery = "" }, { searchQuery = it }, onOpenHarness)
     }
     target?.let {
         SongActionsSheet(
@@ -320,6 +323,7 @@ private fun CollectionPoster(
     holdAwake: Boolean,
     settingsOpen: Boolean,
     onSettingsOpenChange: (Boolean) -> Unit,
+    onOpenHarness: (() -> Unit)? = null,
 ) {
     val songs = collection.songs
     val posterOps = remember(actions, songs, onBack, onMore) {
@@ -392,6 +396,7 @@ private fun CollectionPoster(
         sourceName = sourceName,
         extra = save,
         sourceSettings = ops.openPlaybackSettings,
+        harness = onOpenHarness,
         message = message,
         resetKey = collection.kind to collection.id,
         holdAwake = holdAwake || settingsOpen,
@@ -444,6 +449,7 @@ private fun PhoneCollection(
     searchQuery: String,
     onSearchOpen: (Boolean) -> Unit,
     onSearchQuery: (String) -> Unit,
+    onOpenHarness: (() -> Unit)? = null,
 ) {
     val gutter = LocalAppWindow.current.gutter
     val isAlbum = collection.kind == CollectionKind.Album
@@ -506,6 +512,11 @@ private fun PhoneCollection(
                 actions = {
                     IconButton(onClick = { onSearchOpen(!searchOpen) }, modifier = Modifier.tvFocusRing(CircleShape)) {
                         Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "关闭歌单内检索" else "歌单内检索")
+                    }
+                    onOpenHarness?.let { open ->
+                        IconButton(onClick = open, modifier = Modifier.tvFocusRing(CircleShape)) {
+                            Icon(Icons.Filled.AutoAwesome, "问问 myHarness")
+                        }
                     }
                     ops.openPlaybackSettings?.let { open ->
                         IconButton(onClick = open, modifier = Modifier.tvFocusRing(CircleShape)) { Icon(Icons.Filled.Tune, "换源设置") }
@@ -601,6 +612,7 @@ private fun TwoPaneCollection(
     searchQuery: String,
     onSearchOpen: (Boolean) -> Unit,
     onSearchQuery: (String) -> Unit,
+    onOpenHarness: (() -> Unit)? = null,
 ) {
     val window = LocalAppWindow.current
     val isAlbum = collection.kind == CollectionKind.Album
@@ -729,6 +741,11 @@ private fun TwoPaneCollection(
                             SaveToggle(ops, saved, collection.kind == CollectionKind.Playlist, if (tv) 48.dp else null)
                             MultiSelectToggle(selection, if (tv) 48.dp else null)
                             PosterViewToggle(onPosterView, if (tv) 48.dp else null)
+                            onOpenHarness?.let { open ->
+                                FilledTonalIconButton(onClick = open, modifier = Modifier.size(48.dp).tvFocusRing(CircleShape)) {
+                                    Icon(Icons.Filled.AutoAwesome, "问问 myHarness")
+                                }
+                            }
                             FilledTonalIconButton(onClick = { onSearchOpen(!searchOpen) }, modifier = Modifier.size(48.dp).tvFocusRing(CircleShape)) {
                                 Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "关闭歌单内检索" else "歌单内检索")
                             }

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -72,6 +73,7 @@ import com.github.mytv.music.ui.theme.LocalSeedColor
 import com.github.mytv.music.ui.theme.isTelevision
 import com.github.mytv.music.ui.AddToPlaylistSheet
 import com.github.mytv.music.ui.defaultPlaylistGroup
+import com.github.mytv.music.ui.harness.rememberHarnessRuntime
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -218,6 +220,8 @@ fun PlayerScreen(
         return
     }
     val window = LocalAppWindow.current
+    val harnessRuntime = rememberHarnessRuntime()
+    val harnessState by harnessRuntime.state.collectAsState()
     var lyricsMode by rememberSaveable { mutableStateOf(false) }
     // 桌面歌词组件点进来：直接进歌词视图
     LaunchedEffect(lyricsRequest) {
@@ -528,6 +532,14 @@ fun PlayerScreen(
                 focus = TvDockFocus.Animation,
                 action = TvDockAction.Animation,
             ))
+            if (harnessState.connected && !idle.idle) {
+                add(TvDockItem(
+                    Icons.Filled.SmartToy,
+                    "myHarness",
+                    { com.github.mytv.music.harness.HarnessUi.open?.invoke(com.github.mytv.music.harness.HarnessSceneRequest(source = "player")) },
+                    action = TvDockAction.Harness,
+                ))
+            }
         }.filter { state.tvDock.isVisible(it.action) }
             // 设置里排的顺序：控制条从左到右、数字快捷键编号都按它
             .sortedBy { state.tvDock.rank(it.action) }
@@ -1007,8 +1019,11 @@ internal fun MoreMenu(
     onOpenSource: () -> Unit,
     onLyricsMode: (Boolean) -> Unit,
     onAddToPlaylist: () -> Unit,
+    showHarness: Boolean = true,
 ) {
     val context = LocalContext.current
+    val harnessRuntime = rememberHarnessRuntime()
+    val harnessState by harnessRuntime.state.collectAsState()
     val quality = LocalPlayerQuality.current
     val comments = LocalPlayerComments.current
     val lyricOffset = LocalPlayerLyricOffset.current
@@ -1031,6 +1046,17 @@ internal fun MoreMenu(
         val itemModifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp))
         AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) }, modifier = itemModifier)
+            if (showHarness && harnessState.connected) {
+                DropdownMenuItem(
+                    text = { Text("myHarness") },
+                    leadingIcon = { Icon(Icons.Filled.SmartToy, null) },
+                    onClick = {
+                        open = false
+                        com.github.mytv.music.harness.HarnessUi.open?.invoke(com.github.mytv.music.harness.HarnessSceneRequest(source = "player"))
+                    },
+                    modifier = itemModifier,
+                )
+            }
             if (speedEntry != null) {
                 DropdownMenuItem(
                     text = { Text("播放速度") },

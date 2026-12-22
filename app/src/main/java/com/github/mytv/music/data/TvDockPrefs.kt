@@ -20,6 +20,8 @@ enum class TvDockAction(val id: String, val label: String) {
     // 自用版分支的电视分享歌词入口，同样允许在控制条设置里隐藏；放在末尾的动画前面，动画保持默认序最后一位
     ShareLyrics("share_lyrics", "分享歌词"),
     Animation("animation", "歌词动画"),
+    Harness("harness", "myHarness"),
+    // 新动作接在末尾，已有动作的默认顺序和数字快捷键编号不变
     ;
 
     companion object {

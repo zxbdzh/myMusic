@@ -3,4 +3,7 @@
     <exclude domain="sharedpref" path="mymusic_secrets.xml" />
     <exclude domain="sharedpref" path="subsonic_security.xml" />
     <exclude domain="sharedpref" path="fanqie-session.xml" />
+    <exclude domain="sharedpref" path="mymusic_harness.xml" />
+    <exclude domain="sharedpref" path="mymusic_harness_sessions.xml" />
+    <exclude domain="sharedpref" path="mymusic_harness_browse.xml" />
 </full-backup-content>

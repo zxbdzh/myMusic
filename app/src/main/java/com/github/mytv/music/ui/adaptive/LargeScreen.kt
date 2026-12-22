@@ -92,10 +92,14 @@ import com.github.mytv.music.ui.player.sleepLabel
 import com.github.mytv.music.ui.theme.PlayerTheme
 import com.github.mytv.music.ui.theme.liquidGlass
 
-/** 平板导航栏：四个入口在上，设置在底部。FAB 菜单不和导航栏同屏，新建入口改在页面里用 Split button。 */
+/** 平板导航栏：可见的顶层入口在上，设置在底部。FAB 菜单不和导航栏同屏，新建入口改在页面里用 Split button。 */
 @Composable
-fun TabletNavRail(selected: String, onSelect: (String) -> Unit, onSettings: () -> Unit) {
-    val tabs = com.github.mytv.music.ui.visibleTabs()
+fun TabletNavRail(
+    selected: String,
+    tabs: List<TopTab>,
+    onSelect: (String) -> Unit,
+    onSettings: () -> Unit,
+) {
     // 设置在导航轨最下面：停在设置页时把它当作标签之后的最后一项，下滑回到「我的」
     val index = tabs.indexOfFirst { it.route == selected }.let { if (it < 0 && selected == "settings") tabs.size else it }
     // 按住导航轨上下滑切到相邻标签页（下滑上一个、上滑下一个），到头停住；和手机导航胶囊同一套手势
@@ -112,16 +116,16 @@ fun TabletNavRail(selected: String, onSelect: (String) -> Unit, onSettings: () -
             Modifier.weight(1f).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-        tabs.forEach { tab ->
-            val on = selected == tab.route
-            NavigationRailItem(
-                selected = on,
-                onClick = { onSelect(tab.route) },
-                icon = { Icon(if (on) tab.selectedIcon else tab.icon, null) },
-                label = { Text(tab.label) },
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
-        }
+            tabs.forEach { tab ->
+                val on = selected == tab.route
+                NavigationRailItem(
+                    selected = on,
+                    onClick = { onSelect(tab.route) },
+                    icon = { Icon(if (on) tab.selectedIcon else tab.icon, null) },
+                    label = { Text(tab.label) },
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+            }
         }
         val on = selected == "settings"
         NavigationRailItem(

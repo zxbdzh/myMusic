@@ -157,6 +157,7 @@ import com.github.mytv.music.ui.MusicActions
 import com.github.mytv.music.ui.MusicChip
 import com.github.mytv.music.ui.MusicUiState
 import com.github.mytv.music.ui.TopTab
+import com.github.mytv.music.ui.StartupPage
 import com.github.mytv.music.ui.components.AdaptiveSheet
 import com.github.mytv.music.ui.components.ConnectedToggleGroup
 import com.github.mytv.music.ui.components.IconTone
@@ -228,6 +229,27 @@ fun AppearanceSettingsScreen(
         item(key = "startupHead", contentType = "sectionHeader") { SectionLabel("启动页") }
         item(key = "startup", contentType = "startupOptions") {
             StartupPageOptions(state.startupTab) { actions.setStartupTab(it) }
+        }
+        item(key = "navHead", contentType = "sectionHeader") { SectionLabel("导航入口") }
+        item(key = "navTabs", contentType = "navTabs") {
+            val hidden = state.hiddenTabs
+            SegmentedGroup {
+                TopTab.entries.forEachIndexed { index, tab ->
+                    val pinned = tab == TopTab.Library
+                    SwitchRow(
+                        title = tab.label,
+                        checked = pinned || tab.route !in hidden,
+                        onCheckedChange = { visible -> actions.setTabHidden(tab.route, !visible) },
+                        index = index,
+                        count = TopTab.entries.size,
+                        icon = tab.icon,
+                        enabled = !pinned,
+                    )
+                }
+            }
+        }
+        item(key = "navNote", contentType = "note") {
+            SettingsNote("隐藏入口只影响底部导航栏、侧边栏和电视导航抽屉；「我的」里有设置入口，固定显示不能隐藏。启动页选中的入口被隐藏时，启动改用第一个可见入口。")
         }
         item(key = "interfaceScaleHead", contentType = "sectionHeader") { SectionLabel("显示比例") }
         item(key = "interfaceScale", contentType = "interfaceScale") {
@@ -379,17 +401,20 @@ private fun LayoutModeChips(selected: LayoutMode, onSelect: (LayoutMode) -> Unit
     }
 }
 
-/** 启动页：冷打开应用时先停在哪个顶层入口。设置里存的是路由，认不出来的回默认「榜单」。 */
+/** 启动页：冷打开应用时停在哪个顶层入口，或者直接打开播放页 / 海报墙。设置里存的是 id，认不出来的回默认「榜单」。 */
 @Composable
 private fun StartupPageOptions(selectedRoute: String, onSelect: (String) -> Unit) {
-    val selected = TopTab.entries.firstOrNull { it.route == selectedRoute } ?: TopTab.Charts
+    val selected = StartupPage.byId(selectedRoute) ?: StartupPage.Charts
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            com.github.mytv.music.ui.visibleTabs().forEach { tab ->
-                MusicChip(tab.label, tab == selected, description = "启动页：${tab.label}") { onSelect(tab.route) }
-            }
+            val listeningAvailable = com.github.mytv.music.ui.LocalListeningAvailable.current
+            StartupPage.entries
+                .filter { it != StartupPage.Listening || listeningAvailable }
+                .forEach { page ->
+                    MusicChip(page.label, page == selected, description = "启动页：${page.label}") { onSelect(page.id) }
+                }
         }
-        SettingsNote("从桌面图标、最近任务打开时停在这一页；桌面小组件点开仍然去它指定的页面。")
+        SettingsNote("从桌面图标、最近任务打开时停在这一页；选播放页或海报墙时，有上次的队列就启动后直接打开。桌面小组件点开仍然去它指定的页面。")
     }
 }
 

@@ -645,7 +645,9 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             favoriteSync = favoriteSyncPreferences(values[favoriteSyncKey]),
             favoriteSyncEnabled = values[favoriteSyncEnabledKey] ?: true,
             ai = try {
-                readAiSettings()
+                // 普通设置变更直接用本次快照，只有遗留连接需要进串行迁移事务。
+                val ai = aiSettingsPreferences(values[aiSettingsKey])
+                if (ai.baseUrl.isNotEmpty() || ai.model.isNotEmpty() || ai.apiKey.isNotEmpty()) readAiSettings() else ai
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

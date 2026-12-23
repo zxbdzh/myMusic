@@ -44,6 +44,7 @@ class AiCloudClassifier(
             settings,
             AiSong(song.name, song.artist, song.album),
             candidates.map { it.prompt },
+            canSend = canWrite,
         )
         if (suggestion.playlistId.isBlank()) return AiCloudClassifyResult.NoMatch
         val target = candidates.firstOrNull { it.playlist.id == suggestion.playlistId }?.playlist

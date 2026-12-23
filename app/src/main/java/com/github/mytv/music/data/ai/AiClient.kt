@@ -42,12 +42,16 @@ class AiClient(
         settings: AiSettings,
         song: AiSong,
         candidates: List<AiCandidate>,
+        canSend: suspend () -> Boolean = { true },
     ): AiSuggestion {
         if (!settings.enabled) throw AiSuggestionException("AI 推荐未开启")
         if (!settings.configured) throw AiSuggestionException("请先在设置中选择分类模型")
         if (candidates.isEmpty()) return AiSuggestion("", 0.0, "")
         val config = connectionConfig(settings)
         try {
+            if (settings.webSearch == AiWebSearchMode.Tavily || settings.webSearch == AiWebSearchMode.AnySearch) {
+                if (!canSend()) throw AiSuggestionException("分类授权或设置已变化，请重试")
+            }
             val web = webResults(settings, song)
             val system = buildList {
                 add(AiPrompt.systemPrompt(settings.promptTemplate))
@@ -64,7 +68,7 @@ class AiClient(
                 stream = false,
                 nativeWebSearch = settings.webSearch == AiWebSearchMode.Native,
             )
-            return AiPrompt.parse(complete(settings.apiKey, request), candidates)
+            return AiPrompt.parse(complete(settings.apiKey, request, canSend), candidates)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: AiSuggestionException) {
@@ -112,7 +116,9 @@ class AiClient(
             else -> emptyList()
         }
 
-    private suspend fun complete(apiKey: String, request: HarnessRequest): String {
+    private suspend fun complete(apiKey: String, request: HarnessRequest, canSend: suspend () -> Boolean): String {
+        // 外部搜索和原生搜索回退之间用户可能撤权，发下一次请求前再核对。
+        if (!canSend()) throw AiSuggestionException("分类授权或设置已变化，请重试")
         val text = StringBuilder()
         var failure: HarnessStreamEvent.Failed? = null
         var done = false
@@ -131,7 +137,7 @@ class AiClient(
         }
         if (failure?.code == "SEARCH_UNSUPPORTED" && request.nativeWebSearch) {
             // 服务明确不支持联网时仅重试一次普通分类，保留用户的搜索偏好。
-            return complete(apiKey, request.copy(nativeWebSearch = false))
+            return complete(apiKey, request.copy(nativeWebSearch = false), canSend)
         }
         failure?.let { error ->
             val message = when (error.code) {

@@ -5,6 +5,7 @@ import com.github.mytv.music.MyMusicApp
 import com.github.mytv.music.aggregate.CanonicalTrack
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.ai.AiSettings
+import com.github.mytv.music.data.ai.AiSuggestionException
 import com.github.mytv.music.ui.MusicActions
 import com.github.mytv.music.ui.MusicViewModel
 import com.github.mytv.music.ui.settings.panelSettingsCatalog
@@ -22,7 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,7 +121,8 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
         host = HarnessHost(app, vm, actions, store)
         val stored = store.settings.value
         val sessions = store.sessions.value
-        val last = sessions.firstOrNull { it.id == stored.lastSessionId }
+        val lastSessionId = store.lastSessionId().ifBlank { stored.lastSessionId }
+        val last = sessions.firstOrNull { it.id == lastSessionId }
             ?: sessions.firstOrNull()
             ?: store.newSession()
         if (sessions.none { it.id == last.id }) store.saveSessions(sessions + last)
@@ -146,7 +147,7 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
     private var classificationTurn = ClassificationTurn()
     private var request: RecommendationRequest? = null
     val playlistPicker = MutableSharedFlow<Song>(extraBufferCapacity = 1)
-    val classification = vm.state.map { it.ai }.stateIn(scope, SharingStarted.Eagerly, vm.state.value.ai)
+    val classification = vm.classificationSettings.stateIn(scope, SharingStarted.Eagerly, vm.state.value.ai)
     private val grants = app.getSharedPreferences("mymusic_harness", android.content.Context.MODE_PRIVATE)
     private val grantKey = "playlist_classify"
     private val granted = MutableStateFlow(grants.getString(grantKey, null))
@@ -171,14 +172,8 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
     private class Approval(val settings: AiSettings, val valid: () -> Boolean)
 
     private suspend fun approveClassification(): Approval? {
-        val settings = try {
-            host.app.classificationSettings()
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            return null
-        }
-        val config = settings.resolvedConfig ?: return null
+        val settings = host.app.classificationSettings()
+        val config = settings.resolvedConfig ?: throw AiSuggestionException("请先在 AI 设置中开启歌单分类")
         val service = ClassificationService.from(settings, config) ?: return null
         if (granted.value != service.key) {
             if (!askAccess(grantKey, HarnessAccess.ASK, service.disclosure)) return null
@@ -198,7 +193,7 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
         val result = try {
             val approved = approveClassification()
             if (approved == null) {
-                ready.copy(status = "未启用分类、模型不可用或未授权", needsSettings = true, canRetry = true)
+                ready.copy(status = "未授权发送分类数据，可以手动选歌单", canRetry = true)
             } else {
                 val target = host.vm.aiSuggestPlaylist(next.song, next.shown, approved.settings, approved.valid)
                 if (target == null) {
@@ -213,6 +208,8 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
         } catch (error: CancellationException) {
             _state.update { it.copy(recommendation = null) }
             throw error
+        } catch (error: AiSuggestionException) {
+            ready.copy(status = error.message.orEmpty(), canRetry = true, needsSettings = true)
         } catch (_: Exception) {
             ready.copy(status = "分类服务未返回有效建议，请重试或检查设置", canRetry = true, needsSettings = true)
         }
@@ -1258,11 +1255,18 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
                 val item = proposal.items.firstOrNull() ?: return
                 val song = registry.song(item.trackRef)
                 if (song == null) { markProposal(proposal, allSkipped = "歌曲引用已失效"); return }
-                val isFav = runCatching { host.vm.favorites.value.any { it.key == song.key } }.getOrDefault(false)
+                val isFav = host.app.database.dao().savedSong("favorite", song.key) != null
                 val expectFav = item.newRaw == "remove"
                 if (isFav != expectFav) { markProposal(proposal, allSkipped = "收藏状态已变化，请重新生成"); return }
                 val automatic = !expectFav && proposal.payload == "auto_classify"
-                val approved = if (automatic) approveClassification() else null
+                // 授权被拒或配置损坏时仍履行用户已确认的收藏操作。
+                val approved = try {
+                    if (automatic) approveClassification() else null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
                 val changed = host.vm.applyFavoriteProposal(song, add = !expectFav) { settings ->
                     approved != null && approved.settings == settings && approved.valid()
                 }

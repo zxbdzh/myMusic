@@ -1172,7 +1172,8 @@ object HarnessToolGateway {
         val ref = args["track_ref"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val track = runtime.registry.track(ref) ?: return fail(call, "INVALID_ARGUMENT", "未知的 track_ref")
         val song = runtime.registry.songFor(track) ?: return fail(call, "INVALID_ARGUMENT", "歌曲缺少可播放来源")
-        val isFav = runCatching { runtime.host.vm.favorites.value.any { it.key == song.key } }.getOrDefault(false)
+        // 收藏列表离开页面后会停止订阅，提议以当前落库状态为准。
+        val isFav = runtime.host.app.database.dao().savedSong("favorite", song.key) != null
         val classify = (args["classify"] as? JsonPrimitive)?.booleanOrNull == true
         if (classify && !runtime.requestRecommendation(song)) return fail(call, "INVALID_ARGUMENT", "请一次选择一首歌")
         if (classify && isFav) return success(call, recommendationStatus(), "已收藏，已请求应用内推荐")

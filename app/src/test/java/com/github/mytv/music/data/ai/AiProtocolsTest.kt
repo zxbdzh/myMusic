@@ -139,6 +139,32 @@ class AiProtocolsTest {
     }
 
     @Test
+    fun revocationBlocksSearchAndStopsFollowUpRequests() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val config = config(server, HarnessProtocol.OPENAI_CHAT)
+            val client = AiClient(tavilyEndpoint = server.url("/search").toString())
+            val external = settings(config).copy(webSearch = AiWebSearchMode.Tavily, tavilyApiKey = "search-key")
+            server.enqueue(MockResponse.Builder().body("""{"results":[]}""").build())
+            server.enqueue(MockResponse.Builder().code(400).body("""{"error":{"message":"web_search unsupported"}}""").build())
+            server.enqueue(response(HarnessProtocol.OPENAI_CHAT, suggestion))
+            suspend fun attempt(settings: AiSettings, allowedCount: Int) {
+                var remaining = allowedCount
+                val error = runCatching {
+                    client.suggest(settings, song, candidates) { remaining-- > 0 }
+                }.exceptionOrNull()
+                assertTrue(error is AiSuggestionException)
+            }
+            attempt(external, 0)
+            assertEquals(0, server.requestCount)
+            attempt(external, 1)
+            assertEquals(1, server.requestCount)
+            attempt(external.copy(webSearch = AiWebSearchMode.Native), 1)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
     fun disabledAndUnresolvedSelectionsSendNeitherClassificationNorExternalSearch() = runBlocking {
         MockWebServer().use { server ->
             server.start()

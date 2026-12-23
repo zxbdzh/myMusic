@@ -609,6 +609,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.Eagerly,
         AppSettings(),
     )
+    // 聊天内核常驻，不因此让整个播放器界面状态在后台一直订阅。
+    internal val classificationSettings = settingsState.map { it.ai }.distinctUntilChanged()
 
     /**
      * DataStore 的第一帧到没到。[settingsState] 带着初始值，所以 [state] 在磁盘那一帧落下来之前
@@ -4035,7 +4037,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             report("这是收藏的歌单，不能修改", true)
             return false
         }
-        if (!flushPendingReorder(playlistId)) return false
+        if (recommendation != null && reorderJobs.containsKey(playlistId)) {
+            report("歌单正在排序，请稍后重试", true)
+            return false
+        }
+        if (recommendation == null && !flushPendingReorder(playlistId)) return false
         val entries = libraryDao.entriesOnce(playlistId)
         val distinct = songs.distinctBy { it.key }
         val candidates = distinct.filter { song -> entries.none { it.songKey == song.key } }
@@ -4091,7 +4097,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // 加歌默认落到最上面（像网易云那样）；平台不认整单顺序的（网易云只能追加）照旧加到最后
         // 推荐只获准添加一首，避免用整单排序覆盖平台上刚发生的编辑。
         val atTop = recommendation == null && platformSupportsReorder(playlist)
-        writeEntries(
+        if (recommendation == null) writeEntries(
             playlistId,
             if (atTop) {
                 prependPlaylistEntries(playlistId, entries, resolved, ::entryOf)
@@ -4104,10 +4110,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             app.repository.addPlaylistTracks(provider, cookie, playlist.linkId, resolved)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
+            if (recommendation != null) {
+                report("无法确认平台是否已加入，请先核对歌单", true)
+                return false
+            }
             AppLog.w("PlaylistWrite", "add failed provider=$provider link=${playlist.linkId}: ${error.message}")
             restoreSnapshot(snapshot)
             report(writeErrorMessage(playlist, "添加", error), true)
             return false
+        }
+        if (recommendation != null) {
+            // 平台确认后才合入最新本地副本，避免失败回滚或网络等待覆盖同步期间的更改。
+            val current = app.settings.cookieSnapshot().cookies[provider].orEmpty()
+            val updated = app.database.withTransaction {
+                if (!recommendation.matches(libraryDao.playlistOnce(playlistId), current)) return@withTransaction false
+                val latest = libraryDao.entriesOnce(playlistId)
+                val song = resolved.single()
+                if (latest.none { it.songKey == song.key }) {
+                    writeEntries(playlistId, latest + entryOf(playlistId, latest.size, song))
+                }
+                commitBoundWrite(playlistId)
+                true
+            }
+            if (updated) scheduleBoundReload(playlistId)
+            report("已加入「${playlist.name}」", false)
+            return true
         }
         // 平台的 add 只认追加，要“在最上”还得把新顺序整单写回去
         if (atTop) pushBoundReorder(playlistId, playlist, "添加", report)
@@ -4833,8 +4860,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         val candidates = AiCandidates.build(inputs)
         if (candidates.isEmpty()) return null
-        if (app.classificationSettings() != settings || !stillAllowed()) throw AiSuggestionException("分类设置已变化，请重试")
-        val result = AiClient().suggest(settings, AiSong(song.name, song.artist, song.album), candidates)
+        val result = AiClient().suggest(settings, AiSong(song.name, song.artist, song.album), candidates) {
+            app.classificationSettings() == settings && stillAllowed() && targets.values.all { target ->
+                !target.bound || cookies[target.linkProvider] == cookieFor(target.linkProvider)
+            }
+        }
         if (result.playlistId.isBlank()) return null
         val target = targets[result.playlistId] ?: throw AiSuggestionException("推荐的歌单无效，请重试")
         return PlaylistRecommendation(

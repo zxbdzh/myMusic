@@ -6,10 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class AiWebSearchMode { Off, Native, Tavily, AnySearch }
 
-/**
- * AI 歌单推荐的配置。API Key 先跟现有 Cookie 一样存本机，设置页需要明确提示；
- * 默认关闭，不配置就不会发任何请求。
- */
+/** AI 歌单分类的独立选择与规则；连接和模型密钥由共享模型列表管理。 */
 @Serializable
 data class AiSettings(
     val enabled: Boolean = false,
@@ -23,8 +20,12 @@ data class AiSettings(
     val webSearch: AiWebSearchMode = AiWebSearchMode.Off,
     val tavilyApiKey: String = "",
     val anySearchApiKey: String = "",
+    /** 固定分类用途，聊天切换和连接测试均不修改它。 */
+    val configId: String = "",
+    /** 只在发起分类前解析，禁止把带密钥的快照重新序列化。 */
+    @kotlinx.serialization.Transient val resolvedConfig: com.github.mytv.music.harness.HarnessConfig? = null,
 ) {
-    val configured: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank()
+    val configured: Boolean get() = configId.isNotBlank() || (baseUrl.isNotBlank() && model.isNotBlank())
 }
 
 data class AiSong(

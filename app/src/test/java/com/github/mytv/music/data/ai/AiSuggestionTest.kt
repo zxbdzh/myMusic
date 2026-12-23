@@ -1,6 +1,6 @@
 package com.github.mytv.music.data.ai
 
-import java.io.IOException
+import com.github.mytv.music.harness.HarnessConfig
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
@@ -79,7 +79,9 @@ class AiSuggestionTest {
             val error = runCatching {
                 AiClient().suggest(settings(server.url("/v1").toString()), song(), candidates())
             }.exceptionOrNull()
-            assertTrue(error is IOException)
+            assertTrue(error is AiSuggestionException)
+            assertFalse(error!!.message.orEmpty().contains("boom"))
+            assertEquals(null, error.cause)
         }
     }
 
@@ -225,7 +227,10 @@ class AiSuggestionTest {
     }
 
     private fun settings(baseUrl: String) =
-        AiSettings(enabled = true, baseUrl = baseUrl, model = "test-model")
+        AiSettings(
+            enabled = true, baseUrl = baseUrl, model = "test-model",
+            resolvedConfig = HarnessConfig("test", baseUrl = baseUrl, model = "test-model", allowLanHttp = true),
+        )
 
     private fun song() = AiSong("her", "JVKE", "her")
 

@@ -2,6 +2,7 @@ package com.github.mytv.music.data.ai
 
 import com.github.mytv.music.data.Playlist
 import com.github.mytv.music.data.ProviderInfo
+import com.github.mytv.music.harness.HarnessConfig
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.native.BaseNativeProvider
 import com.github.mytv.music.data.native.PlaylistWriteException
@@ -157,12 +158,29 @@ class AiCloudClassifyTest {
         }
     }
 
+    @Test
+    fun disabledClassificationSkipsAccountReadsAndModelRequests() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val provider = providerWithPlaylist()
+            val result = AiCloudClassifier(provider, cookie, settings(server.url("/v1").toString()).copy(enabled = false))
+                .classify(song) { true }
+            assertEquals(AiCloudClassifyResult.NoMatch, result)
+            assertEquals(0, provider.accountReads)
+            assertEquals(0, server.requestCount)
+            assertTrue(provider.writes.isEmpty())
+        }
+    }
+
     private fun providerWithPlaylist() = FakeProvider().apply {
         pages[1] = listOf(Playlist("p1", "通勤", source = "test-cloud", trackCount = 12))
     }
 
     private fun settings(baseUrl: String) =
-        AiSettings(enabled = true, baseUrl = baseUrl, model = "test-model", autoClassifyOnFavorite = true)
+        AiSettings(
+            enabled = true, baseUrl = baseUrl, model = "test-model", autoClassifyOnFavorite = true,
+            resolvedConfig = HarnessConfig("test", baseUrl = baseUrl, model = "test-model", allowLanHttp = true),
+        )
 
     private fun chatResponse(content: String): MockResponse {
         val body = """{"choices":[{"message":{"content":${Json.encodeToString(content)}}}]}"""
@@ -177,9 +195,12 @@ class AiCloudClassifyTest {
         val fixedIds = mutableSetOf<String>()
         var songs: List<Song> = emptyList()
         var failAdd = false
+        var accountReads = 0
 
-        override suspend fun userPlaylists(cookie: String, page: Int, limit: Int): List<Playlist> =
-            pages[page].orEmpty()
+        override suspend fun userPlaylists(cookie: String, page: Int, limit: Int): List<Playlist> {
+            accountReads++
+            return pages[page].orEmpty()
+        }
 
         override fun playlistWritableFromAccountList(playlist: Playlist): Boolean =
             playlist.id != "readonly"

@@ -3,6 +3,7 @@ package com.github.mytv.music.data.ai
 import com.github.mytv.music.data.Playlist
 import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.data.Song
+import com.github.mytv.music.harness.HarnessConfig
 import com.github.mytv.music.data.favoriteSyncPlaylists
 import com.github.mytv.music.data.native.BaseNativeProvider
 import com.github.mytv.music.data.native.QQProvider
@@ -127,7 +128,10 @@ class QqFavoritePlaylistClassifyTest {
     )
 
     private fun settings(baseUrl: String) =
-        AiSettings(enabled = true, baseUrl = baseUrl, model = "test-model", autoClassifyOnFavorite = true)
+        AiSettings(
+            enabled = true, baseUrl = baseUrl, model = "test-model", autoClassifyOnFavorite = true,
+            resolvedConfig = HarnessConfig("test", baseUrl = baseUrl, model = "test-model", allowLanHttp = true),
+        )
 
     private fun chatResponse(content: String): MockResponse {
         val body = """{"choices":[{"message":{"content":${Json.encodeToString(content)}}}]}"""

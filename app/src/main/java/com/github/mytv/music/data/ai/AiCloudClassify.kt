@@ -24,7 +24,7 @@ class AiCloudClassifier(
     private data class Candidate(val playlist: Playlist, val prompt: AiCandidate)
 
     /** 当前账号可写的云歌单；读不到或平台没实现时为空，调用方只保留收藏。 */
-    suspend fun candidates(): List<AiCandidate> = loadCandidates().map { it.prompt }
+    suspend fun candidates(): List<AiCandidate> = if (settings.enabled) loadCandidates().map { it.prompt } else emptyList()
 
     /**
      * 让模型从候选里选一张歌单并写入。
@@ -35,6 +35,7 @@ class AiCloudClassifier(
     suspend fun classify(song: Song, canWrite: suspend () -> Boolean): AiCloudClassifyResult {
         require(song.source == provider.info.id) { "song source does not match provider" }
         if (song.id.isBlank() || song.isLive) return AiCloudClassifyResult.NoMatch
+        if (!settings.enabled) return AiCloudClassifyResult.NoMatch
         val candidates = loadCandidates()
         if (candidates.isEmpty()) return AiCloudClassifyResult.NoMatch
         if (!canWrite()) return AiCloudClassifyResult.NoMatch

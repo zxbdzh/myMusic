@@ -42,6 +42,8 @@ data class HarnessConfig(
     val maxTokens: Int = 2048,
     val verified: Boolean = false,
     val verifiedAt: Long = 0L,
+    /** 旧分类请求的温度参数在导入后继续使用。 */
+    val temperature: Double? = null,
 ) {
     val title: String get() = name.ifBlank { model.ifBlank { protocol.shortLabel } }
     val connected: Boolean get() = verified && model.isNotBlank() && baseUrl.isNotBlank()

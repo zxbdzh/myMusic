@@ -474,6 +474,7 @@ fun MyMusicApp(model: MusicViewModel) {
     LaunchedEffect(Unit) {
         // 两个互不相关的收集器合并成一个 effect，少一套协程与 effect 节点
         launch { model.syncEvents.collect { event -> snackbar.showSnackbar(event.message) } }
+        launch { harness.playlistPicker.collect { swipePlaylistSong = it } }
         launch {
             harness.navigation.collect { target ->
                 when {
@@ -503,7 +504,12 @@ fun MyMusicApp(model: MusicViewModel) {
                 // showSnackbar 会挂起到提示消失，放在 collect 里会把后面的跳转事件卡住几秒
                 is UiEvent.Message -> launch { snackbar.showSnackbar(event.text) }
                 is UiEvent.AiClassificationFailed -> launch {
-                    snackbar.showSnackbar("「${event.title}」已收藏，AI 分类失败，可稍后在「加到歌单」中重试")
+                    val result = snackbar.showSnackbar(
+                        "「${event.title}」收藏已保留，分类失败，可在加歌面板重试",
+                        actionLabel = "AI 设置",
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) openSettings("settings/ai")
                 }
                 // 只在本机的本地歌加进了同步的歌单：给“上传”，点了打开上传面板；只提示，不自动传
                 is UiEvent.UploadPrompt -> launch {
@@ -523,7 +529,7 @@ fun MyMusicApp(model: MusicViewModel) {
                     )
                     if (result == SnackbarResult.ActionPerformed) {
                         // 分类结果写的是云歌单，撤销也要走平台接口，不能当成本机歌单
-                        actions.undoAiClassified(event.playlistId, event.song)
+                        event.undo()
                     }
                 }
             }

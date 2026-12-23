@@ -35,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.data.Song
-import com.github.mytv.music.data.ai.AiSuggestion
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.library.libraryPlaylistGroups
 import kotlinx.coroutines.CancellationException
@@ -187,7 +186,8 @@ fun AddToPlaylistSheet(
     }
 
     var aiBusy by remember(song.key) { mutableStateOf(false) }
-    var aiResult by remember(song.key) { mutableStateOf<AiSuggestion?>(null) }
+    var aiResult by remember(song.key) { mutableStateOf<PlaylistRecommendation?>(null) }
+    var shown by remember(song.key) { mutableStateOf(emptySet<String>()) }
     var aiError by remember(song.key) { mutableStateOf("") }
 
     fun runAi() {
@@ -197,7 +197,12 @@ fun AddToPlaylistSheet(
         aiResult = null
         scope.launch {
             try {
-                aiResult = actions.aiSuggestPlaylist(song)
+                val result = actions.aiSuggestPlaylist(song, shown)
+                aiResult = result
+                if (result == null) {
+                    aiError = "没有合适的歌单，可以手动选择"
+                    shown = emptySet()
+                } else shown = shown + result.playlist.id
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -210,9 +215,7 @@ fun AddToPlaylistSheet(
 
     val aiHeader: @Composable () -> Unit = {
         val result = aiResult
-        val suggested = result?.playlistId
-            ?.takeIf { it.isNotBlank() }
-            ?.let { id -> ordered.firstOrNull { it.id == id } }
+        val suggested = result?.playlist
         val reason = result?.reason.orEmpty()
         Column(
             Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -226,14 +229,14 @@ fun AddToPlaylistSheet(
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Text("AI 正在看你的歌单…", style = MaterialTheme.typography.bodyMedium)
                 }
-                suggested != null -> Card(Modifier.fillMaxWidth()) {
+                result != null && suggested != null -> Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("AI 推荐：${suggested.name}", style = MaterialTheme.typography.titleMedium)
+                            Text("AI 推荐 · ${result.source} · ${suggested.name}", style = MaterialTheme.typography.titleMedium)
                         }
                         if (reason.isNotBlank()) {
                             Text(
@@ -246,17 +249,19 @@ fun AddToPlaylistSheet(
                             if (suggested.id in inPlaylists) {
                                 Text("已在歌单里", style = MaterialTheme.typography.bodySmall)
                             } else {
-                                Button(onClick = { toggle(suggested); aiResult = null }) { Text("加入") }
+                                Button(enabled = suggested.id !in busy, onClick = {
+                                    run(suggested.id, { actions.addRecommendation(result) }) {
+                                        show("已加到「${suggested.name}」")
+                                        aiResult = null
+                                        shown = emptySet()
+                                    }
+                                }) { Text("加入") }
                             }
-                            TextButton(onClick = { aiResult = null; aiError = "" }) { Text("忽略") }
+                            TextButton(enabled = suggested.id !in busy, onClick = ::runAi) { Text("换一个") }
+                            TextButton(enabled = suggested.id !in busy, onClick = { aiResult = null; aiError = ""; shown = emptySet() }) { Text("忽略") }
                         }
                     }
                 }
-                result != null -> Text(
-                    "AI 没有找到合适的歌单" + reason.takeIf { it.isNotBlank() }?.let { "：$it" }.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 else -> FilledTonalButton(
                     onClick = ::runAi,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),

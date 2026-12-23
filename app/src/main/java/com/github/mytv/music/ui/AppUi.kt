@@ -281,8 +281,9 @@ class MusicActions(internal val model: MusicViewModel) {
     internal suspend fun setFavoriteSyncEnabled(enabled: Boolean) = model.setFavoriteSyncEnabled(enabled)
     internal suspend fun saveAiSettings(settings: com.github.mytv.music.data.ai.AiSettings) =
         model.saveAiSettings(settings)
-    internal suspend fun aiSuggestPlaylist(song: Song): com.github.mytv.music.data.ai.AiSuggestion =
-        model.aiSuggestPlaylist(song)
+    internal suspend fun aiSuggestPlaylist(song: Song, excluded: Set<String>) =
+        model.aiSuggestPlaylist(song, excluded)
+    internal fun addRecommendation(target: PlaylistRecommendation) = model.addRecommendation(target)
     fun download(song: Song) = model.download(song)
     fun saveCover(song: Song) = model.saveCover(song)
     /** 多选批量：把选中歌曲的封面都存进相册。 */
@@ -316,8 +317,6 @@ class MusicActions(internal val model: MusicViewModel) {
     /** 「加到歌单」面板的加入 / 移出 / 新建并加入：提示交回面板显示（见 [PlaylistEditResult]）。 */
     fun addSongToPlaylistQuietly(id: String, song: Song) = model.addSongToPlaylistQuietly(id, song)
     fun removeSongFromPlaylist(id: String, song: Song) = model.removeSongFromPlaylistQuietly(id, song)
-    /** 收藏后 AI 分类的撤销：只移除本次写进云歌单的那一条。 */
-    fun undoAiClassified(playlistId: String, song: Song) = model.undoAiClassified(playlistId, song)
     fun createPlaylistWithSong(name: String, song: Song) = model.createPlaylistWithSongQuietly(name, song)
     fun createPlaylistWithSongs(name: String, songs: List<Song>) = model.createPlaylistWithSongsQuietly(name, songs)
     fun removeEntry(id: String, position: Int) = model.removePlaylistEntry(id, position)

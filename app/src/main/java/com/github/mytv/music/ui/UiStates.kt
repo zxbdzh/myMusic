@@ -283,7 +283,7 @@ sealed interface UiEvent {
     /** 收藏已经落库，只是后台自动分类失败；提示里要说明收藏保留，别让用户以为没收藏上。 */
     data class AiClassificationFailed(val title: String) : UiEvent
     /** 收藏后 AI 把歌写进了平台云歌单：提示条带“撤销”，点了只移除本次新增的那一条。 */
-    data class AiClassified(val text: String, val playlistId: String, val song: Song) : UiEvent
+    class AiClassified(val text: String, val undo: () -> Unit) : UiEvent
 }
 
 data class LinkPreview(val link: Boolean, val text: String)

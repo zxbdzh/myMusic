@@ -104,7 +104,12 @@ internal fun HarnessConfigPickerSheet(
 // ---------------- 模型配置列表 ----------------
 
 @Composable
-fun HarnessModelsScreen(onBack: () -> Unit, onEdit: (String) -> Unit, onOpenPermissions: () -> Unit) {
+fun HarnessModelsScreen(
+    onBack: () -> Unit,
+    onEdit: (String) -> Unit,
+    onOpenPermissions: () -> Unit,
+    onOpenAi: () -> Unit = {},
+) {
     val runtime = rememberHarnessRuntime()
     val state by runtime.state.collectAsState()
     val window = LocalAppWindow.current
@@ -117,7 +122,7 @@ fun HarnessModelsScreen(onBack: () -> Unit, onEdit: (String) -> Unit, onOpenPerm
             onSelect = runtime::setActiveConfig, onDismiss = { selecting = false },
         )
     }
-    val total = state.configs.size + 2
+    val total = state.configs.size + 3
     PageScaffold(title = "模型管理", subtitle = "聊天和歌单分类可以分别选用模型", onBack = onBack) { padding ->
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -186,6 +191,17 @@ fun HarnessModelsScreen(onBack: () -> Unit, onEdit: (String) -> Unit, onOpenPerm
                     icon = Icons.Filled.Shield,
                     iconTone = IconTone.Secondary,
                     summary = "控制模型能看到的数据与浏览记录",
+                )
+            }
+            item(key = "classify", contentType = "config") {
+                ListRow(
+                    title = "歌单分类与推荐",
+                    index = state.configs.size + 2,
+                    count = total,
+                    onClick = onOpenAi,
+                    icon = Icons.Filled.Psychology,
+                    iconTone = IconTone.Secondary,
+                    summary = "分类模型、推荐开关与授权",
                 )
             }
         }

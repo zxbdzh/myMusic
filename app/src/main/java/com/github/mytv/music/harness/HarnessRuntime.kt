@@ -189,7 +189,7 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
         next.target = null
         val card = next.loading()
         _state.update { it.copy(recommendation = card) }
-        val ready = card.copy(busy = false, manual = true)
+        val ready = card.copy(busy = false, status = "", manual = true)
         val result = try {
             val approved = approveClassification()
             if (approved == null) {
@@ -751,7 +751,7 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
             "music.details" -> "内容详情"
             "charts.browse" -> "榜单"
             "music.shortlist" -> "整理临时歌单"
-            "library.playlist.recommend" -> "推荐已有歌单"
+            "library.playlist.recommend" -> "歌单推荐"
             "library.favorite.propose" -> "收藏提议"
             "stats.summary" -> "听歌统计"
             "history.recent" -> "最近播放"

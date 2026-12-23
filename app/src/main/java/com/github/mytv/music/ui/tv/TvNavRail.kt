@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Settings
@@ -115,38 +117,43 @@ fun TvNavRail(
                     .padding(horizontal = 12.dp, vertical = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (current != null) {
-                    TvRailItem(
-                        label = "正在播放",
-                        detail = current.title,
-                        selected = false,
-                        expanded = expanded,
-                        // 按确定打开播放页时放掉抽屉的焦点锁，由播放页接管焦点
-                        onClick = { locked = false; onOpenNowPlaying() },
-                        leading = { Cover(current.cover, current.title, 32.dp, corner = 8.dp) },
-                    )
-                    Spacer(Modifier.height(8.dp))
+                // 播放时会多一行，矮屏上让标签随焦点滚动，给底部设置留出空间。
+                Column(
+                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (current != null) {
+                        TvRailItem(
+                            label = "正在播放",
+                            detail = current.title,
+                            selected = false,
+                            expanded = expanded,
+                            // 按确定打开播放页时放掉抽屉的焦点锁，由播放页接管焦点
+                            onClick = { locked = false; onOpenNowPlaying() },
+                            leading = { Cover(current.cover, current.title, 32.dp, corner = 8.dp) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    order.forEach { tab ->
+                        val on = selected == tab.route
+                        TvRailItem(
+                            label = tab.label,
+                            detail = "",
+                            selected = on,
+                            expanded = expanded,
+                            // 按确定（旧操作）照旧让新页面拿焦点；上下键移过来（onFocus）才留在抽屉里连续切
+                            onClick = { locked = false; onSelect(tab.route) },
+                            icon = if (on) tab.selectedIcon else tab.icon,
+                            modifier = Modifier.focusRequester(tabFocus.getValue(tab)),
+                            onFocus = {
+                                if (selected != tab.route) {
+                                    locked = true
+                                    onSelect(tab.route)
+                                }
+                            },
+                        )
+                    }
                 }
-                order.forEach { tab ->
-                    val on = selected == tab.route
-                    TvRailItem(
-                        label = tab.label,
-                        detail = "",
-                        selected = on,
-                        expanded = expanded,
-                        // 按确定（旧操作）照旧让新页面拿焦点；上下键移过来（onFocus）才留在抽屉里连续切
-                        onClick = { locked = false; onSelect(tab.route) },
-                        icon = if (on) tab.selectedIcon else tab.icon,
-                        modifier = Modifier.focusRequester(tabFocus.getValue(tab)),
-                        onFocus = {
-                            if (selected != tab.route) {
-                                locked = true
-                                onSelect(tab.route)
-                            }
-                        },
-                    )
-                }
-                Spacer(Modifier.weight(1f))
                 val on = selected == "settings"
                 TvRailItem(
                     label = "设置",

@@ -46,7 +46,8 @@ data class HarnessConfig(
     val temperature: Double? = null,
 ) {
     val title: String get() = name.ifBlank { model.ifBlank { protocol.shortLabel } }
-    val connected: Boolean get() = verified && model.isNotBlank() && baseUrl.isNotBlank()
+    val connected: Boolean get() = verified && baseUrl.isNotBlank() &&
+        (model.isNotBlank() || (protocol == HarnessProtocol.AZURE_OPENAI && deployment.isNotBlank()))
 }
 
 /** 推理 / 思考级别；按协议映射到各自的请求字段，由端点决定是否支持。 */

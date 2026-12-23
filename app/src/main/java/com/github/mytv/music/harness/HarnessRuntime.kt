@@ -1440,10 +1440,11 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
                 }
                 addStep("身份与模型回复", "${finalConfig.model.ifBlank { finalConfig.deployment }} 已响应", "done")
                 val toolAvailable = result.toolCalls.any { it.name == "harness.ping" } && result.toolUse
+                // 旧分类配置导入时默认关闭工具，重新探测成功后也要能启用。
+                finalConfig = finalConfig.copy(supportsTools = toolAvailable)
                 if (toolAvailable) {
                     addStep("工具调用", "可用", "done")
                 } else {
-                    finalConfig = finalConfig.copy(supportsTools = false)
                     addStep("工具调用", "当前模型没有完成工具调用，将按普通对话使用", "error")
                 }
                 if (finalConfig.stream) {

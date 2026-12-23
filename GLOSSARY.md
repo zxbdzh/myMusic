@@ -3,6 +3,9 @@
 这里记录番茄小说听书相关的概念。在线分享另见[分享术语表](docs/online-sharing/GLOSSARY.md)。
 
 界面材质另见[界面材质术语表](docs/interface/GLOSSARY.md)。
+
+AI 歌单整理另见[歌单整理术语表](docs/ai/GLOSSARY.md)。
+
 ## 番茄听书
 
 **书**

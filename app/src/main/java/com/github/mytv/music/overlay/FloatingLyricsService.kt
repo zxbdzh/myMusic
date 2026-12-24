@@ -151,7 +151,7 @@ class FloatingLyricsService : Service() {
             }
         }
         scope.launch {
-            app.settings.state.map { it.floatingLyricsStyle.locked }.distinctUntilChanged().collect { value ->
+            app.settings.state.map { it.floatingLyricsLocked }.distinctUntilChanged().collect { value ->
                 if (locked != value) updateWindowLock(value)
             }
         }
@@ -184,9 +184,9 @@ class FloatingLyricsService : Service() {
 
     private fun applyStyle(restorePosition: Boolean = false) {
         val alignment = when (style.alignment) {
-            FloatingLyricsAlignment.Start -> Gravity.START
+            FloatingLyricsAlignment.Left -> Gravity.START
             FloatingLyricsAlignment.Center -> Gravity.CENTER_HORIZONTAL
-            FloatingLyricsAlignment.End -> Gravity.END
+            FloatingLyricsAlignment.Right -> Gravity.END
         }
         primaryText?.apply {
             textSize = floatingLyricsPrimaryTextSize(style.fontScale)

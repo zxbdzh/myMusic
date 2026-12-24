@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.compose.NavHost
@@ -93,6 +94,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -100,6 +103,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import com.github.mytv.music.CrashReport
 import com.github.mytv.music.CrashReporter
 import com.github.mytv.music.data.Song
+import com.github.mytv.music.data.TvQrCorner
 import kotlin.coroutines.cancellation.CancellationException
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.update.UpdatePrompt
@@ -132,6 +136,7 @@ import com.github.mytv.music.ui.components.requestFocusWithRetry
 import com.github.mytv.music.ui.components.SelectionChrome
 import com.github.mytv.music.ui.components.rememberAppWindow
 import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.harness.HarnessPermissionDialog
 import com.github.mytv.music.ui.harness.harnessRoutes
 import com.github.mytv.music.ui.library.libraryRoutes
 import com.github.mytv.music.ui.stats.statsRoutes
@@ -149,12 +154,14 @@ import com.github.mytv.music.ui.poster.PosterWallBottomChrome
 import com.github.mytv.music.ui.poster.PosterWallScreen
 import com.github.mytv.music.ui.search.searchRoutes
 import com.github.mytv.music.ui.settings.LocalTvPhonePanel
+import com.github.mytv.music.ui.settings.TvPhoneCornerQr
 import com.github.mytv.music.ui.settings.TvPhonePanelHost
 import com.github.mytv.music.ui.settings.TvPhonePanelRoot
 import com.github.mytv.music.ui.settings.settingsRoutes
 import com.github.mytv.music.ui.theme.liquidGlass
 import com.github.mytv.music.ui.theme.PlayerTheme
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.theme.unscaledDp
 import com.github.mytv.music.ui.tv.TvNavRail
 import com.github.mytv.music.widget.SearchRequest
 import com.github.mytv.music.widget.WidgetTarget
@@ -221,6 +228,7 @@ fun MyMusicApp(model: MusicViewModel) {
     val updatePrompt by model.updatePrompt.collectAsState()
     val transfer by model.transfer.collectAsState()
     val platformImport by model.platformImport.collectAsState()
+    val aiClassifying by model.aiClassifying.collectAsState()
     val context = LocalContext.current
     // 冷启动异步取一次并写“已提示”标记；报告保留在本机，关于页仍可查看。
     var startupCrash by remember { mutableStateOf<CrashReport?>(null) }
@@ -233,8 +241,11 @@ fun MyMusicApp(model: MusicViewModel) {
     val harness = remember(context) {
         (context.applicationContext as com.github.mytv.music.MyMusicApp).harness
     }
+    // 分类授权对话框放在根级：加歌面板从播放页等任意路由打开时也要能弹权限确认
+    val pendingPermission by remember(harness) {
+        harness.state.map { it.pendingPermission }.distinctUntilChanged()
+    }.collectAsState(initial = harness.state.value.pendingPermission)
     val snackbar = remember { SnackbarHostState() }
-    val aiClassifying by model.aiClassifying.collectAsState()
     val nav = rememberNavController()
     val window = rememberAppWindow(state.appearance.layout)
     // 减少动画设置同时控制页面转场
@@ -262,6 +273,10 @@ fun MyMusicApp(model: MusicViewModel) {
     val swipePrefs = rememberUpdatedState(state.swipe)
     val screenReader = rememberUpdatedState(rememberScreenReaderOn())
     var swipePlaylistSong by remember { mutableStateOf<Song?>(null) }
+    // 推荐卡「手动选择」：根级常驻收集，收到歌曲就打开加歌面板（key 只用进程级 runtime，不重复订阅）
+    LaunchedEffect(harness) {
+        harness.playlistPicker.collect { song -> swipePlaylistSong = song }
+    }
     val swipeEnv = remember(actions) {
         SongSwipeEnv(
             actions = actions,
@@ -327,11 +342,7 @@ fun MyMusicApp(model: MusicViewModel) {
         }
         captureContentFocus()
         selectedTab = tab
-        nav.navigate(tab) {
-            popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
+        nav.switchTab(tab, phone = window.isPhone)
     }
 
     fun navigateSettings(route: String) {
@@ -349,7 +360,13 @@ fun MyMusicApp(model: MusicViewModel) {
     }
 
     fun openTab(tab: String) {
-        if (navigating()) pendingNav = PendingNav.Tab(tab) else navigateTab(tab)
+        val pending = pendingNav
+        when {
+            !navigating() -> navigateTab(tab)
+            // 转场途中移走又移回当前入口：只是作废前一次切换，不当成“再点一次回到首页”
+            tab == selectedTab && (pending is PendingNav.Tab || pending is PendingNav.Settings) -> pendingNav = null
+            else -> pendingNav = PendingNav.Tab(tab)
+        }
     }
 
     fun openSettings(route: String) {
@@ -372,7 +389,7 @@ fun MyMusicApp(model: MusicViewModel) {
     val app = remember(nav, model, actions) {
         AppNav(nav, model, actions, ::openTab, ::openSettings, ::navigateRoute, ::openDetailRoute)
     }
-    // 电视「手机点歌」：搜索页亮二维码，服务挂在根上（见下面 TvPhonePanelRoot），换页不断
+    // 电视「手机点歌 / 手机辅助输入」：应用打开就开服的常驻面板（见下面 TvPhonePanelRoot），各处二维码共用
     val phonePanel = remember { TvPhonePanelHost() }
     LaunchedEffect(window.showNowPlayingPane) { model.setAutoOpenPlayer(!window.showNowPlayingPane) }
 
@@ -427,6 +444,10 @@ fun MyMusicApp(model: MusicViewModel) {
     // 从详情页进设置再返回时选中的回到原来的入口，不停在设置上
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
+    // 手机输入面板扫码后先打开哪一页：在设置里扫先看输入，其余场合先看手机点歌
+    LaunchedEffect(route) {
+        phonePanel.initialScene = if (route == "settings/input-panel") "home" else "queue"
+    }
     LaunchedEffect(route, window.isPhone) {
         if (route == null) return@LaunchedEffect
         if (harness.store.settings.value.permissions.browseRecordTitles) {
@@ -662,9 +683,18 @@ fun MyMusicApp(model: MusicViewModel) {
             ) {
                 when {
                     window.isTv -> TvNavRail(
-                        selected = selectedTab,
+                        // 转场途中排着的那次切换也算数：连续按上下键时选中项跟着焦点走，不落在后面
+                        selected = when (val pending = pendingNav) {
+                            is PendingNav.Tab -> pending.tab
+                            is PendingNav.Settings -> "settings"
+                            else -> selectedTab
+                        },
                         current = state.current,
                         tabs = visibleTabs,
+                        // 播放页等整页盖上来时抽屉看不见，封面和波浪停下，不白画
+                        playing = state.playing && !covered,
+                        duration = state.duration,
+                        position = position,
                         onSelect = ::openTab,
                         onSettings = { openSettings("settings") },
                         onOpenNowPlaying = actions::openNowPlaying,
@@ -766,6 +796,26 @@ fun MyMusicApp(model: MusicViewModel) {
                                 }
                             }
                         }
+                        // 电视启动页角落的手机点歌二维码（类似 KTV 首页扫码点歌）：位置按设置，播放页等整页盖上来时隐藏
+                        val qrCorner = state.tvQrCorner
+                        if (window.isTv && !covered && qrCorner != TvQrCorner.None &&
+                            route == startupTab.route && route != TopTab.Search.route
+                        ) {
+                            val pad = unscaledDp(24.dp, LocalAppearance.current.interfaceScale)
+                            val alignment = when (qrCorner) {
+                                TvQrCorner.TopLeft -> Alignment.TopStart
+                                TvQrCorner.BottomLeft -> Alignment.BottomStart
+                                TvQrCorner.TopRight -> Alignment.TopEnd
+                                else -> Alignment.BottomEnd
+                            }
+                            val corner = when (qrCorner) {
+                                TvQrCorner.TopLeft -> Modifier.padding(start = pad, top = pad)
+                                TvQrCorner.BottomLeft -> Modifier.padding(start = pad, bottom = pad + navInset)
+                                TvQrCorner.TopRight -> Modifier.padding(end = pad, top = pad)
+                                else -> Modifier.padding(end = pad, bottom = pad + navInset)
+                            }
+                            TvPhoneCornerQr(phonePanel.ui, Modifier.align(alignment).then(corner))
+                        }
                     }
                     if (window.showBottomPlayerBar && state.current != null && selectionDock == null && !hideMiniPlayer) {
                         ShellChromeTheme(pageChrome) {
@@ -854,7 +904,8 @@ fun MyMusicApp(model: MusicViewModel) {
                     }
                 }
             }
-            // 放在播放页之上：播放页打开时的错误、“在平台打开”等提示也要看得见；同时让开底部播放条
+            // 放在播放页之上：播放页打开时的错误、“在平台打开”等提示也要看得见；同时让开底部播放条。
+            // 分类进度和 Snackbar 上下叠在同一个底部居中区，同时出现时也不重叠
             Column(
                 Modifier.align(Alignment.BottomCenter).padding(
                     bottom = 8.dp + when {
@@ -865,6 +916,7 @@ fun MyMusicApp(model: MusicViewModel) {
                         else -> overlayBottom
                     },
                 ),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 AiClassificationProgress(aiClassifying.values)
                 AppSnackbarHost(snackbar)
@@ -883,6 +935,9 @@ fun MyMusicApp(model: MusicViewModel) {
         }
         if (timerOpen) {
             PlayerTheme { SleepTimerSheet(state, sleep, actions, onDismiss = { timerOpen = false }) }
+        }
+        pendingPermission?.let { request ->
+            HarnessPermissionDialog(request, window.isTv, harness)
         }
         SideEffect {
             com.github.mytv.music.ui.karaoke.KaraokeUi.singSong = { song ->
@@ -986,9 +1041,8 @@ internal fun tvPlayerBackToOrigin(
     origin != null && origin.kind == "collection" && origin.key.isNotBlank()
 
 /**
- * 电视顶层入口的返回键：按一下就弹退出框，「再按一次返回键退出」的提示写在框里，和选项同时出现；
- * 框里再按返回就是直接退出（照设置里的后台播放：开着接着放，关着暂停），也可以选后台播放 / 强制退出 / 取消。
- * 不管后台播放开没开，有歌时都给这几个选项；没歌时只有退出和取消。
+ * 电视顶层入口的返回键：按一下弹退出框；选择框里的选项才执行退出，返回键与点框外只是收起弹窗，防止误触。
+ * 有歌且设置里开了「后台播放」时给出后台播放 / 强制退出 / 取消；没歌或后台播放关闭时只给退出 / 取消。
  * 放在各入口路由里，页面自己的返回处理（编辑、菜单、播放页）比它晚注册，仍然优先。
  */
 @Composable
@@ -1014,35 +1068,38 @@ fun TvExitBackHandler(model: MusicViewModel) {
     }
     if (exitOpen) {
         val hasSong = state.current != null
+        val backgroundOption = hasSong && state.tvBackgroundPlay
         fun leave(action: () -> Unit = {}) {
             action()
             exitOpen = false
             activity?.finish()
         }
         AppAlertDialog(
-            // 框里的返回键 = 第二下返回：直接退出。点框外不算（电视上也点不到）
-            onDismissRequest = { leave() },
+            // 没选选项不能退出：返回 / 点框外都只收起弹窗
+            onDismissRequest = { exitOpen = false },
             properties = DialogProperties(dismissOnClickOutside = false),
             title = { Text("退出应用") },
             text = {
                 Text(
                     when {
-                        !hasSong -> "再按一次返回键退出。"
-                        state.tvBackgroundPlay -> "再按一次返回键退出，音乐在后台接着放。强制退出会停止播放并关闭播放服务。"
-                        else -> "再按一次返回键退出并暂停播放。选后台播放可以让音乐接着放。"
+                        backgroundOption -> "退出后音乐会在后台继续播放。强制退出会停止播放并关闭播放服务。"
+                        hasSong -> "退出应用会暂停播放。"
+                        else -> "确定退出应用？"
                     },
                 )
             },
             confirmButton = {
                 TextButton(
-                    onClick = { leave { if (hasSong) model.keepPlayingOnExit() } },
+                    onClick = {
+                        if (backgroundOption) leave { model.keepPlayingOnExit() } else leave()
+                    },
                     modifier = Modifier.focusRequester(confirmFocus).tvFocusRing(CircleShape),
-                ) { Text(if (hasSong) "后台播放" else "退出") }
+                ) { Text(if (backgroundOption) "后台播放" else "退出") }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = { exitOpen = false }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") }
-                    if (hasSong) {
+                    if (backgroundOption) {
                         TextButton(onClick = { leave { model.forceExit() } }, modifier = Modifier.tvFocusRing(CircleShape)) {
                             Text("强制退出")
                         }
@@ -1070,6 +1127,25 @@ internal fun NavHostController.openDetail(base: String, key: String) {
     val top = currentBackStackEntry
     if (top?.destination?.route == "$base/{key}" && top.arguments?.getString("key") == key) return
     navigate("$base/${android.net.Uri.encode(key)}")
+}
+
+/**
+ * 切到另一个页签：原来那个页签的返回栈存起来，要去的恢复出来。
+ *
+ * 平板和电视的「设置」是导航栏里单独的入口，不属于任何页签，离开时直接弹掉、不存状态。
+ * 否则 popUpTo(saveState) 会把它记在起始页（或它底下那个页签）名下，下次切回那个入口时又恢复出来：
+ * 侧边栏焦点停在「榜单」，内容和选中项却跳回了「设置」（#169）。手机的设置归「我的」，照旧保留。
+ */
+internal fun NavController.switchTab(tab: String, phone: Boolean) {
+    while (!phone) {
+        val settings = currentBackStack.value.firstOrNull { tabOf(it.destination.route, phone = false) == "settings" } ?: break
+        if (!popBackStack(settings.destination.id, inclusive = true)) break
+    }
+    navigate(tab) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
 }
 
 private fun tabOf(route: String?, phone: Boolean): String? = when {

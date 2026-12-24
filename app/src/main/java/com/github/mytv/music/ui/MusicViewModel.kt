@@ -90,6 +90,8 @@ import com.github.mytv.music.data.FavoriteSyncIssue
 import com.github.mytv.music.data.FavoriteSyncMode
 import com.github.mytv.music.data.FavoriteSyncPreference
 import com.github.mytv.music.data.FavoriteSyncWrite
+import com.github.mytv.music.data.favoriteClassificationAllowed
+import com.github.mytv.music.data.favoriteClassificationExcluded
 import com.github.mytv.music.data.FavoriteWriteQueue
 import com.github.mytv.music.data.ai.AiCandidates
 import com.github.mytv.music.data.ai.AiClient
@@ -125,6 +127,7 @@ import com.github.mytv.music.data.RemoteShortcut
 import com.github.mytv.music.data.RemoteShortcutAction
 import com.github.mytv.music.data.TabletopTop
 import com.github.mytv.music.data.TvNowPlaying
+import com.github.mytv.music.data.TvQrCorner
 import com.github.mytv.music.data.TvProgressStyle
 import com.github.mytv.music.data.ListeningMode
 import com.github.mytv.music.data.MiniPlayerTarget
@@ -251,8 +254,6 @@ import com.github.mytv.music.playback.SavedTrackRoute
 import com.github.mytv.music.playback.VolumeNormalization
 import com.github.mytv.music.playback.restoreFloatingLyrics
 import com.github.mytv.music.playback.shouldAnalyzeForAutomix
-import com.github.mytv.music.playback.applyMediaCardFavorite
-import com.github.mytv.music.playback.applyMediaCardLyrics
 import com.github.mytv.music.widget.PlaybackSnapshot
 import com.github.mytv.music.widget.SearchRequest
 import com.github.mytv.music.widget.WidgetHub
@@ -397,6 +398,7 @@ data class MusicUiState(
     val lyricsBackground: LyricsBackgroundMode = LyricsBackgroundMode.Ambient,
     val notificationLyricsMode: NotificationLyricsMode = NotificationLyricsMode.Off,
     val floatingLyricsEnabled: Boolean = false,
+    val floatingLyricsLocked: Boolean = false,
     val floatingLyricsStyle: FloatingLyricsStyle = FloatingLyricsStyle(),
     val playbackIslandMode: PlaybackIslandMode = PlaybackIslandMode.Off,
     val lyriconProviderEnabled: Boolean = true,
@@ -419,6 +421,8 @@ data class MusicUiState(
     val keepScreenOn: Boolean = false,
     /** 电视上离开应用后继续播放（后台播放）；默认关，见 AppSettings.tvBackgroundPlay。 */
     val tvBackgroundPlay: Boolean = false,
+    /** 电视启动页角落里挂手机点歌二维码的位置。 */
+    val tvQrCorner: TvQrCorner = TvQrCorner.None,
     val rhythmOffsetMs: Int = 0,
     val rhythmDebug: Boolean = false,
     val poster: PosterPrefs = PosterPrefs(),
@@ -609,13 +613,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.Eagerly,
         AppSettings(),
     )
-    // 聊天内核常驻，不因此让整个播放器界面状态在后台一直订阅。
-    internal val classificationSettings = settingsState.map { it.ai }.distinctUntilChanged()
-
     /**
      * DataStore 的第一帧到没到。[settingsState] 带着初始值，所以 [state] 在磁盘那一帧落下来之前
      * 全是默认设置；界面这时候组合会按默认的启动页、主题画一帧再跳走，外壳要等这个变成 true。
      */
+    // 聊天内核常驻，不因此让整个播放器界面状态在后台一直订阅。
+    internal val classificationSettings = settingsState.map { it.ai }.distinctUntilChanged()
     private val _settingsReady = MutableStateFlow(false)
     // 设置页与媒体卡片共用锁，不能用旧命令的超时回滚覆盖较新的设置。
     // 必须声明在 init 之前：设置已就绪时 startFloatingLyrics 在构造途中就同步走到这里（Main.immediate 不挂起）
@@ -874,6 +877,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     // SuperLyricApi 4.0 要求 Android 8.0；低版本只保留接口类型，不加载 AAR 实现。
     private val superLyric: SuperLyricSink? = SuperLyricLoader.createIfSupported()
+    private val flymeLyrics = app.flymeStatusBarLyrics
 
     val syncState = app.sync.state
     val syncEvents = app.sync.events
@@ -1001,6 +1005,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             lyricsBackground = settings.lyricsBackground,
             notificationLyricsMode = settings.notificationLyricsMode,
             floatingLyricsEnabled = settings.floatingLyricsEnabled,
+            floatingLyricsLocked = settings.floatingLyricsLocked,
             floatingLyricsStyle = settings.floatingLyricsStyle,
             playbackIslandMode = settings.playbackIslandMode,
             lyriconProviderEnabled = settings.lyriconProviderEnabled,
@@ -1018,6 +1023,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             tvNowPlaying = settings.tvNowPlaying,
             keepScreenOn = settings.keepScreenOn,
             tvBackgroundPlay = settings.tvBackgroundPlay,
+            tvQrCorner = settings.tvQrCorner,
             rhythmOffsetMs = settings.rhythmOffsetMs,
             rhythmDebug = settings.rhythmDebug,
             poster = settings.poster,
@@ -3309,6 +3315,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 query = text,
                 submittedQuery = text,
+                submission = it.submission + 1,
                 page = 1,
                 aggregateGroups = emptyList(),
                 aggregateCollections = emptyList(),
@@ -3341,7 +3348,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         aggregateSearchJob?.cancel()
         collectionSearchJob?.cancel()
         playlistSearchJob?.cancel()
-        _search.value = SearchUiState()
+        _search.update { SearchUiState(submission = it.submission) }
     }
 
     fun removeSearchHistory(query: String) {
@@ -4137,6 +4144,23 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return true
         }
         // 平台的 add 只认追加，要“在最上”还得把新顺序整单写回去
+        if (recommendation != null) {
+            // 平台确认后才合入最新本地副本，避免失败回滚或网络等待覆盖同步期间的更改。
+            val current = app.settings.cookieSnapshot().cookies[provider].orEmpty()
+            val updated = app.database.withTransaction {
+                if (!recommendation.matches(libraryDao.playlistOnce(playlistId), current)) return@withTransaction false
+                val latest = libraryDao.entriesOnce(playlistId)
+                val song = resolved.single()
+                if (latest.none { it.songKey == song.key }) {
+                    writeEntries(playlistId, latest + entryOf(playlistId, latest.size, song))
+                }
+                commitBoundWrite(playlistId)
+                true
+            }
+            if (updated) scheduleBoundReload(playlistId)
+            report("已加入「${playlist.name}」", false)
+            return true
+        }
         if (atTop) pushBoundReorder(playlistId, playlist, "添加", report)
         AppLog.i("PlaylistWrite", "add ok provider=$provider link=${playlist.linkId} songs=${resolved.size}")
         commitBoundWrite(playlistId)
@@ -4831,10 +4855,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         app.settings.saveAiSettings(settings)
     }
 
-    internal suspend fun setFavoriteSyncEnabled(enabled: Boolean) {
-        app.settings.favoriteSyncEnabled(enabled)
-    }
-
     /** 面板和找歌向导共用候选。普通手动编辑可选择解绑，推荐路径绝不替用户解绑。 */
     internal suspend fun aiSuggestPlaylist(
         song: Song,
@@ -4899,6 +4919,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val sink = EditSink()
             sink.result(addSongsLocked(id, listOf(target.song), sink, target))
         }
+    }
+
+    internal suspend fun setFavoriteSyncEnabled(enabled: Boolean) {
+        app.settings.favoriteSyncEnabled(enabled)
     }
 
     fun addSongsToLibrary(name: String, songs: List<Song>) {
@@ -5291,13 +5315,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     internal suspend fun applyFavoriteProposal(
         song: Song,
         add: Boolean,
+        classify: Boolean = true,
         approved: (AiSettings) -> Boolean,
-    ): Boolean = changeFavorite(song, selected = add, approved = approved) != null
-
+    ): Boolean = changeFavorite(song, selected = add, approved = approved, classify = classify) != null
     private suspend fun changeFavorite(
         song: Song,
         selected: Boolean? = null,
         approved: ((AiSettings) -> Boolean)? = null,
+        classify: Boolean = true,
         reportFailure: (String) -> Unit = { message(it, error = true) },
     ): FavoriteChange? = favoriteMutex.withLock {
         if (song.isChapter) return@withLock null
@@ -5322,24 +5347,36 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (add) uploadPrompt("已加入收藏", listOf(song))?.let { _events.tryEmit(it) }
 
         val target = previous?.let { runCatching { it.song(json) }.getOrNull() } ?: song
-        if (add) {
-            scheduleAiFavoriteClassify(target, settings.ai, settings.cookies[target.source].orEmpty(), approved)
-        } else {
-            // 先停掉还在跑的自动分类，免得移出之后又被异步加回去
-            aiClassifyJobs.remove(target.key)?.cancel()
-            _aiClassifying.update { it - target.key }
-        }
+        val cookie = settings.cookies[target.source].orEmpty()
+        val preference = settings.favoriteSync[target.source] ?: FavoriteSyncPreference()
         val write = if (settings.favoriteSyncEnabled) {
             FavoriteSyncWrite.forSong(
                 target,
                 NativeProviders.get(target.source),
-                settings.cookies[target.source].orEmpty(),
-                settings.favoriteSync[target.source] ?: FavoriteSyncPreference(),
+                cookie,
+                preference,
             )
         } else {
             null
         }
-        val platformJob = enqueueFavoriteWrite(write, target, add, reportFailure)
+        val platformJob: Job? = if (add) {
+            enqueueFavoriteWrite(write, target, true, reportFailure)
+        } else {
+            // 先停掉还在跑的自动分类，免得移出之后又被异步加回去
+            aiClassifyJobs.remove(target.key)?.cancel()
+            _aiClassifying.update { it - target.key }
+            enqueueFavoriteWrite(write, target, false, reportFailure)
+        }
+        if (add && classify && favoriteClassificationAllowed(settings.favoriteSyncEnabled, preference)) {
+            scheduleAiFavoriteClassify(
+                song = target,
+                settings = settings.ai,
+                cookie = cookie,
+                approved = approved,
+                platformJob = platformJob,
+                excludedPlaylistIds = favoriteClassificationExcluded(settings.favoriteSyncEnabled, preference, cookie),
+            )
+        }
         FavoriteChange(previous?.let { FavoriteUndo(it, now, write) }, platformJob)
     }
 
@@ -5354,10 +5391,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         settings: AiSettings,
         cookie: String,
         approved: ((AiSettings) -> Boolean)?,
+        platformJob: Job?,
+        excludedPlaylistIds: Set<String> = emptySet(),
     ) {
         aiClassifyJobs.remove(song.key)?.cancel()
         _aiClassifying.update { it - song.key }
         if (!settings.enabled || !settings.autoClassifyOnFavorite) return
+        // 分类模型被删除后设置页承诺暂停分类，不再反复提示失败
+        if (settings.configId.isNotBlank() && app.harnessStore.settings.value.configs.none { it.id == settings.configId }) return
         if (!settings.configured) {
             _events.tryEmit(UiEvent.AiClassificationFailed(song.title))
             return
@@ -5367,6 +5408,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             val startedAt = System.currentTimeMillis()
             try {
+                // 收藏联动可能也在写平台，等它写完再分类，避免并发写同一张歌单
+                platformJob?.join()
                 val resolved = app.classificationSettings()
                 if (approved != null && !approved(resolved)) return@launch
                 val canWrite: suspend () -> Boolean = {
@@ -5375,7 +5418,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         app.classificationSettings() == resolved &&
                         app.database.dao().savedSong("favorite", song.key) != null
                 }
-                val classifier = AiCloudClassifier(provider, cookie, resolved)
+                val classifier = AiCloudClassifier(
+                    provider, cookie, resolved, excludedPlaylistIds = excludedPlaylistIds,
+                )
                 when (val result = classifier.classify(song, canWrite)) {
                     is AiCloudClassifyResult.Added -> _events.tryEmit(
                         UiEvent.AiClassified(
@@ -5440,7 +5485,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val platform = providerName(source)
         return if (platform.isNotBlank() && platform != source) "$platform · $playlistName" else playlistName
     }
-
     private fun enqueueFavoriteWrite(
         write: FavoriteSyncWrite?,
         song: Song,
@@ -7944,14 +7988,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var notifLyricLines: List<LyricLine> = emptyList()
 
     /**
-     * 系统媒体条只有歌名和歌手两行：按设置把其中一行换成当前这句歌词。
-     * 每个进度 tick（100ms）比对一次元数据，只在需要时替换；切换选择、关掉或蓝牙断开后会把原样还原。
+     * 系统媒体条按设置把歌名或歌手换成当前句；Flyme 则复用同一份解析结果更新通知 ticker。
+     * 每个进度 tick（100ms）比对一次，只在文字变化时替换元数据或重发通知。
      */
     private fun syncNotificationLyrics(positionMs: Long) {
-        val player = controller ?: return
-        val song = base.value.current ?: return
-        val item = player.currentMediaItem ?: return
-        if (item.mediaId != song.key) return
+        val player = controller ?: run {
+            flymeLyrics.update(null)
+            return
+        }
+        val song = base.value.current ?: run {
+            flymeLyrics.update(null)
+            return
+        }
+        val item = player.currentMediaItem ?: run {
+            flymeLyrics.update(null)
+            return
+        }
+        if (item.mediaId != song.key) {
+            flymeLyrics.update(null)
+            return
+        }
         val settings = settingsState.value
         val configured = settings.notificationLyricsMode
         // 只有选了蓝牙歌词才需要查路由；其他模式不受路由影响，别为它们创建探测音轨
@@ -7965,23 +8021,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             effectiveNotificationLyricsMode(configured, mediaOutputRoute.route.value)
         }
-        if (mode == NotificationLyricsMode.Off) {
-            updateNotificationMetadata(item, resolveNotificationLyricsMetadata(mode, song.title, song.artist, null))
-            return
-        }
-        // 歌词还是上一首的（新歌还没取回来）：先还原歌名和歌手，免得显示串了的歌词
+        // 歌词还是上一首的（新歌还没取回来）：两处都清掉，不能继续显示上一首。
         val key = base.value.lyricsKey
-        if (key.isBlank() || key != song.key) {
+        if (stopped || key.isBlank() || key != song.key) {
+            flymeLyrics.update(null)
             updateNotificationMetadata(item, resolveNotificationLyricsMetadata(mode, song.title, song.artist, null))
             return
         }
-        // 按歌词文字设置拆双语、简转繁（罗马音这里用不上）；转换放后台，算好之前这一行先显示原始歌名/歌手
+        // 普通 Android 且没开媒体条歌词时不解析歌词；Flyme 不受媒体条替换模式开关影响。
+        if (mode == NotificationLyricsMode.Off && !flymeLyrics.supported) {
+            updateNotificationMetadata(item, resolveNotificationLyricsMetadata(mode, song.title, song.artist, null))
+            return
+        }
+        // 按歌词文字设置拆双语、简转繁（罗马音这里用不上）；转换放后台，算好之前先清掉旧句。
         val text = settings.lyricText.copy(autoRomanize = false)
-        val cacheKey = key + "#" + text.hashCode()
+        val raw = base.value.lyrics
+        val cacheKey = key + "#" + raw.hashCode() + "#" + text.hashCode()
         if (notifLyricsKey != cacheKey) {
             notifLyricsKey = cacheKey
             notifLyricLines = emptyList()
-            val raw = base.value.lyrics
             viewModelScope.launch {
                 val lines = withContext(Dispatchers.Default) { LyricPipeline.prepare(raw, text).lines }
                 if (notifLyricsKey == cacheKey) notifLyricLines = lines
@@ -7995,21 +8053,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             resolveNotificationLyricsMetadata(mode, song.title, song.artist, line)
         }
-        updateNotificationMetadata(item, metadata)
+        val metadataChanged = updateNotificationMetadata(item, metadata)
+        flymeLyrics.update(line, deferToMedia3 = metadataChanged)
     }
 
-    /** 只改当前曲目的歌名和歌手：地址和 mediaId 不变，ExoPlayer 走仅元数据更新，不会重新加载歌曲。 */
+    /**
+     * 只改当前曲目的歌名和歌手：地址和 mediaId 不变，ExoPlayer 走仅元数据更新，不会重新加载歌曲。
+     * 返回是否真的替换了元数据；Flyme 借此让 Media3 的重建成为唯一一次通知发布。
+     */
     private fun updateNotificationMetadata(
         item: MediaItem,
         metadata: NotificationLyricsMetadata,
-    ) {
+    ): Boolean {
         if (item.mediaMetadata.title?.toString() == metadata.title &&
             item.mediaMetadata.artist?.toString() == metadata.artist
-        ) return
+        ) return false
         // HLS / DASH / SmoothStreaming 源不支持仅更新元数据，替换会把整首歌重新加载，这类音源保持原始歌名和歌手
         val path = item.localConfiguration?.uri?.path.orEmpty().lowercase()
-        if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".ism") || path.endsWith(".sdp")) return
-        val player = controller ?: return
+        if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".ism") || path.endsWith(".sdp")) return false
+        val player = controller ?: return false
         val mediaMetadata = item.mediaMetadata.buildUpon()
             .setTitle(metadata.title)
             .setArtist(metadata.artist)
@@ -8018,6 +8080,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             player.currentMediaItemIndex,
             item.buildUpon().setMediaMetadata(mediaMetadata).build(),
         )
+        return true
     }
 
     private fun canonicalForSong(song: Song): CanonicalTrack {
@@ -9539,6 +9602,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         lost.removeListener(playerListener)
         controller = null
         connected.value = null
+        flymeLyrics.detach()
         progressClock = ProgressClock()
         lastProgressRaw = -1L
         progressJumpAllowed = true
@@ -9556,6 +9620,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         resetQualitySession()
         persistCursor()
         if (base.value.current?.isChapter == true) listeningSync.refresh(again = true)
+        flymeLyrics.update(null)
         val player = controller ?: return
         sleepQueue(player.currentMediaItemIndex, player.currentPosition)
         interruptedBySystem = false
@@ -10353,6 +10418,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setLyricsBackground(value: LyricsBackgroundMode) = viewModelScope.launch { app.settings.lyricsBackground(value) }
     fun setNotificationLyricsMode(value: NotificationLyricsMode) =
         viewModelScope.launch { app.settings.notificationLyricsMode(value) }
+    fun setFloatingLyricsLocked(value: Boolean) = viewModelScope.launch {
+        floatingLyricsCommandMutex.withLock {
+            if (settingsState.value.floatingLyricsEnabled) app.settings.floatingLyricsLocked(value)
+        }
+    }
+
     fun setFloatingLyricsEnabled(value: Boolean) = viewModelScope.launch {
         FloatingLyricsService.commandMutex.withLock {
             if (value && app.isTelevision()) {
@@ -10441,6 +10512,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setTvNowPlaying(value: TvNowPlaying) = viewModelScope.launch { app.settings.tvNowPlaying(value) }
     fun setKeepScreenOn(value: Boolean) = viewModelScope.launch { app.settings.keepScreenOn(value) }
     fun setTvBackgroundPlay(value: Boolean) = viewModelScope.launch { app.settings.tvBackgroundPlay(value) }
+    fun setTvQrCorner(value: TvQrCorner) = viewModelScope.launch { app.settings.tvQrCorner(value) }
     fun setRhythmOffset(value: Int) = viewModelScope.launch { app.settings.rhythmOffsetMs(value) }
     fun setRhythmDebug(value: Boolean) = viewModelScope.launch { app.settings.rhythmDebug(value) }
     fun setPosterPrefs(transform: (PosterPrefs) -> PosterPrefs) = viewModelScope.launch { app.settings.poster(transform) }
@@ -12274,6 +12346,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { connectivityManager?.unregisterNetworkCallback(qualityNetworkCallback) }
         lyricon.destroy()
         superLyric?.destroy()
+        flymeLyrics.detach()
         progressJob?.cancel()
         aggregateSearchJob?.cancel()
         collectionSearchJob?.cancel()

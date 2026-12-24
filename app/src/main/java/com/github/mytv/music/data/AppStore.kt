@@ -29,6 +29,7 @@ import com.github.mytv.music.data.ai.AiSettings
 import com.github.mytv.music.data.ai.AiSuggestionException
 import com.github.mytv.music.data.ai.migrateClassificationSettings
 import com.github.mytv.music.data.ai.withoutLegacyConnection
+import com.github.mytv.music.harness.HarnessStore
 import kotlinx.coroutines.CancellationException
 import com.github.mytv.music.aggregate.AggregationSettings
 import com.github.mytv.music.playback.PlaybackSpeed
@@ -49,6 +50,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 internal val Context.dataStore by preferencesDataStore("mymusic")
@@ -177,23 +179,14 @@ data class LyricFontPrefs(
     val fallbackName: String = "",
 )
 
-/**
- * 桌面歌词（悬浮窗）的样式及锁定状态，设置 › 播放页 › 桌面歌词里改，改完悬浮窗立刻跟着变。
- *
- * 颜色存 ARGB（[textColor] 是当前句，[secondaryColor] 是下面的翻译 / 下一句）；字号是倍率，
- * 乘在悬浮窗原本的 20sp / 13sp 上，夹紧范围见 overlay 包的 FloatingLyricsRules。悬浮窗是原生 View，
- * 不跟着应用界面的字号设置走，只受这个倍率和系统字体缩放影响。
- */
+enum class FloatingLyricsAlignment { Left, Center, Right }
+
+/** 桌面歌词样式。缺少新字段时仍使用原来的 90% 宽度、居中、单条副行和静态文字。 */
 @Serializable
 data class FloatingLyricsStyle(
     val textColor: Int = 0xFFFFFFFF.toInt(),
     val secondaryColor: Int = 0xF2FFFFFF.toInt(),
     val fontScale: Float = 1f,
-    /** 桌面歌词锁定（点透）状态：自用版持久化，官方版用独立状态。 */
-    val locked: Boolean = false,
-    /** 旧版二选一，只用于迁移到下面的独立开关；新写入不再改它。 */
-    val display: FloatingLyricsDisplay = FloatingLyricsDisplay.Current,
-    /** 当前句跟随封面取色；副行仍用 [secondaryColor]。 */
     val followCoverColor: Boolean = false,
     val widthPercent: Int = 90,
     val alignment: FloatingLyricsAlignment = FloatingLyricsAlignment.Center,
@@ -213,13 +206,9 @@ data class FloatingLyricsStyle(
     val sublineSwitches: Boolean = false,
     val karaoke: Boolean = false,
     val animateLines: Boolean = false,
+    /** 桌面上锁住歌词位置：不跟手指拖动，播放页里也可以一键复原。 */
+    val locked: Boolean = false,
 )
-
-@Serializable
-enum class FloatingLyricsDisplay(val label: String) { Current("当前句"), Translation("原文＋翻译"), Next("当前＋下一句") }
-
-@Serializable
-enum class FloatingLyricsAlignment(val label: String) { Start("靠前"), Center("居中"), End("靠后") }
 
 /**
  * 旧版副行是「单条：翻译或下一句」和「两条：翻译、音译、下一句」两种模式；
@@ -306,8 +295,8 @@ internal fun decodeStringSet(raw: String?): Set<String> = decodeStringList(raw).
 internal fun decodeStringList(raw: String?): List<String> =
     if (raw.isNullOrBlank()) emptyList() else runCatching { Json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
 
-/** 播放页封面形状：随机（每次切歌换一种，不和上一首重复）或固定成某一种 MaterialShapes。 */
-enum class CoverShapeChoice { Random, Cookie12, Cookie9, Cookie7, Sunny, SoftBurst, Clover8 }
+/** 播放页封面形状：随机（每次切歌换一种，不和上一首重复）、纯封面（不裁花瓣）或固定成某一种 MaterialShapes。 */
+enum class CoverShapeChoice { Random, Plain, Cookie12, Cookie9, Cookie7, Sunny, SoftBurst, Clover8 }
 
 private fun String?.toCoverShapeChoice(): CoverShapeChoice =
     CoverShapeChoice.entries.firstOrNull { it.name == this } ?: CoverShapeChoice.Random
@@ -419,6 +408,18 @@ enum class TvNowPlaying { Always, Auto, Never }
 private fun String?.toTvNowPlaying(): TvNowPlaying =
     TvNowPlaying.entries.firstOrNull { it.name == this } ?: TvNowPlaying.Always
 
+/** 电视启动页角落悬挂的手机点歌二维码位置（类似 KTV 首页的扫码点歌）。 */
+enum class TvQrCorner(val label: String) {
+    None("不展示"),
+    TopLeft("左上"),
+    BottomLeft("左下"),
+    TopRight("右上"),
+    BottomRight("右下"),
+}
+
+private fun String?.toTvQrCorner(): TvQrCorner =
+    TvQrCorner.entries.firstOrNull { it.name == this } ?: TvQrCorner.None
+
 private fun String?.toPosterTint(): PosterTint =
     PosterTint.entries.firstOrNull { it.name == this } ?: PosterTint.Medium
 
@@ -458,7 +459,7 @@ internal fun parseHiddenTabs(raw: String?): Set<String> =
 
 class SettingsStore(
     private val context: Context,
-    private val harnessStore: com.github.mytv.music.harness.HarnessStore = com.github.mytv.music.harness.HarnessStore(
+    private val harnessStore: HarnessStore = HarnessStore(
         context, com.github.mytv.music.data.sync.SecretStore(context),
     ),
 ) {
@@ -484,6 +485,8 @@ class SettingsStore(
     private val cookieUpdatedAtKey = stringPreferencesKey("cookie_updated_at")
     private val favoriteSyncKey = stringPreferencesKey("favorite_sync")
     private val favoriteSyncEnabledKey = booleanPreferencesKey("favorite_sync_enabled")
+    private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
+    private val highContrastKey = booleanPreferencesKey("high_contrast")
     private val aiSettingsKey = stringPreferencesKey("ai_settings")
     private val sodaSignerUrlKey = stringPreferencesKey("soda_signer_url")
     private val sodaSignerTokenKey = stringPreferencesKey("soda_signer_token")
@@ -492,7 +495,6 @@ class SettingsStore(
     private val localMusicKey = stringPreferencesKey("local_music")
     private val dynamicColorKey = booleanPreferencesKey("dynamic_color")
     private val reduceMotionKey = booleanPreferencesKey("reduce_motion")
-    private val highContrastKey = booleanPreferencesKey("high_contrast")
     private val volumeNormalizationKey = booleanPreferencesKey("volume_normalization")
     /** 播放器音量（百分比），独立于系统音量；100 等于不改动。 */
     private val playerVolumeKey = intPreferencesKey("player_volume")
@@ -527,13 +529,12 @@ class SettingsStore(
     private val crossfadeAnimationKey = stringPreferencesKey("crossfade_animation")
     private val crossfadeModeKey = stringPreferencesKey("crossfade_mode")
     private val cacheLimitKey = intPreferencesKey("cache_limit_mb")
-/** WebDAV 同步文件上限（MB），默认 4；用户可在同步页调大。 */
-private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val lyricsBackgroundKey = stringPreferencesKey("lyrics_background")
     // 旧版只存“是否替换歌手名”；新键存三选一，读到旧键时按原行为迁移。
     private val notificationLyricsKey = booleanPreferencesKey("notification_lyrics")
     private val notificationLyricsModeKey = stringPreferencesKey("notification_lyrics_mode")
     private val floatingLyricsEnabledKey = booleanPreferencesKey("floating_lyrics_enabled")
+    private val floatingLyricsLockedKey = booleanPreferencesKey("floating_lyrics_locked")
     private val floatingLyricsStyleKey = stringPreferencesKey("floating_lyrics_style")
     private val playbackIslandModeKey = stringPreferencesKey("playback_island_mode")
     private val lyriconProviderEnabledKey = booleanPreferencesKey("lyricon_provider_enabled")
@@ -553,6 +554,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val tabletopTopKey = stringPreferencesKey("tabletop_top")
     private val keepScreenOnKey = booleanPreferencesKey("tv_keep_screen_on")
     private val tvBackgroundPlayKey = booleanPreferencesKey("tv_background_play")
+    private val tvQrCornerKey = stringPreferencesKey("tv_qr_corner")
     private val rhythmOffsetKey = intPreferencesKey("rhythm_offset_ms")
     private val rhythmDebugKey = booleanPreferencesKey("rhythm_debug")
     // 海报墙：墙内设置六项 + 详情页视图 + 迷你播放器去处，和播放页的设置一样只存在本机
@@ -562,7 +564,6 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     private val posterTranslationKey = booleanPreferencesKey("poster_translation")
     private val posterFollowKey = booleanPreferencesKey("poster_follow")
     private val posterTvDriftKey = booleanPreferencesKey("poster_tv_drift")
-    private val posterHideDuplicatesKey = booleanPreferencesKey("poster_hide_duplicates")
     // 视角远近：手机、平板、电视各一份（按墙的格距档存）
     private val posterZoomPhoneKey = floatPreferencesKey("poster_zoom_phone")
     private val posterZoomTabletKey = floatPreferencesKey("poster_zoom_tablet")
@@ -622,10 +623,8 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     }.getOrDefault(emptyMap()).filter { it.key.isNotBlank() && it.value > 0L }
 
     val state: Flow<AppSettings> = context.dataStore.data.map { values ->
-        val savedCredentials = runCatching { json.decodeFromString<Map<String, String>>(values[cookiesKey] ?: "{}") }
-            .getOrDefault(emptyMap())
         AppSettings(
-            provider = values[providerKey]?.catalogProviderId() ?: "netease",
+            provider = values[providerKey] ?: "netease",
             chartsSource = values[chartsSourceKey] ?: "",
             playlistsSource = values[playlistsSourceKey] ?: "",
             startupTab = values[startupTabKey] ?: "",
@@ -640,19 +639,35 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             aggregateListenWeights = values[aggregateListenWeightsKey],
             theme = values[themeKey] ?: "system",
             layoutMode = values[layoutModeKey] ?: "Auto",
-            cookies = savedCredentials - APPLE_CARD_KEY,
-            appleCard = savedCredentials[APPLE_CARD_KEY].orEmpty(),
+            cookies = runCatching { json.decodeFromString<Map<String, String>>(values[cookiesKey] ?: "{}") }
+                .getOrDefault(emptyMap()) - APPLE_CARD_KEY,
+            appleCard = runCatching { json.decodeFromString<Map<String, String>>(values[cookiesKey] ?: "{}") }
+                .getOrDefault(emptyMap())[APPLE_CARD_KEY].orEmpty(),
+            highContrast = values[highContrastKey] ?: false,
             favoriteSync = favoriteSyncPreferences(values[favoriteSyncKey]),
             favoriteSyncEnabled = values[favoriteSyncEnabledKey] ?: true,
+            syncSizeLimitMb = (values[syncSizeLimitKey] ?: 4).coerceIn(4, 32),
             ai = try {
-                // 普通设置变更直接用本次快照，只有遗留连接需要进串行迁移事务。
-                val ai = aiSettingsPreferences(values[aiSettingsKey])
-                if (ai.baseUrl.isNotEmpty() || ai.model.isNotEmpty() || ai.apiKey.isNotEmpty()) readAiSettings() else ai
+                // 普通设置变更直接用本次快照，只有遗留连接或内联搜索密钥需要进串行迁移事务。
+                val raw = values[aiSettingsKey]
+                val ai = aiSettingsPreferences(raw)
+                if (ai.baseUrl.isNotEmpty() || ai.model.isNotEmpty() || ai.apiKey.isNotEmpty() ||
+                    aiSettingsHasInlineSearchKeys(raw)
+                ) {
+                    readAiSettings()
+                } else {
+                    harnessStore.aiSearchBackfilled(ai)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 // 迁移失败保留磁盘原件，普通设置仍可读取，分类须通过严格解析入口重试。
-                aiSettingsPreferences(values[aiSettingsKey]).withoutLegacyConnection()
+                runCatching {
+                    harnessStore.aiSearchBackfilled(aiSettingsPreferences(values[aiSettingsKey]).withoutLegacyConnection())
+                }.getOrElse {
+                    aiSettingsPreferences(values[aiSettingsKey]).withoutLegacyConnection()
+                        .copy(tavilyApiKey = "", anySearchApiKey = "")
+                }
             },
             sodaSignerUrl = values[sodaSignerUrlKey] ?: "",
             sodaSignerToken = values[sodaSignerTokenKey] ?: "",
@@ -661,13 +676,12 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             metadataFallback = values[metadataFallbackKey] ?: true,
             aggregation = runCatching {
                 json.decodeFromString<AggregationSettings>(values[aggregationKey] ?: "")
-            }.getOrDefault(AggregationSettings()).withCatalogProviders(),
+            }.getOrDefault(AggregationSettings()),
             localMusic = runCatching {
                 json.decodeFromString<LocalMusicSettings>(values[localMusicKey] ?: "")
             }.getOrDefault(LocalMusicSettings()),
             dynamicColor = values[dynamicColorKey] ?: false,
             reduceMotion = values[reduceMotionKey] ?: false,
-            highContrast = values[highContrastKey] ?: false,
             volumeNormalization = values[volumeNormalizationKey] ?: false,
             playerVolume = (values[playerVolumeKey] ?: 100).coerceIn(0, 100),
             playbackSpeed = PlaybackSpeed.normalize(values[playbackSpeedKey] ?: PlaybackSpeed.DEFAULT),
@@ -683,6 +697,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
                 values[notificationLyricsKey],
             ),
             floatingLyricsEnabled = values[floatingLyricsEnabledKey] ?: false,
+            floatingLyricsLocked = (values[floatingLyricsEnabledKey] ?: false) && (values[floatingLyricsLockedKey] ?: false),
             floatingLyricsStyle = floatingLyricsStylePrefs(values),
             playbackIslandMode = values[playbackIslandModeKey].toPlaybackIslandMode(),
             lyriconProviderEnabled = values[lyriconProviderEnabledKey] ?: true,
@@ -699,6 +714,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             tabletopTop = values[tabletopTopKey].toTabletopTop(),
             keepScreenOn = values[keepScreenOnKey] ?: true,
             tvBackgroundPlay = values[tvBackgroundPlayKey] ?: false,
+            tvQrCorner = values[tvQrCornerKey].toTvQrCorner(),
             rhythmOffsetMs = (values[rhythmOffsetKey] ?: 0).coerceIn(-RHYTHM_OFFSET_MAX_MS, RHYTHM_OFFSET_MAX_MS),
             rhythmDebug = values[rhythmDebugKey] ?: false,
             poster = posterPrefs(values),
@@ -757,8 +773,6 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
             crossfadeAnimation = values[crossfadeAnimationKey] ?: CrossfadeAnimation.Ring.name,
             crossfadeMode = values[crossfadeModeKey] ?: CrossfadeMode.Automix.name,
             cacheLimitMb = values[cacheLimitKey] ?: CACHE_LIMIT_DEFAULT,
-            // 同步文件上限夹在 4–32 MB：低于 4 连默认大小都放不下；高于 32 交给导出备份。
-            syncSizeLimitMb = (values[syncSizeLimitKey] ?: 4).coerceIn(4, 32),
             githubMirror = GithubMirror.fromName(values[githubMirrorKey]),
         )
     }
@@ -808,7 +822,6 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun layoutMode(value: String) = context.dataStore.edit { it[layoutModeKey] = value }
     suspend fun dynamicColor(value: Boolean) = context.dataStore.edit { it[dynamicColorKey] = value }
     suspend fun reduceMotion(value: Boolean) = context.dataStore.edit { it[reduceMotionKey] = value }
-    suspend fun highContrast(value: Boolean) = context.dataStore.edit { it[highContrastKey] = value }
     suspend fun volumeNormalization(value: Boolean) = context.dataStore.edit { it[volumeNormalizationKey] = value }
     suspend fun playerVolume(value: Int) =
         context.dataStore.edit { it[playerVolumeKey] = value.coerceIn(0, 100) }
@@ -837,6 +850,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
         it.remove(notificationLyricsKey)
     }
     suspend fun floatingLyricsEnabled(value: Boolean) = context.dataStore.edit { it[floatingLyricsEnabledKey] = value }
+    suspend fun floatingLyricsLocked(value: Boolean) = context.dataStore.edit { it[floatingLyricsLockedKey] = value }
     suspend fun playbackIslandMode(value: PlaybackIslandMode) =
         context.dataStore.edit { it[playbackIslandModeKey] = value.name }
 
@@ -844,7 +858,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
         migrateFloatingLyricsStyle(json.decodeFromString<FloatingLyricsStyle>(values[floatingLyricsStyleKey] ?: ""))
     }.getOrDefault(FloatingLyricsStyle())
 
-    /** 桌面歌词的颜色和字号：同一次 edit 里读出当前值再写回，连着改颜色和字号不会互相覆盖。 */
+    /** 在同一次 edit 里合并样式改动，避免连续调整不同选项时互相覆盖。 */
     suspend fun floatingLyricsStyle(transform: (FloatingLyricsStyle) -> FloatingLyricsStyle) = context.dataStore.edit {
         it[floatingLyricsStyleKey] = json.encodeToString(transform(floatingLyricsStylePrefs(it)))
     }
@@ -864,6 +878,7 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun tabletopTop(value: TabletopTop) = context.dataStore.edit { it[tabletopTopKey] = value.name }
     suspend fun keepScreenOn(value: Boolean) = context.dataStore.edit { it[keepScreenOnKey] = value }
     suspend fun tvBackgroundPlay(value: Boolean) = context.dataStore.edit { it[tvBackgroundPlayKey] = value }
+    suspend fun tvQrCorner(value: TvQrCorner) = context.dataStore.edit { it[tvQrCornerKey] = value.name }
     suspend fun rhythmOffsetMs(value: Int) =
         context.dataStore.edit { it[rhythmOffsetKey] = value.coerceIn(-RHYTHM_OFFSET_MAX_MS, RHYTHM_OFFSET_MAX_MS) }
     suspend fun rhythmDebug(value: Boolean) = context.dataStore.edit { it[rhythmDebugKey] = value }
@@ -1126,9 +1141,6 @@ private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
     suspend fun crossfadeMode(value: CrossfadeMode) =
         context.dataStore.edit { it[crossfadeModeKey] = value.name }
     suspend fun cacheLimitMb(value: Int) = context.dataStore.edit { it[cacheLimitKey] = value }
-suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
-    it[syncSizeLimitKey] = value.coerceIn(4, 32)
-}
     suspend fun githubMirror(value: GithubMirror) = context.dataStore.edit { it[githubMirrorKey] = value.name }
 
     /** 墙内设置：在同一次 edit 里读出当前值再写回，连着点两个开关也不会互相覆盖。 */
@@ -1140,7 +1152,6 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         it[posterTranslationKey] = value.translation
         it[posterFollowKey] = value.follow
         it[posterTvDriftKey] = value.tvDrift
-        it[posterHideDuplicatesKey] = value.hideDuplicates
         it[posterZoomPhoneKey] = PosterZoom.snap(value.zoom.phone)
         it[posterZoomTabletKey] = PosterZoom.snap(value.zoom.tablet)
         it[posterZoomTvKey] = PosterZoom.snap(value.zoom.tv)
@@ -1163,7 +1174,6 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         translation = values[posterTranslationKey] ?: true,
         follow = values[posterFollowKey] ?: true,
         tvDrift = values[posterTvDriftKey] ?: true,
-        hideDuplicates = values[posterHideDuplicatesKey] ?: false,
         zoom = PosterZoom(
             phone = PosterZoom.snap(values[posterZoomPhoneKey] ?: PosterZoom.DEFAULT),
             tablet = PosterZoom.snap(values[posterZoomTabletKey] ?: PosterZoom.DEFAULT),
@@ -1311,16 +1321,55 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
     private fun aiSettingsPreferences(raw: String?): AiSettings =
         runCatching { json.decodeFromString<AiSettings>(raw ?: "") }.getOrDefault(AiSettings())
 
+    private fun aiSearchRoot(raw: String?): JsonObject? =
+        raw?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+
+    private fun aiSettingsHasInlineSearchKeys(raw: String?): Boolean {
+        val root = aiSearchRoot(raw) ?: return false
+        return "tavilyApiKey" in root || "anySearchApiKey" in root
+    }
+
+    private fun HarnessStore.aiSearchBackfilled(settings: AiSettings): AiSettings = settings.copy(
+        tavilyApiKey = aiSearchKey(HarnessStore.AI_SEARCH_TAVILY),
+        anySearchApiKey = aiSearchKey(HarnessStore.AI_SEARCH_ANYSEARCH),
+    )
+
+    /** 搜索密钥只落脚 SecretStore，JSON 里剥离对应字段，避免随 DataStore 进入备份。 */
+    private fun encodeAiSettings(value: AiSettings): String {
+        val encoded = json.encodeToString(value.copy(tavilyApiKey = "", anySearchApiKey = ""))
+        val root = runCatching { json.parseToJsonElement(encoded) as? JsonObject }.getOrNull() ?: return encoded
+        return JsonObject(root - "tavilyApiKey" - "anySearchApiKey").toString()
+    }
+
     /** DataStore 的同一串行事务覆盖读取迁移和保存，避免启动迁移覆盖刚保存的选择。 */
     suspend fun readAiSettings(): AiSettings {
         try {
-            val values = context.dataStore.edit { prefs ->
-                val raw = prefs[aiSettingsKey] ?: return@edit
-                val old = json.decodeFromString<AiSettings>(raw)
-                val migrated = harnessStore.migrateClassificationSettings(old)
-                if (migrated != old) prefs[aiSettingsKey] = json.encodeToString(migrated)
+            var loaded: AiSettings? = null
+            context.dataStore.edit { prefs ->
+                val raw = prefs[aiSettingsKey]
+                if (raw == null) {
+                    loaded = harnessStore.aiSearchBackfilled(AiSettings())
+                    return@edit
+                }
+                val stored = json.decodeFromString<AiSettings>(raw)
+                val migrated = harnessStore.migrateClassificationSettings(stored)
+                val root = aiSearchRoot(raw)
+                val hasTavily = root != null && "tavilyApiKey" in root
+                val hasAnySearch = root != null && "anySearchApiKey" in root
+                val currentTavily = harnessStore.aiSearchKey(HarnessStore.AI_SEARCH_TAVILY)
+                val currentAnySearch = harnessStore.aiSearchKey(HarnessStore.AI_SEARCH_ANYSEARCH)
+                val tavily = if (hasTavily) stored.tavilyApiKey else currentTavily
+                val anySearch = if (hasAnySearch) stored.anySearchApiKey else currentAnySearch
+                if (hasTavily || hasAnySearch) {
+                    harnessStore.saveAiSearchKeys(tavily, anySearch)
+                }
+                val resolved = migrated.copy(tavilyApiKey = tavily, anySearchApiKey = anySearch)
+                val encoded = encodeAiSettings(resolved)
+                if (encoded != raw) prefs[aiSettingsKey] = encoded
+                loaded = resolved
             }
-            return aiSettingsPreferences(values[aiSettingsKey])
+            return loaded ?: harnessStore.aiSearchBackfilled(AiSettings())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -1328,14 +1377,35 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
         }
     }
 
-    suspend fun saveAiSettings(value: AiSettings) = context.dataStore.edit { prefs ->
-        // 先迁移磁盘原件，迁移失败时保存开关等操作也不能覆盖仍含旧密钥的数据。
-        prefs[aiSettingsKey]?.let { raw ->
-            harnessStore.migrateClassificationSettings(json.decodeFromString<AiSettings>(raw))
+    suspend fun saveAiSettings(value: AiSettings) {
+        try {
+            context.dataStore.edit { prefs ->
+                // 先迁移磁盘原件，迁移失败时保存开关等操作也不能覆盖仍含旧密钥的数据。
+                var legacyTavily = ""
+                var legacyAnySearch = ""
+                prefs[aiSettingsKey]?.let { raw ->
+                    val stored = json.decodeFromString<AiSettings>(raw)
+                    harnessStore.migrateClassificationSettings(stored)
+                    if (aiSettingsHasInlineSearchKeys(raw)) {
+                        val root = aiSearchRoot(raw)
+                        if (root != null && "tavilyApiKey" in root) legacyTavily = stored.tavilyApiKey
+                        if (root != null && "anySearchApiKey" in root) legacyAnySearch = stored.anySearchApiKey
+                    }
+                }
+                val migrated = harnessStore.migrateClassificationSettings(value)
+                val tavily = migrated.tavilyApiKey.ifBlank { legacyTavily }
+                val anySearch = migrated.anySearchApiKey.ifBlank { legacyAnySearch }
+                harnessStore.saveAiSearchKeys(tavily, anySearch)
+                prefs[aiSettingsKey] = encodeAiSettings(
+                    migrated.copy(tavilyApiKey = tavily, anySearchApiKey = anySearch),
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            throw AiSuggestionException("AI 设置保存失败，原设置已保留，请重试")
         }
-        prefs[aiSettingsKey] = json.encodeToString(harnessStore.migrateClassificationSettings(value))
     }
-
     suspend fun saveFavoriteSync(provider: String, preference: FavoriteSyncPreference): Boolean {
         var saved = false
         context.dataStore.edit { values ->
@@ -1356,6 +1426,13 @@ suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
     suspend fun favoriteSyncEnabled(enabled: Boolean) = context.dataStore.edit {
         it[favoriteSyncEnabledKey] = enabled
     }
+
+    /** 设置页调大 WebDAV 同步上限；同步页由 SyncCoordinator 的状态流刷新。 */
+    suspend fun syncSizeLimitMb(value: Int) = context.dataStore.edit {
+        it[syncSizeLimitKey] = value.coerceIn(4, 32)
+    }
+
+    suspend fun highContrast(value: Boolean) = context.dataStore.edit { it[highContrastKey] = value }
 
     suspend fun cookie(provider: String, cookie: String) = context.dataStore.edit {
         val current = runCatching {
@@ -1557,10 +1634,15 @@ data class AppSettings(
     /** 界面布局：Auto / Phone / Tablet / Tv。 */
     val layoutMode: String = "Auto",
     val cookies: Map<String, String> = emptyMap(),
-    val appleCard: String = "",
     val favoriteSync: Map<String, FavoriteSyncPreference> = emptyMap(),
     /** 收藏时是否联动平台：关闭后只收藏到 App，各音源的收藏目标保留但不执行。 */
     val favoriteSyncEnabled: Boolean = true,
+    /** WebDAV 同步文件的上限（MB，4–32）：超过就拒绝上传，防止把大文件推到服务器。 */
+    val syncSizeLimitMb: Int = 4,
+    /** 聆澜卡密（Apple 取流），空表示未配置；实际存在 cookies 里的专用键。 */
+    val appleCard: String = "",
+    /** 高对比度主题。 */
+    val highContrast: Boolean = false,
     val ai: AiSettings = AiSettings(),
     /**
      * 汽水签名器（sodam / libmssdk 的 /sign 协议）。地址和 Token 留空表示用内置的
@@ -1581,8 +1663,6 @@ data class AppSettings(
     val localMusic: LocalMusicSettings = LocalMusicSettings(),
     val dynamicColor: Boolean = false,
     val reduceMotion: Boolean = false,
-    /** 玻璃高对比度：玻璃加实线描边、底色更实，背后内容不再透出。 */
-    val highContrast: Boolean = false,
     val volumeNormalization: Boolean = false,
     /**
      * 播放器音量（0..100 的百分比）。应用内的增益，和系统音量相乘：
@@ -1617,6 +1697,8 @@ data class AppSettings(
     val notificationLyricsMode: NotificationLyricsMode = NotificationLyricsMode.Off,
     /** 系统悬浮窗歌词；默认关，开启前还要取得系统悬浮窗权限。 */
     val floatingLyricsEnabled: Boolean = false,
+    /** 桌面歌词锁定后不接收触摸；默认不锁定以保留旧行为。 */
+    val floatingLyricsLocked: Boolean = false,
     val floatingLyricsStyle: FloatingLyricsStyle = FloatingLyricsStyle(),
     /** 原生岛优先、悬浮岛兜底；只控制悬浮岛，不关闭系统媒体通知。 */
     val playbackIslandMode: PlaybackIslandMode = PlaybackIslandMode.Off,
@@ -1647,6 +1729,8 @@ data class AppSettings(
      * 和手机、平板相反——那边一直是后台播放。
      */
     val tvBackgroundPlay: Boolean = false,
+    /** 电视启动页角落的手机点歌二维码位置；默认不展示。 */
+    val tvQrCorner: TvQrCorner = TvQrCorner.None,
     /** 跟拍校准：律动画面相对“听到的位置”再晚多少毫秒（负数提前），−200..200。 */
     val rhythmOffsetMs: Int = 0,
     /** 播放页角落显示跟拍调试信息（只在可调试的安装包里能打开）。 */
@@ -1721,8 +1805,6 @@ data class AppSettings(
      * 0 表示关闭缓存、只在线播放；大于 0 就是上限。
      */
     val cacheLimitMb: Int = CACHE_LIMIT_DEFAULT,
-    /** WebDAV 同步文件上限（MB）；默认 4，可在同步页调大，Gist/Gitee 仍固定 900 KB。 */
-    val syncSizeLimitMb: Int = 4,
     /** 更新检查与下载用哪条 GitHub 线路。 */
     val githubMirror: GithubMirror = GithubMirror.Auto,
 )

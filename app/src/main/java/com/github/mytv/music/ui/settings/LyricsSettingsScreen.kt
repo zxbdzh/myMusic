@@ -902,7 +902,7 @@ internal fun LyricsSettingsScreen(
                 )
             }
             item(key = "tvBackgroundPlayNote", contentType = "note") {
-                SettingsNote("在首页按返回键退出时会弹出“后台播放 / 强制退出”，不管这里开没开。少数电视系统会自己清理后台应用，那种情况下音乐还是会停。")
+                SettingsNote("打开后，首页按返回键退出时可选择后台播放或强制退出；关闭时退出弹窗只显示退出和取消，退出即暂停播放。少数电视系统会自己清理后台应用，那种情况下音乐还是会停。")
             }
         }
     }
@@ -1041,6 +1041,13 @@ private fun FloatingColorSwatch(argb: Int) {
     )
 }
 
+private val FloatingLyricsAlignment.label: String
+    get() = when (this) {
+        FloatingLyricsAlignment.Left -> "靠左"
+        FloatingLyricsAlignment.Center -> "居中"
+        FloatingLyricsAlignment.Right -> "靠右"
+    }
+
 /** 设置页里的紧凑预览：颜色、字号、透明度、宽度、对齐和副行开关都跟着设置实时变。 */
 @Composable
 private fun FloatingLyricsPreview(style: FloatingLyricsStyle, coverColor: Int? = null) {
@@ -1058,14 +1065,14 @@ private fun FloatingLyricsPreview(style: FloatingLyricsStyle, coverColor: Int? =
         twoLines = style.twoSublines,
     )
     val align = when (style.alignment) {
-        FloatingLyricsAlignment.Start -> TextAlign.Start
+        FloatingLyricsAlignment.Left -> TextAlign.Start
         FloatingLyricsAlignment.Center -> TextAlign.Center
-        FloatingLyricsAlignment.End -> TextAlign.End
+        FloatingLyricsAlignment.Right -> TextAlign.End
     }
     val boxAlign = when (style.alignment) {
-        FloatingLyricsAlignment.Start -> Alignment.TopStart
+        FloatingLyricsAlignment.Left -> Alignment.TopStart
         FloatingLyricsAlignment.Center -> Alignment.TopCenter
-        FloatingLyricsAlignment.End -> Alignment.TopEnd
+        FloatingLyricsAlignment.Right -> Alignment.TopEnd
     }
     Box(
         Modifier
@@ -1079,9 +1086,9 @@ private fun FloatingLyricsPreview(style: FloatingLyricsStyle, coverColor: Int? =
                 .fillMaxWidth(style.widthPercent.coerceIn(FLOATING_LYRICS_WIDTH_RANGE) / 100f)
                 .align(boxAlign),
             horizontalAlignment = when (style.alignment) {
-                FloatingLyricsAlignment.Start -> Alignment.Start
+                FloatingLyricsAlignment.Left -> Alignment.Start
                 FloatingLyricsAlignment.Center -> Alignment.CenterHorizontally
-                FloatingLyricsAlignment.End -> Alignment.End
+                FloatingLyricsAlignment.Right -> Alignment.End
             },
         ) {
             Text(
@@ -1158,9 +1165,9 @@ internal fun floatingLyricsFontScaleLabel(value: Float): String {
 private const val RHYTHM_OFFSET_STEP_MS = 10
 
 /**
- * 形状选择器：手机和平板是卡片里的 4 列网格，电视一行 7 个（窄窗口的强制电视布局会自动换行）。
+ * 形状选择器：手机和平板是卡片里的 4 列网格，电视一行 8 个（窄窗口的强制电视布局会自动换行）。
  * 预览直接用当前播放的封面裁成对应形状，没在播放时用 primaryContainer 填色。
- * 电视右栏只有约 496dp，预览缩到 54dp、间距 2dp，7 个正好排进一行（488dp）。
+ * 电视右栏只有约 496dp，预览缩到 46dp、间距 2dp，8 个正好排进一行（494dp）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1171,9 +1178,9 @@ private fun CoverShapePicker(
     onSelect: (CoverShapeChoice) -> Unit,
 ) {
     val context = LocalContext.current
-    val previewSize = if (tv) 54.dp else 56.dp
+    val previewSize = if (tv) 46.dp else 56.dp
     val px = with(LocalDensity.current) { previewSize.roundToPx() }
-    // 6 个预览共用一个小尺寸请求，内存缓存里只有一份
+    // 所有预览共用一个小尺寸请求，内存缓存里只有一份
     val request = remember(context, cover, px) {
         cover.takeIf { it.isNotBlank() }?.let { ImageRequest.Builder(context).data(it).size(px).build() }
     }

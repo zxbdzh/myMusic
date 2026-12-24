@@ -41,6 +41,7 @@ import com.github.mytv.music.playback.AppleSession
 import com.github.mytv.music.playback.BilibiliCdnFactory
 import com.github.mytv.music.playback.playbackDefaultDataSourceFactory
 import com.github.mytv.music.playback.EqualizerController
+import com.github.mytv.music.playback.FlymeStatusBarLyrics
 import com.github.mytv.music.playback.QueueStore
 import com.github.mytv.music.playback.RhythmAnalyzer
 import com.github.mytv.music.playback.ScreensaverState
@@ -107,6 +108,7 @@ class MyMusicApp : Application(), ViewModelStoreOwner, Configuration.Provider {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val sleepTimer by lazy { SleepTimer(appScope) }
+    internal val flymeStatusBarLyrics by lazy { FlymeStatusBarLyrics(this) }
     /** 网易云盘、QQ 云盘、WebDAV 三种云端（本地歌的云端副本）；WebDAV 用同步里配好的账号。 */
     val cloud by lazy { com.github.mytv.music.data.cloud.CloudHub(settings, sync.webDavAccounts, appScope) }
 
@@ -142,7 +144,6 @@ class MyMusicApp : Application(), ViewModelStoreOwner, Configuration.Provider {
         ViewModelProvider(this, ViewModelProvider.AndroidViewModelFactory.getInstance(this))[MusicViewModel::class.java]
     }
     val musicViewModel: MusicViewModel by musicViewModelLazy
-
     /** 模型设置独立于聊天内核运行，启动迁移和分类共用同一实例。 */
     val harnessStore: HarnessStore by lazy { HarnessStore(this, secretStore) }
 

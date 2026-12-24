@@ -281,8 +281,6 @@ class MusicActions(internal val model: MusicViewModel) {
     internal suspend fun setFavoriteSyncEnabled(enabled: Boolean) = model.setFavoriteSyncEnabled(enabled)
     internal suspend fun saveAiSettings(settings: com.github.mytv.music.data.ai.AiSettings) =
         model.saveAiSettings(settings)
-    internal suspend fun aiSuggestPlaylist(song: Song, excluded: Set<String>) =
-        model.aiSuggestPlaylist(song, excluded)
     internal fun addRecommendation(target: PlaylistRecommendation) = model.addRecommendation(target)
     fun download(song: Song) = model.download(song)
     fun saveCover(song: Song) = model.saveCover(song)
@@ -373,7 +371,7 @@ class MusicActions(internal val model: MusicViewModel) {
     fun setNotificationLyricsMode(value: com.github.mytv.music.data.NotificationLyricsMode) =
         model.setNotificationLyricsMode(value)
     fun setFloatingLyricsEnabled(value: Boolean) = model.setFloatingLyricsEnabled(value)
-    fun setFloatingLyricsLocked(value: Boolean) = setFloatingLyricsStyle { it.copy(locked = value) }
+    fun setFloatingLyricsLocked(value: Boolean) = model.setFloatingLyricsLocked(value)
     fun setFloatingLyricsStyle(transform: (com.github.mytv.music.data.FloatingLyricsStyle) -> com.github.mytv.music.data.FloatingLyricsStyle) =
         model.setFloatingLyricsStyle(transform)
     fun setPlaybackIslandMode(value: PlaybackIslandMode) = model.setPlaybackIslandMode(value)
@@ -399,6 +397,7 @@ class MusicActions(internal val model: MusicViewModel) {
     fun setTvNowPlaying(value: com.github.mytv.music.data.TvNowPlaying) = model.setTvNowPlaying(value)
     fun setKeepScreenOn(value: Boolean) = model.setKeepScreenOn(value)
     fun setTvBackgroundPlay(value: Boolean) = model.setTvBackgroundPlay(value)
+    fun setTvQrCorner(value: com.github.mytv.music.data.TvQrCorner) = model.setTvQrCorner(value)
     fun setRhythmOffset(value: Int) = model.setRhythmOffset(value)
     fun setRhythmDebug(value: Boolean) = model.setRhythmDebug(value)
     fun setPosterPrefs(transform: (com.github.mytv.music.data.PosterPrefs) -> com.github.mytv.music.data.PosterPrefs) =
@@ -1291,7 +1290,7 @@ fun PlaylistPickerSheet(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
-                // 本地「AI 推荐」入口插在 tab 与「新建歌单」之间
+                // 本地「AI 推荐」入口插在 tab 与「新建歌单」之间；只有一个分组时没有 tab，入口照样显示
                 header?.invoke()
                 // 新建歌单固定在分组 tab 下面：任何分组里都能建，建好归「本地」组
                 com.github.mytv.music.ui.components.ListRow(

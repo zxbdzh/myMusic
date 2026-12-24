@@ -3,7 +3,6 @@ package com.github.mytv.music.harness
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.ai.AiSettings
 import com.github.mytv.music.data.ai.AiWebSearchMode
-import com.github.mytv.music.listening.isChapter
 import com.github.mytv.music.ui.PlaylistRecommendation
 import java.net.URI
 import java.security.MessageDigest
@@ -30,7 +29,7 @@ internal class ClassificationTurn {
     private val automatic = mutableSetOf<String>()
 
     fun request(song: Song): Boolean {
-        if (song.isChapter || song.isLive || song.id.isBlank()) return false
+        if (song.isLive || song.id.isBlank()) return false
         if (requested != null && requested?.key != song.key) return false
         requested = song
         return true

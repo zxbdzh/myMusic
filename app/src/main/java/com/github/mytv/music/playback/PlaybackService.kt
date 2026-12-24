@@ -68,12 +68,15 @@ import com.github.mytv.music.ui.theme.isTelevision
 import com.github.mytv.music.widget.WidgetLinks
 import com.github.mytv.music.widget.WidgetTarget
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
@@ -88,6 +91,8 @@ class PlaybackService : MediaSessionService() {
     private var audioOutputJob: Job? = null
     private var karaokeJob: Job? = null
     private var playbackSpeedJob: Job? = null
+    private var sessionLyricsJob: Job? = null
+    private var flymeLyrics: FlymeStatusBarLyrics? = null
     /** 当前倍速；换主播放器时按这个值补写（预载那一路是按旧设置起的）。 */
     @Volatile
     private var playbackSpeed = PlaybackSpeed.DEFAULT
@@ -105,29 +110,29 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         running = java.lang.ref.WeakReference(this)
-        // 不设置的话媒体通知会用 Media3 自带的小图标（一个圈里的播放键），和品牌图标对不上
-        setMediaNotificationProvider(
-            object : DefaultMediaNotificationProvider(this) {
-                override fun addNotificationActions(
-                    session: MediaSession,
-                    mediaButtons: ImmutableList<CommandButton>,
-                    builder: NotificationCompat.Builder,
-                    actionFactory: MediaNotification.ActionFactory,
-                ): IntArray = super.addNotificationActions(
-                    session, mediaButtons, builder,
-                    object : MediaNotification.ActionFactory by actionFactory {
-                        override fun createCustomActionFromCustomCommandButton(
-                            session: MediaSession, button: CommandButton,
-                        ): NotificationCompat.Action {
-                            val action = actionFactory.createCustomActionFromCustomCommandButton(session, button)
-                            return NotificationCompat.Action.Builder(action.iconCompat, action.title,
-                                notificationActions.pendingIntent(session.id, requireNotNull(button.sessionCommand))).build()
-                        }
-                    },
-                )
-            }.apply { setSmallIcon(R.drawable.ic_stat_mymusic) }
-        )
         val app = application as? MyMusicApp
+        // 不设置的话媒体通知会用 Media3 自带的小图标（一个圈里的播放键），和品牌图标对不上
+        val mediaNotificationProvider = object : DefaultMediaNotificationProvider(this) {
+            override fun addNotificationActions(
+                session: MediaSession,
+                mediaButtons: ImmutableList<CommandButton>,
+                builder: NotificationCompat.Builder,
+                actionFactory: MediaNotification.ActionFactory,
+            ): IntArray = super.addNotificationActions(
+                session, mediaButtons, builder,
+                object : MediaNotification.ActionFactory by actionFactory {
+                    override fun createCustomActionFromCustomCommandButton(
+                        session: MediaSession, button: CommandButton,
+                    ): NotificationCompat.Action {
+                        val action = actionFactory.createCustomActionFromCustomCommandButton(session, button)
+                        return NotificationCompat.Action.Builder(action.iconCompat, action.title,
+                            notificationActions.pendingIntent(session.id, requireNotNull(button.sessionCommand))).build()
+                    }
+                },
+            )
+        }.apply { setSmallIcon(R.drawable.ic_stat_mymusic) }
+        flymeLyrics = app?.flymeStatusBarLyrics
+        setMediaNotificationProvider(flymeLyrics?.wrap(mediaNotificationProvider) ?: mediaNotificationProvider)
         val cache = app?.mediaCache
         // 冷启动竞态：媒体按键 / 续播可以在设置流首帧到达前把服务拉起来，那时候
         // AppleSession 还是空的，授权会白跑一次。先主动取一次。
@@ -251,6 +256,36 @@ class PlaybackService : MediaSessionService() {
         observeAudioOutputMode(app)
         observeKaraokeKey(app)
         observePlaybackSpeed(app)
+        observeSessionLyrics(app)
+    }
+
+    /**
+     * 第三方 TV 桌面（issue #163）通过 MediaSession extras 读当前曲目的同步歌词：
+     * 当前曲目和歌词对得上且歌词能同步解析时，按标准 LRC 发布原文（有译文时另附译文）；
+     * 切歌但新歌词还没回来，或歌词不同步/为空时清空 extras，避免残留上一首。
+     */
+    private fun observeSessionLyrics(app: MyMusicApp?) {
+        if (app == null) return
+        sessionLyricsJob = app.appScope.launch {
+            val model = app.musicViewModel
+            model.state
+                .map { state ->
+                    val key = state.current?.key.orEmpty()
+                    key to if (key.isNotEmpty() && state.lyricsKey == key) state.lyrics else ""
+                }
+                .distinctUntilChanged()
+                .collectLatest { (_, raw) ->
+                    // 解析可能比对歌词流繁琐，放默认调度器，别占主线程
+                    val extras = if (raw.isBlank()) {
+                        emptyMap()
+                    } else {
+                        withContext(Dispatchers.Default) { SessionLyrics.extras(raw) }
+                    }
+                    val bundle = Bundle()
+                    extras.forEach { (key, value) -> bundle.putString(key, value) }
+                    session?.setSessionExtras(bundle)
+                }
+        }
     }
 
     /** 倍速：改完下一帧就生效。伴唱的升降调是同一组参数，写回时一起带上，不能把调子抹掉。 */
@@ -571,11 +606,14 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         if (running?.get() === this) running = null
+        flymeLyrics?.detach()
+        flymeLyrics = null
         buttonStateJob?.cancel()
         audioFocusJob?.cancel()
         audioOutputJob?.cancel()
         karaokeJob?.cancel()
         playbackSpeedJob?.cancel()
+        sessionLyricsJob?.cancel()
         PlaybackIslandService.stop(this)
         AudioFormatStatus.publish(null)
         handler.removeCallbacks(foregroundGuard)
@@ -654,19 +692,14 @@ class PlaybackService : MediaSessionService() {
                                 sessionActive = this@PlaybackService.session === session,
                                 television = app.isTelevision(),
                             ) {
-                                when (mediaCardLyricsAction(lyricsShowing(), FloatingLyricsService.overlayLocked.value, unlockLyrics)) {
-                                    MediaCardLyricsAction.Unlock -> awaitMediaCardLyricsUnlock(
-                                        FloatingLyricsService.overlayAttached, FloatingLyricsService.overlayLocked,
-                                    ) { app.settings.floatingLyricsStyle { it.copy(locked = false) } }
-                                    MediaCardLyricsAction.Enable -> {
-                                        // 媒体卡片入口没有设置页的引导，先提示补权限，再由统一状态回写处理
-                                        if (!FloatingLyricsService.hasPermission(app)) {
-                                            android.widget.Toast.makeText(app, "请先在应用内允许悬浮窗权限", android.widget.Toast.LENGTH_SHORT).show()
-                                        }
-                                        app.musicViewModel.applyFloatingLyricsEnabled(true)
+                                if (FloatingLyricsService.overlayLocked.value) {
+                                    app.settings.floatingLyricsLocked(false)
+                                    true
+                                } else {
+                                    if (!FloatingLyricsService.hasPermission(app)) {
+                                        android.widget.Toast.makeText(app, "请先在应用内允许悬浮窗权限", android.widget.Toast.LENGTH_SHORT).show()
                                     }
-                                    MediaCardLyricsAction.Disable -> app.musicViewModel.applyFloatingLyricsEnabled(false)
-                                    null -> false
+                                    app.musicViewModel.applyFloatingLyricsEnabled(!lyricsShowing())
                                 }
                             }
                         }

@@ -736,6 +736,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val searchRequest: StateFlow<SearchRequest?> = _searchRequest.asStateFlow()
     private var loginJob: Job? = null
     private var aggregateSearchJob: Job? = null
+    private var searchSuggestJob: Job? = null
+    private var hotSearchJob: Job? = null
+    private var hotKeywordsLoadedAt = 0L
     private var aggregateSearchGeneration = 0
     private var collectionSearchJob: Job? = null
     private var collectionSearchGeneration = 0
@@ -3305,12 +3308,93 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- search ----------
 
     fun setSearchQuery(value: String) {
-        _search.update { it.copy(query = value) }
+        _search.update { it.copy(query = value, suggestions = emptyList()) }
+        requestSearchSuggestions(value)
+    }
+
+    /** 搜索首页空一栏的热门搜索词；成功拿到的结果在本进程内按 TTL 复用。 */
+    fun loadHotSearchKeywords() {
+        val now = System.currentTimeMillis()
+        if (_search.value.hotKeywords.isNotEmpty() && now - hotKeywordsLoadedAt < HOT_KEYWORDS_TTL_MS) return
+        if (hotSearchJob?.isActive == true) return
+        hotSearchJob = viewModelScope.launch {
+            val words = fetchHotSearchKeywords()
+            if (words.isNotEmpty()) {
+                hotKeywordsLoadedAt = System.currentTimeMillis()
+                _search.update { it.copy(hotKeywords = words) }
+            }
+        }
+    }
+
+    private fun requestSearchSuggestions(value: String) {
+        searchSuggestJob?.cancel()
+        val keyword = value.trim()
+        if (keyword.isEmpty() || isLinkQuery(keyword)) return
+        searchSuggestJob = viewModelScope.launch {
+            delay(SEARCH_SUGGEST_DEBOUNCE_MS)
+            val suggestions = fetchSearchSuggestions(keyword)
+            if (_search.value.query.trim() == keyword) {
+                _search.update { it.copy(suggestions = suggestions) }
+            }
+        }
+    }
+
+    private suspend fun fetchSearchSuggestions(keyword: String): List<String> = coroutineScope {
+        val providers = enabledProviders().mapNotNull { info ->
+            NativeProviders.get(info.id)?.takeIf { it.supportsSearchSuggestions }
+        }
+        if (providers.isEmpty()) return@coroutineScope emptyList()
+        val batches = providers.map { provider ->
+            async {
+                try {
+                    withTimeoutOrNull(SEARCH_SUGGEST_TIMEOUT_MS) {
+                        provider.searchSuggestions(cookieFor(provider.info.id), keyword)
+                    }.orEmpty()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+        }.map { it.await() }
+        batches.flatten()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_SEARCH_SUGGESTIONS)
+    }
+
+    private suspend fun fetchHotSearchKeywords(): List<String> {
+        val enabled = enabledProviders().mapNotNull { info ->
+            NativeProviders.get(info.id)?.takeIf { it.supportsHotSearchKeywords }
+        }
+        // 默认启用平台里只有汽水提供热搜词；用户把汽水关掉时仍用它匿名取一份候选词
+        val providers = enabled.ifEmpty {
+            listOfNotNull(
+                NativeProviders.get(SodaProvider.SODA_PROVIDER_ID)?.takeIf { it.supportsHotSearchKeywords },
+            )
+        }
+        for (provider in providers) {
+            val words = try {
+                withTimeoutOrNull(SEARCH_SUGGEST_TIMEOUT_MS) {
+                    provider.hotSearchKeywords(cookieFor(provider.info.id))
+                }.orEmpty()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (words.isNotEmpty()) {
+                return words.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX_HOT_KEYWORDS)
+            }
+        }
+        return emptyList()
     }
 
     fun submitSearch(value: String = _search.value.query) {
         val text = value.trim()
         if (text.isBlank()) return
+        searchSuggestJob?.cancel()
         _search.update {
             it.copy(
                 query = text,
@@ -3326,6 +3410,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 error = "",
                 hasMore = false,
                 myPlaylistHits = emptyList(),
+                suggestions = emptyList(),
             )
         }
         viewModelScope.launch { app.settings.addSearchHistory(text) }
@@ -3348,7 +3433,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         aggregateSearchJob?.cancel()
         collectionSearchJob?.cancel()
         playlistSearchJob?.cancel()
-        _search.update { SearchUiState(submission = it.submission) }
+        searchSuggestJob?.cancel()
+        _search.update { SearchUiState(submission = it.submission, hotKeywords = it.hotKeywords) }
     }
 
     fun removeSearchHistory(query: String) {
@@ -5018,7 +5104,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- 登录后导入平台歌单 ----------
 
     /**
-     * 登录成功（或粘贴了新的非空 Cookie）后拉一次这个平台的私人歌单，有歌单就问要不要导入。
+     * 登录成功（或粘贴了新的非空 Cookie）后拉一次这个平台的私人歌单，有还没绑定的就问要不要导入。
      *
      * 只在 Cookie 由空变非空时触发：[previousCookie] 为空才算登录；已经在用的账号、
      * 退出登录、同步推过来的 Cookie 都不弹；[promptPlatformImportEnabled] 为假的平台也不弹。
@@ -5035,8 +5121,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 .filter { it.id.isNotBlank() && it.name.isNotBlank() }
-            if (playlists.isEmpty()) return@launch
             val marks = platformImportMarks(providerId, playlists, libraryDao.allPlaylistsOnce())
+            // 没有歌单，或者全都绑过了（退出再登、绑定从别的设备同步过来）：没有可导入的，不打扰
+            if (!marks.hasImportable(playlists)) return@launch
             _platformImport.value = PlatformImportUi(
                 provider = providerId,
                 providerName = providerName(providerId),
@@ -6238,7 +6325,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         var target = track
         var local = localFileFor(target)
         var playableTrack = target
-        var resolvedReady: Resolution.Ready? = null
+        var ready: Resolution.Ready? = null
         var notice = ""
         var startSkipNotice = ""
         var skipped = 0
@@ -6250,11 +6337,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             currentCoroutineContext().ensureActive()
             if (!canStart() || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return false
             playableTrack = result.track
-            resolvedReady = result.resolution as? Resolution.Ready
-            if (resolvedReady != null) {
-                notice = playbackNotice(result, resolvedReady)
-                break
-            }
+            ready = result.resolution as? Resolution.Ready
+            if (ready != null) break
             val reason = noSourceMessage(playableTrack, result.resolution)
             val (firstReason, firstLink) = firstFailure
                 ?: (reason to (result.resolution as? Resolution.None)?.deepLink.orEmpty()).also { firstFailure = it }
@@ -6278,7 +6362,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         val pinned = pinnedProvider.takeIf { target.id == track.id }
         if (pinned != null) pinnedProviders[playableTrack.id] = pinned
-        val ready = resolvedReady
         val source = local?.first ?: checkNotNull(ready).source
         // 聚合推荐起播时保留推荐来源元数据；本地文件替换只改播放地址。
         val resolvedSong = AggregateFeedMetadata.preserve(
@@ -6289,6 +6372,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val queueSongs = canonicalQueue.map { item ->
             if (item.id == playableTrack.id) resolvedSong else preferredSong(item)
         }
+        notice = resolvedPlaybackNotice(
+            skipped = startSkipNotice,
+            isPreview = local == null && ready!!.isPreview,
+            selectedSourceFallback = if (local == null && pinned != null && ready!!.source.providerId != pinned) {
+                "所选平台不可用，已切换到" + ready.source.providerName
+            } else {
+                null
+            },
+        )
         if (notice.isBlank() && pinned != null && ready != null && ready.source.providerId != pinned) {
             notice = "所选平台没有返回可播放地址，已切换到${ready.source.actualProviderName}"
         }
@@ -8181,18 +8273,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private data class AutoResolution(
         val track: CanonicalTrack,
         val resolution: Resolution,
-        val autoMatched: Boolean,
-        /** 换到别的源时要给用户看的说明；空就用默认的“已自动匹配到…”。 */
-        val notice: String = "",
     )
-
-    private fun playbackNotice(result: AutoResolution, ready: Resolution.Ready): String {
-        val fallback = result.notice.ifBlank {
-            if (result.autoMatched) "原音源不可用，已自动匹配到${ready.source.actualProviderName}" else ""
-        }
-        return listOfNotNull(fallback.takeIf { it.isNotBlank() }, "当前为试听片段".takeIf { ready.isPreview })
-            .joinToString(" · ")
-    }
 
     /** 「按顺序」逐个平台试播的结果：可能试成了，也可能只补配了候选、留给正常解析。 */
     private data class OrderedResolution(val track: CanonicalTrack, val resolution: AutoResolution? = null)
@@ -8291,7 +8372,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 if (resolution is Resolution.Ready) {
                     return@withTimeoutOrNull OrderedResolution(
                         current,
-                        AutoResolution(current, resolution, autoMatched = false),
+                        AutoResolution(current, resolution),
                     )
                 }
             }
@@ -8360,11 +8441,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val stream = if (forDownload || rejectPreview || FANQIE in excludeProviders) null else
                 ignoreFailure { fanqie.playableStream("", chapter.song, app.cacheDir) }
             if (stream == null) return AutoResolution(track,
-                Resolution.None(listOf(Attempt(chapter, "本章无法播放，请重试或手动跳过"))), false)
+                Resolution.None(listOf(Attempt(chapter, "本章无法播放，请重试或手动跳过"))))
             val duration = stream.extra["durationMs"]?.toLongOrNull() ?: 0L
             val source = chapter.copy(availability = Availability.Playable, song = chapter.song.copy(
                 duration = (duration / 1000).toInt(), extra = chapter.song.extra + stream.extra))
-            return AutoResolution(track.copy(sources = listOf(source)), Resolution.Ready(source, stream.url, false), false)
+            return AutoResolution(track.copy(sources = listOf(source)), Resolution.Ready(source, stream.url, false))
         }
         if (track.sources.any { it.providerId == LOCAL_SOURCE }) {
             return resolveLocal(track, excludeProviders, qualityOverride, rejectPreview)
@@ -8375,7 +8456,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return AutoResolution(
                 track,
                 resolver.resolve(track, null, excludeProviders, yuntingPolicy()),
-                autoMatched = false,
             )
         }
         // 洛雪按平台递歌：点了或固定了洛雪，而轨道里缺脚本声明的平台时，先按歌曲信息把变体
@@ -8411,10 +8491,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             rejectPreview,
         )
         if (initial is Resolution.Ready) {
-            val notice = if (lxPinned && initial.source.providerId != LxPlatform.PROVIDER_ID) {
-                "洛雪没有取到这首歌的可用版本，已用${initial.source.providerName}播放"
-            } else ""
-            return AutoResolution(effective, initial, autoMatched = false, notice = notice)
+            return AutoResolution(effective, initial)
         }
 
         var current = effective
@@ -8437,19 +8514,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     rejectPreview,
                 )
                 if (lxResolution is Resolution.Ready) {
-                    return AutoResolution(
-                        expanded,
-                        lxResolution.copy(attempts = (initial as Resolution.None).attempts + lxResolution.attempts),
-                        autoMatched = true,
-                        notice = "原音源不可用，已用洛雪播放",
-                    )
+                    return AutoResolution(expanded, lxResolution)
                 }
                 if ((lxResolution as? Resolution.None)?.attempts?.isNotEmpty() == true) last = lxResolution
             }
         }
 
         val original = effective.sources.firstOrNull()?.song
-            ?: return AutoResolution(effective, last, autoMatched = false)
+            ?: return AutoResolution(effective, last)
         // 自动匹配的排除集合只看原始轨道：expand 补配出来的变体只是给洛雪的，不能把原生平台误排除
         val attempted = (effective.sources.map { it.providerId } + excludeProviders).toMutableSet()
         for (providerId in autoMatchProviders(attempted)) {
@@ -8479,11 +8551,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 rejectPreview,
             )
             if (resolution is Resolution.Ready) {
-                return AutoResolution(current, resolution, autoMatched = true)
+                return AutoResolution(current, resolution)
             }
             last = resolution
         }
-        return AutoResolution(current, last, autoMatched = false)
+        return AutoResolution(current, last)
     }
 
     /**
@@ -8505,7 +8577,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (outcome is LocalPlayable.File) {
             val ready = source.copy(song = outcome.song, availability = Availability.Playable)
             val updated = track.copy(sources = track.sources.map { if (it.providerId == LOCAL_SOURCE) ready else it })
-            return AutoResolution(updated, Resolution.Ready(ready, outcome.uri, isPreview = false), autoMatched = false)
+            return AutoResolution(updated, Resolution.Ready(ready, outcome.uri, isPreview = false))
         }
         if (outcome is LocalPlayable.Cloud) {
             // 云端副本还是这首本地歌（身份、显示不变），只是地址换成云端的临时地址；不提示“换了版本”
@@ -8514,7 +8586,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return AutoResolution(
                 updated,
                 Resolution.Ready(ready, outcome.stream.url, isPreview = outcome.stream.preview),
-                autoMatched = false,
             )
         }
         val why = (outcome as? LocalPlayable.Platform)?.note?.ifBlank { null } ?: "这台设备上没有这个文件"
@@ -8527,7 +8598,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val failed = AutoResolution(
             track,
             Resolution.None(listOf(Attempt(source.copy(availability = Availability.Unavailable), reason))),
-            autoMatched = false,
         )
         val exclude = excludeProviders + LOCAL_SOURCE
         suspend fun tryPlatform(song: Song, score: Float, method: MatchMethod): AutoResolution? {
@@ -8546,12 +8616,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 rejectPreview,
             )
             if (resolution !is Resolution.Ready) return null
-            return AutoResolution(
-                withPlatform,
-                resolution,
-                autoMatched = true,
-                notice = "$why，用${resolution.source.providerName}的版本播放",
-            )
+            return AutoResolution(withPlatform, resolution)
         }
         // 匹配到的那个平台放不了（会员、下架）时，和没匹配过的歌一样去其它平台找同一首
         val searchOthers = when (outcome) {
@@ -8838,7 +8903,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             extendFeedIfNeeded(index)
             if (song.url.isNotBlank()) {
                 skipNotice = null
-                unplayableSkips = 0
                 loadLyrics(song)
                 return
             }
@@ -8865,7 +8929,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     val resolved = AggregateFeedMetadata.preserve(queued, local.first.song.copy(url = local.second))
                     controller?.replaceMediaItem(index, mediaItem(resolved))
                     prepareIfStopped()
-                    unplayableSkips = 0
                     resolvedSources[track.id] = local.first
                     base.value = base.value.copy(
                         queue = base.value.queue.mapIndexed { i, queued -> if (i == index) resolved else queued },
@@ -8891,7 +8954,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 controller?.replaceMediaItem(at, mediaItem(resolved))
                 AppLog.d("Player", "解析换入 index=$at 《${resolved.title}》${resolution.source.providerName}")
                 prepareIfStopped()
-                unplayableSkips = 0
                 resolvedSources[result.track.id] = resolution.source
                 base.value = base.value.copy(
                     queue = base.value.queue.mapIndexed { i, queued -> if (i == at) resolved else queued },
@@ -8899,7 +8961,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     current = resolved,
                     currentTrack = result.track,
                     currentSource = resolution.source,
-                    playbackNotice = playbackNotice(result, resolution).ifBlank { skipNotice.orEmpty() },
+                    playbackNotice = resolvedPlaybackNotice(
+                        skipped = skipNotice,
+                        isPreview = resolution.isPreview,
+                        selectedSourceFallback = if (pinned != null && resolution.source.providerId != pinned) {
+                            "所选平台不可用，已切换到${resolution.source.providerName}"
+                        } else {
+                            null
+                        },
+                    ),
                 )
                 skipNotice = null
                 rememberCanonical(result.track)
@@ -8915,8 +8985,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         /**
-         * 第 [index] 首解析不出来：还停在它上面就用播放提示说明原因并跳到下一首；没有下一首，或连着跳过了整个队列 /
-         * [MAX_UNPLAYABLE_SKIPS] 首（多半是断网或账号问题，再跳也是白跑），就暂停只留提示。用户已经切走时只提示，不再动播放器。
+         * 第 [index] 首解析不出来，或播放出错后换源也换不到能播的：还停在它上面就用播放提示说明原因并跳到下一首；
+         * 没有下一首，或连着跳过了整个队列 / [MAX_UNPLAYABLE_SKIPS] 首（多半是断网或账号问题，再跳也是白跑），
+         * 就暂停只留提示。用户已经切走时只提示，不再动播放器。
          */
         private fun skipUnplayable(index: Int, title: String, message: String) {
             if (base.value.queue.getOrNull(index)?.isChapter == true) {
@@ -8954,6 +9025,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (playbackState == Player.STATE_READY) {
                 base.value.currentTrack?.id?.let(failoverExcluded::remove)
                 base.value.current?.key?.let(LxSources::clearPlaybackFailures)
+                // 连续跳过只在真的放出声音后才清零：能解析出地址、格式却放不了的歌不能把计数重置掉
+                unplayableSkips = 0
             }
         }
 
@@ -9085,7 +9158,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     if (!live) player.seekTo(position)
                     prepareIfStopped()
                     player.play()
-                    if (pinnedProviders[track.id] == failedSource?.providerId) {
+                    val selectedProvider = pinnedProviders[track.id]
+                    if (selectedProvider == failedSource?.providerId) {
                         pinnedProviders[track.id] = resolution.source.providerId
                     }
                     resolvedSources[result.track.id] = resolution.source
@@ -9095,21 +9169,42 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         current = resolved,
                         currentTrack = result.track,
                         currentSource = resolution.source,
-                        playbackNotice = when {
-                            live -> "直播中断，已重新连接"
-                            else -> playbackNotice(result, resolution).ifBlank {
-                                "当前音源中断，已切换到${resolution.source.actualProviderName}，并从 ${formatPosition(position)} 继续播放"
-                            }
-                        },
+                        playbackNotice = resolvedPlaybackNotice(
+                            isPreview = resolution.isPreview,
+                            selectedSourceFallback = if (selectedProvider != null && selectedProvider != resolution.source.providerId) {
+                                "所选平台不可用，已切换到${resolution.source.providerName}"
+                            } else {
+                                null
+                            },
+                        ),
                     )
                     rememberCanonical(result.track)
                     loadLyrics(resolved)
                 } else {
-                    controller?.pause()
-                    base.value = base.value.copy(playbackNotice = noSourceMessage(result.track, result.resolution))
+                    val message = formatErrorMessage(error) ?: noSourceMessage(result.track, result.resolution)
+                    failoverInProgress = false
+                    if (live) {
+                        controller?.pause()
+                        base.value = base.value.copy(playbackNotice = message)
+                    } else {
+                        // 所有平台都换不到能播的（典型是格式不支持）：和解析失败一样跳到下一首，别停在这一首上不动
+                        skipUnplayable(index, track.title, message)
+                    }
+                    return@launch
                 }
                 failoverInProgress = false
             }
+        }
+
+        /** 播放器报的是容器/解码器不认识的格式时，提示比“都没有返回可播放地址”更准确；其它错误返回 null。 */
+        private fun formatErrorMessage(error: PlaybackException): String? = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            -> "当前设备不支持这首歌的格式"
+            else -> null
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
@@ -9309,18 +9404,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 playable = local.first.song.copy(url = local.second)
                 resolvedSource = local.first
             } else {
-                val result = resolvePlayable(track, pinnedProviders[track.id])
+                val pinned = pinnedProviders[track.id]
+                val result = resolvePlayable(track, pinned)
                 val ready = result.resolution as? Resolution.Ready ?: return@launch
                 playable = ready.source.song.copy(url = ready.url)
                 resolvedSource = ready.source
                 resolvedTrack = result.track
-                // 预解析阶段就记住提示，切歌后直接取用，避免再次解析后才显示。
-                notice = listOfNotNull(
-                    result.notice.ifBlank {
-                        if (result.autoMatched) "原音源不可用，已自动匹配到${ready.source.providerName}" else ""
-                    }.takeIf { it.isNotBlank() },
-                    "当前为试听片段".takeIf { ready.isPreview },
-                ).joinToString(" · ")
+                // 预解析阶段只保留必要提示；自动匹配成功在切歌时不再弹浮层。
+                notice = resolvedPlaybackNotice(
+                    isPreview = ready.isPreview,
+                    selectedSourceFallback = if (pinned != null && ready.source.providerId != pinned) {
+                        "所选平台不可用，已切换到${ready.source.providerName}"
+                    } else {
+                        null
+                    },
+                )
             }
             currentCoroutineContext().ensureActive()
             val playerNow = controller ?: return@launch
@@ -9968,7 +10066,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val ready = result.resolution as? Resolution.Ready
                 if (ready != null) {
                     return@withTimeoutOrNull Resumed(
-                        at, result.track, ready.source, ready.source.song.copy(url = ready.url), playbackNotice(result, ready),
+                        at, result.track, ready.source, ready.source.song.copy(url = ready.url), "",
                     )
                 }
                 notice = noSourceMessage(result.track, result.resolution)
@@ -10080,14 +10178,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- 桌面小组件 ----------
 
-    /** MainActivity 每次创建时调；[fresh] 是全新启动（不是旋转重建），收起上次留下的播放页和海报墙。 */
+    /**
+     * MainActivity 每次创建时调；[fresh] 是全新启动（不是配置变化重建），收起上次留下的播放页和海报墙。
+     * 进程被杀后系统带着 savedInstanceState 恢复任务也是全新启动：ViewModel 是新的，
+     * [uiLaunched] 还是 false，不能只看 savedInstanceState。进程还活着时播放服务和恢复可能早就跑完了，
+     * [launchRestoreSettled] 不再重置，否则这次启动页永远等不到下一个回调。
+     */
     fun onUiLaunched(fresh: Boolean, fromLauncher: Boolean = false) {
-        if (fresh) {
+        if (fresh || !uiLaunched.value) {
             base.update { it.copy(playerOpen = false, posterOpen = false) }
             autoPlayOnLaunch = true
             launchedFromLauncher = fromLauncher
             launchOverlay = null
-            launchRestoreSettled = false
             // 进程可能先被服务或媒体键拉起，restoreDormant 的早退路径不会读到这个设置。
             viewModelScope.launch {
                 val settings = app.settings.state.first()
@@ -12350,6 +12452,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         progressJob?.cancel()
         aggregateSearchJob?.cancel()
         collectionSearchJob?.cancel()
+        searchSuggestJob?.cancel()
+        hotSearchJob?.cancel()
         app.update.cancelDownload()
         controllerFuture?.cancel(true)
         controller?.release()
@@ -12371,6 +12475,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         const val QUALITY_URL_TTL_MS = 3 * 60_000L
         const val QUALITY_READY_TIMEOUT_MS = 8_000L
         const val BROWSE_CACHE_MS = 10L * 60 * 1000
+        const val SEARCH_SUGGEST_DEBOUNCE_MS = 250L
+        const val SEARCH_SUGGEST_TIMEOUT_MS = 3_000L
+        const val MAX_SEARCH_SUGGESTIONS = 8
+        const val MAX_HOT_KEYWORDS = 10
+        const val HOT_KEYWORDS_TTL_MS = 30L * 60 * 1000
 
         /** 聚合分类按来源分页时每页条数，与单源分类页保持一致。 */
         const val AGGREGATE_CATEGORY_PAGE_SIZE = 30

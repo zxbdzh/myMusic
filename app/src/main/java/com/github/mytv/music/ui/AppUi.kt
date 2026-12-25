@@ -195,6 +195,7 @@ class MusicActions(internal val model: MusicViewModel) {
     suspend fun coverSeed(url: String): Int? = model.coverSeed(url)
 
     fun setSearchQuery(value: String) = model.setSearchQuery(value)
+    fun loadHotSearchKeywords() = model.loadHotSearchKeywords()
     fun submitSearch(value: String) = model.submitSearch(value)
     fun setSearchKind(kind: SearchKind) = model.setSearchKind(kind)
     fun clearSearch() = model.clearSearch()

@@ -23,12 +23,13 @@ enum class StartupPage(val id: String, val label: String, val tab: TopTab? = nul
 }
 
 /** 导航栏里实际显示的入口：去掉设置里隐藏的；「我的」是设置入口，永远显示。 */
-fun visibleTopTabs(hiddenTabs: Set<String>): List<TopTab> =
+fun visibleTopTabs(hiddenTabs: Set<String>, listeningAvailable: Boolean = true): List<TopTab> =
     TopTab.entries.filter { it == TopTab.Library || it.route !in hiddenTabs }
+        .filterNot { it == TopTab.Listening && !listeningAvailable }
 
 /** 冷启动的底层入口：设置里选中的入口被隐藏或认不出来时，落到第一个可见入口。 */
-fun startupTabFor(startup: String?, hiddenTabs: Set<String>): TopTab {
-    val visible = visibleTopTabs(hiddenTabs)
+fun startupTabFor(startup: String?, hiddenTabs: Set<String>, listeningAvailable: Boolean = true): TopTab {
+    val visible = visibleTopTabs(hiddenTabs, listeningAvailable)
     return visible.firstOrNull { it.route == startup } ?: visible.first()
 }
 

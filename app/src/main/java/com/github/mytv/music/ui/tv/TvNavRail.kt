@@ -103,6 +103,8 @@ fun TvNavRail(
     onSelect: (String) -> Unit,
     onSettings: () -> Unit,
     onOpenNowPlaying: () -> Unit,
+    /** 焦点要进抽屉时先问一声，返回 true 表示已经转走（见 [TvContentFocus.divertFromRail]）。 */
+    divertFocus: (FocusDirection) -> Boolean = { false },
 ) {
     var expanded by remember { mutableStateOf(false) }
     // 焦点在抽屉里时，新页面自己的默认焦点（程序请求，方向 Enter）不许把焦点抢走，
@@ -139,7 +141,7 @@ fun TvNavRail(
                         }
                     }
                     .focusProperties {
-                        onEnter = { selectedFocus?.requestFocus() }
+                        onEnter = { if (!divertFocus(requestedFocusDirection)) selectedFocus?.requestFocus() }
                         onExit = {
                             if (locked && requestedFocusDirection == FocusDirection.Enter) cancelFocusChange()
                         }

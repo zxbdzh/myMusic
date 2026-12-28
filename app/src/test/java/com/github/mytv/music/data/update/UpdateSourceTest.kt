@@ -1,5 +1,6 @@
 package com.github.mytv.music.data.update
 
+import com.github.mytv.music.data.GithubMirror
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -13,6 +14,15 @@ import org.junit.Test
  * 一旦有人把仓库名写死回常量，或者共存包又指回官方，这个测试就会失败。
  */
 class UpdateSourceTest {
+    @Test
+    fun failedDownloadCoolsDownWithoutBlockingOfflineRecovery() {
+        val direct = GithubMirror.Direct.toRoute()
+        val mirror = GithubMirror.ProxyNet.toRoute()
+        val routes = listOf(direct, mirror)
+        assertEquals(listOf(mirror), routes.readyForDownload(mapOf(direct.id to 30L), 10L))
+        assertEquals(routes, routes.readyForDownload(mapOf(direct.id to 30L), 30L))
+        assertEquals(routes, routes.readyForDownload(routes.associate { it.id to 30L }, 10L))
+    }
 
     private val upstream = "mytv-android/myMusic"
     private val fork = "zxbdzh/myMusic"

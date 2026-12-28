@@ -87,6 +87,11 @@ data class UpdateInfo(
     val notes: List<String>,
 )
 
+// 暂时跳过失败线路；若全线断网，重试时允许重新探测。
+internal fun List<MirrorRoute>.readyForDownload(failedUntil: Map<String, Long>, now: Long): List<MirrorRoute> {
+    val ready = filter { (failedUntil[it.id] ?: 0L) <= now }
+    return ready.ifEmpty { this }
+}
 enum class UpdatePhase { Idle, Checking, Available, Downloading, Verifying, Ready, WaitingInstaller, Error }
 
 data class UpdateUiState(
@@ -124,6 +129,7 @@ class UpdateRepository(
     /** 下载缓存一份线路测速结果，避免每次请求都重新探测。 */
     private var downloadProbeExpiry = 0L
     private var downloadProbeOrder: List<MirrorRoute>? = null
+    private val failedDownloads = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** 测速结果对应的镜像设置；用户换了线路，旧顺序立刻作废。 */
     private var downloadProbeMirror: GithubMirror? = null
 
@@ -292,22 +298,27 @@ class UpdateRepository(
             var downloaded = false
             for (route in downloadMirrorOrder(info.url)) {
                 if (downloadCancelled) break
-                _state.update { it.copy(progress = 0f) }
+                _state.update { it.copy(phase = UpdatePhase.Downloading, phaseLabel = "正在下载", progress = 0f) }
                 try {
                     val url = route.urlFor(info.url) ?: throw IOException("不支持此下载地址")
                     downloadFrom(url, target, info)
+                    _state.update { it.copy(phase = UpdatePhase.Verifying, phaseLabel = "正在校验 SHA-256", progress = 1f) }
+                    verifyApk(target, info)
+                    failedDownloads.remove(route.id)
+                    downloadProbeOrder = listOf(route) + downloadProbeOrder.orEmpty().filterNot { it.id == route.id }
+                    downloadProbeExpiry = System.currentTimeMillis() + PROBE_TTL_MS
                     downloaded = true
                     break
                 } catch (error: Exception) {
                     activeCall = null
                     target.delete()
+                    if (downloadCancelled || error is kotlinx.coroutines.CancellationException) throw error
+                    failedDownloads[route.id] = System.currentTimeMillis() + 30_000L
                     Log.w(TAG, "更新包下载失败（${route.label}）", error)
                     lastError = IOException("线路 ${route.label}：${error.message ?: "下载失败"}", error)
                 }
             }
             if (!downloaded) throw lastError ?: IOException("下载已取消")
-            _state.update { it.copy(phase = UpdatePhase.Verifying, phaseLabel = "正在校验 SHA-256", progress = 1f) }
-            verifyApk(target, info)
             installFallbackTried = false
             installFallbackPending = false
             _state.update {
@@ -397,35 +408,39 @@ class UpdateRepository(
     }
 
     /**
-     * 下载用的线路测速：并发探测后按耗时升序使用，结果缓存 5 分钟；不可达的线路留在末尾兜底。
+     * 每批测速两条线路；找到两条可用线路后保留其他候选作兜底。
      * 检查更新不再走这里——清单的权威性由 [UpdateManifestChecker] 决定，不按快慢排序。
      *
      * 线路顺序见 [GithubMirrors]：内置一份，运行时再与 gitee `my-mirror` 的最新清单合并，
      * 铁律是「镜像 / 国内直连优先，raw 最后兜底」。
      */
     private suspend fun probeMirrors(target: String, routes: List<MirrorRoute>): List<MirrorRoute> = coroutineScope {
-        val results = routes.map { route ->
-            async {
-                val url = route.urlFor(target)
-                val startedAt = System.nanoTime()
-                val reachable = if (url == null) {
-                    false
-                } else withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                    try {
-                        val request = Request.Builder()
-                            .url(url)
-                            .head()
-                            .header("User-Agent", USER_AGENT)
-                            .build()
-                        http.newCall(request).execute().use { it.isSuccessful || it.code == 405 }
-                    } catch (_: Exception) {
+        val results = mutableListOf<Pair<MirrorRoute, Long>>()
+        for (batch in routes.chunked(2)) {
+            if (results.count { it.second != Long.MAX_VALUE } >= 2) break
+            results += batch.map { route ->
+                async {
+                    val url = route.urlFor(target)
+                    val startedAt = System.nanoTime()
+                    val reachable = if (url == null) {
                         false
+                    } else withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                        try {
+                            val request = Request.Builder()
+                                .url(url)
+                                .head()
+                                .header("User-Agent", USER_AGENT)
+                                .build()
+                            http.newCall(request).execute().use { it.isSuccessful || it.code == 405 }
+                        } catch (_: Exception) {
+                            false
+                        }
                     }
+                    route to if (reachable == true) System.nanoTime() - startedAt else Long.MAX_VALUE
                 }
-                route to if (reachable == true) System.nanoTime() - startedAt else Long.MAX_VALUE
-            }
-        }.awaitAll()
-        results.sortedWith(compareBy({ it.second }, { it.first.label })).map { it.first }
+            }.awaitAll()
+        }
+        results.sortedBy { it.second }.map { it.first } + routes.drop(results.size)
     }
 
     /**
@@ -450,12 +465,13 @@ class UpdateRepository(
         val selected = settings.state.first().githubMirror
         downloadProbeOrder
             ?.takeIf { now < downloadProbeExpiry && downloadProbeMirror == selected }
-            ?.let { return it }
-        return probeMirrors(target, GithubMirrors.candidates(context, target, selected)).let { order ->
+            ?.let { return it.readyForDownload(failedDownloads, now) }
+        val routes = GithubMirrors.candidates(context, target, selected)
+        return probeMirrors(target, routes).let { order ->
             downloadProbeOrder = order
             downloadProbeMirror = selected
             downloadProbeExpiry = now + PROBE_TTL_MS
-            order
+            order.readyForDownload(failedDownloads, now)
         }
     }
 

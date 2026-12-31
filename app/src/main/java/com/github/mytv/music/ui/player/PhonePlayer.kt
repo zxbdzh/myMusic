@@ -81,6 +81,7 @@ import com.github.mytv.music.ui.ParsedLyrics
 import com.github.mytv.music.ui.linearWords
 import com.github.mytv.music.ui.lyricLineEnd
 import com.github.mytv.music.ui.artist.artistNameRanges
+import com.github.mytv.music.ui.components.IconButton
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.WavySeekBar
 import com.github.mytv.music.ui.player.stage.AnimationSheetButton

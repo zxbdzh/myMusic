@@ -55,7 +55,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -116,23 +115,24 @@ import com.github.mytv.music.ui.charts.discoverRoutes
 import com.github.mytv.music.ui.components.AppAlertDialog
 import com.github.mytv.music.ui.components.LocalAppSnackbar
 import com.github.mytv.music.ui.components.AppSnackbarHost
-import com.github.mytv.music.ui.components.LocalSongSwipeEnv
-import com.github.mytv.music.ui.components.LocalSwipeNotifier
-import com.github.mytv.music.ui.components.SongSwipeEnv
-import com.github.mytv.music.ui.components.SwipeCoordinator
-import com.github.mytv.music.ui.components.SwipeNotifier
-import com.github.mytv.music.ui.components.LocalCoverVisibilityScope
-import com.github.mytv.music.ui.components.LocalSharedTransitionScope
 import com.github.mytv.music.ui.components.sharedNowPlayingSheet
 import com.github.mytv.music.ui.components.LocalAppWindow
+import com.github.mytv.music.ui.components.LocalCoverVisibilityScope
 import com.github.mytv.music.ui.components.LocalOverlayPadding
 import com.github.mytv.music.ui.components.LocalPageChromeScheme
 import com.github.mytv.music.ui.components.LocalSelectionChrome
+import com.github.mytv.music.ui.components.LocalSharedTransitionScope
+import com.github.mytv.music.ui.components.LocalSongSwipeEnv
+import com.github.mytv.music.ui.components.LocalSwipeNotifier
 import com.github.mytv.music.ui.components.PageChromeScheme
 import com.github.mytv.music.ui.components.SelectionActionDock
-import com.github.mytv.music.ui.components.requestFocusWithRetry
 import com.github.mytv.music.ui.components.SelectionChrome
+import com.github.mytv.music.ui.components.SongSwipeEnv
+import com.github.mytv.music.ui.components.SwipeCoordinator
+import com.github.mytv.music.ui.components.SwipeNotifier
+import com.github.mytv.music.ui.components.TextButton
 import com.github.mytv.music.ui.components.rememberAppWindow
+import com.github.mytv.music.ui.components.requestFocusWithRetry
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.harness.HarnessPermissionDialog
 import com.github.mytv.music.ui.harness.harnessRoutes
@@ -679,7 +679,7 @@ fun MyMusicApp(model: MusicViewModel) {
             ) {
                 when {
                     window.isTv -> TvNavRail(
-                        // 转场途中排着的那次切换也算数：连续按上下键时选中项跟着焦点走，不落在后面
+                        // 转场途中也显示待确认切换的目标页。
                         selected = when (val pending = pendingNav) {
                             is PendingNav.Tab -> pending.tab
                             is PendingNav.Settings -> "settings"

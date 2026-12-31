@@ -40,17 +40,12 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,25 +91,31 @@ import com.github.mytv.music.ui.adaptive.FoldRow
 import com.github.mytv.music.ui.adaptive.LocalFoldPane
 import com.github.mytv.music.ui.adaptive.bottom
 import com.github.mytv.music.ui.adaptive.top
+import com.github.mytv.music.ui.components.Button
+import com.github.mytv.music.ui.components.FilledTonalButton
+import com.github.mytv.music.ui.components.FilterChip
+import com.github.mytv.music.ui.components.IconButton
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.PageScaffold
+import com.github.mytv.music.ui.components.PinnedAboveList
+import com.github.mytv.music.ui.components.SegmentGap
 import com.github.mytv.music.ui.components.SelectionBar
 import com.github.mytv.music.ui.components.SelectionMenu
 import com.github.mytv.music.ui.components.SelectionPredictiveBack
 import com.github.mytv.music.ui.components.SelectionState
-import com.github.mytv.music.ui.components.SegmentGap
 import com.github.mytv.music.ui.components.SkeletonRows
 import com.github.mytv.music.ui.components.SongRow
-import com.github.mytv.music.ui.components.selectionBackPreview
 import com.github.mytv.music.ui.components.SwipeDelete
+import com.github.mytv.music.ui.components.TextButton
 import com.github.mytv.music.ui.components.rememberRowSwipe
+import com.github.mytv.music.ui.components.selectionBackPreview
+import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.local.LocalSongBadge
 import com.github.mytv.music.ui.local.LocalUnplayableSheets
 import com.github.mytv.music.ui.local.localSubtitle
 import com.github.mytv.music.ui.local.rememberLocalCopies
 import com.github.mytv.music.ui.local.rememberLocalDisplay
 import com.github.mytv.music.ui.local.rememberLocalUnplayableHost
-import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.formatBytes
 import com.github.mytv.music.ui.relativeTime
 import com.github.mytv.music.ui.song
@@ -1106,6 +1107,7 @@ private fun StorageCard(count: Int, downloadBytes: Long, cacheBytes: Long, freeB
 /**
  * 列表 + 详情的两栏：左栏固定宽度，右栏占满；两栏各自滚动。
  * 书本姿态、双竖时左栏收到折痕为止，右栏从折痕另一侧开始；双横时左栏在上屏、右栏在下屏（见 [FoldRow]）。
+ * [rightPinned] 固定在右栏列表上方，不跟着滚（检索框）。
  */
 @Composable
 internal fun TwoColumns(
@@ -1114,6 +1116,7 @@ internal fun TwoColumns(
     left: LazyListScope.() -> Unit,
     right: LazyListScope.() -> Unit,
     rightState: LazyListState? = null,
+    rightPinned: (@Composable () -> Unit)? = null,
 ) {
     val window = LocalAppWindow.current
     val vertical = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding())
@@ -1133,13 +1136,15 @@ internal fun TwoColumns(
         },
         end = {
             val pane = LocalFoldPane.current
-            LazyColumn(
-                Modifier.fillMaxHeight(),
-                contentPadding = PaddingValues(top = pane.top(vertical.calculateTopPadding()), bottom = pane.bottom(vertical.calculateBottomPadding())),
-                verticalArrangement = Arrangement.spacedBy(SegmentGap),
-                state = rightState ?: androidx.compose.foundation.lazy.rememberLazyListState(),
-                content = right,
-            )
+            PinnedAboveList(pane.top(vertical.calculateTopPadding()), rightPinned) { top ->
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = top, bottom = pane.bottom(vertical.calculateBottomPadding())),
+                    verticalArrangement = Arrangement.spacedBy(SegmentGap),
+                    state = rightState ?: androidx.compose.foundation.lazy.rememberLazyListState(),
+                    content = right,
+                )
+            }
         },
     )
 }

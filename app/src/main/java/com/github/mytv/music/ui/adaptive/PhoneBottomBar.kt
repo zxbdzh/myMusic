@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
@@ -78,6 +78,7 @@ import com.github.mytv.music.ui.TopTab
 import com.github.mytv.music.ui.LocalListeningAvailable
 import com.github.mytv.music.ui.visibleTopTabs
 import com.github.mytv.music.ui.openLabel
+import com.github.mytv.music.ui.components.IconButton
 import com.github.mytv.music.ui.components.LocalSelectionChrome
 import com.github.mytv.music.ui.components.PlayButtonSize
 import com.github.mytv.music.ui.components.PlayPauseButton
@@ -292,6 +293,7 @@ fun MiniPlayer(
 ) {
     val song = state.current ?: return
     val drag = rememberSettlingOffsetState()
+    val press = remember { MutableInteractionSource() }
     val threshold = with(LocalDensity.current) { 112.dp.toPx() }
     // 手势协程不随重组重启，阈值和回调都从最新状态读取
     val currentThreshold by rememberUpdatedState(threshold)
@@ -330,10 +332,12 @@ fun MiniPlayer(
             Modifier
                 .fillMaxSize()
                 .offset { IntOffset(drag.offset.roundToInt(), 0) }
-                .liquidGlass(shape, pressedScale = 1.02f, fallback = container)
+                .liquidGlass(shape, pressedScale = 1.02f, fallback = container, interactionSource = press)
                 .clip(shape)
                 .miniPlayerProgress(position, state.duration, state.current?.isLive == true)
                 .combinedClickable(
+                    interactionSource = press,
+                    indication = LocalIndication.current,
                     onClickLabel = if (song.isChapter) "打开听书播放页" else state.miniPlayerTarget.openLabel,
                     onLongClickLabel = queueLabel,
                     onClick = actions::openNowPlaying,

@@ -25,7 +25,6 @@ import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -68,8 +68,7 @@ fun AppAlertDialog(
     tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
     properties: DialogProperties = DialogProperties(),
 ) {
-    // 弹窗底色改成透明，玻璃垫在它下面；模糊关掉时自己退回 containerColor
-    // 弹窗和菜单都是「厚」材质：压在彩色封面上时 0.75 的 tint 会把整块黄绿糊上来，垫到 0.92
+    // 圆角弹窗沿用底色铺层；其他轮廓由原生弹窗负责绘制。
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = confirmButton,
@@ -81,7 +80,7 @@ fun AppAlertDialog(
         title = title,
         text = text,
         shape = shape,
-        containerColor = Color.Transparent,
+        containerColor = if (shape is CornerBasedShape) Color.Transparent else containerColor,
         iconContentColor = iconContentColor,
         titleContentColor = titleContentColor,
         textContentColor = textContentColor,
@@ -116,7 +115,8 @@ fun AppDropdownMenu(
     // 和 Material3 DropdownMenu 的默认保持一致：可聚焦的弹窗窗口才能收到遥控器方向键和确认键
     properties: PopupProperties = PopupProperties(focusable = true),
     shape: Shape = MenuDefaults.shape,
-    containerColor: Color = MenuDefaults.containerColor,
+    /** 不指定时用菜单自己的默认底色；放在里面取，触发它的那一行正反着色时不会带进来。 */
+    containerColor: Color = Color.Unspecified,
     tonalElevation: Dp = MenuDefaults.TonalElevation,
     shadowElevation: Dp = MenuDefaults.ShadowElevation,
     border: BorderStroke? = null,
@@ -143,23 +143,22 @@ fun AppDropdownMenu(
             }
         }
     }
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        // 弹窗和菜单一样是「厚」材质：压在彩色封面上时，0.75 的 tint 会把整块黄绿糊上来，垫到 0.92
-        modifier = focusModifier.appTapHaptics().then(
-            if (shape is CornerBasedShape) Modifier.liquidGlass(shape, fallback = containerColor) else Modifier
-        ),
-        offset = offset,
-        scrollState = scrollState,
-        properties = properties,
-        shape = shape,
-        containerColor = Color.Transparent,
-        tonalElevation = tonalElevation,
-        shadowElevation = shadowElevation,
-        border = border,
-        content = content,
-    )
+    OutsideTvFocusFill {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            modifier = focusModifier.appTapHaptics(),
+            offset = offset,
+            scrollState = scrollState,
+            properties = properties,
+            shape = shape,
+            containerColor = containerColor.takeOrElse { MenuDefaults.containerColor },
+            tonalElevation = tonalElevation,
+            shadowElevation = shadowElevation,
+            border = border,
+            content = content,
+        )
+    }
 }
 
 private val SnackbarShape = RoundedCornerShape(20.dp)

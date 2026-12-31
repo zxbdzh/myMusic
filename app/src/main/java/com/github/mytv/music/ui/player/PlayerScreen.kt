@@ -27,6 +27,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -83,7 +84,6 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
@@ -98,17 +98,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import com.github.mytv.music.ui.artist.splitArtistNames
 import com.github.mytv.music.ui.charts.CommentsSheet
+import com.github.mytv.music.ui.components.AppAlertDialog
 import com.github.mytv.music.ui.components.AppDropdownMenu
+import com.github.mytv.music.ui.components.DropdownMenuItem
+import com.github.mytv.music.ui.components.FocusSurface
+import com.github.mytv.music.ui.components.IconButton
+import com.github.mytv.music.ui.components.IconToggleButton
+import com.github.mytv.music.ui.components.LocalAppWindow
+import com.github.mytv.music.ui.components.OutlinedButton
+import com.github.mytv.music.ui.components.Posture
+import com.github.mytv.music.ui.components.ProviderIcon
+import com.github.mytv.music.ui.components.RequestKeepScreenOn
+import com.github.mytv.music.ui.components.TextButton
+import com.github.mytv.music.ui.components.TvFocusFill
 import com.github.mytv.music.ui.components.backGestureProgress
-import androidx.compose.material3.DropdownMenuItem
+import com.github.mytv.music.ui.components.tvFocusRing
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -172,12 +180,6 @@ import com.github.mytv.music.ui.MusicUiState
 import com.github.mytv.music.ui.isFavoriteForCurrentPlayback
 import com.github.mytv.music.ui.ParsedLyrics
 import com.github.mytv.music.ui.adaptive.modeLabel
-import com.github.mytv.music.ui.components.AppAlertDialog
-import com.github.mytv.music.ui.components.LocalAppWindow
-import com.github.mytv.music.ui.components.Posture
-import com.github.mytv.music.ui.components.ProviderIcon
-import com.github.mytv.music.ui.components.RequestKeepScreenOn
-import com.github.mytv.music.ui.components.tvFocusRing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -1014,8 +1016,13 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit)
 
 @Composable
 internal fun CollapsePlayerButton(onClose: () -> Unit) {
-    IconButton(onClick = onClose, modifier = Modifier.playerControlGlass(pressedScale = GlassPressedScale)) {
-        Icon(Icons.Filled.KeyboardArrowDown, "收起播放页", tint = MaterialTheme.colorScheme.onSurface)
+    val press = remember { MutableInteractionSource() }
+    IconButton(
+        onClick = onClose,
+        modifier = Modifier.playerControlGlass(pressedScale = GlassPressedScale, interactionSource = press),
+        interactionSource = press,
+    ) {
+        Icon(Icons.Filled.KeyboardArrowDown, "收起播放页")
     }
 }
 
@@ -1048,13 +1055,15 @@ internal fun MoreMenu(
     var speedOpen by remember { mutableStateOf(false) }
     if (commentsOpen) CommentsSheet(song, actions, onDismiss = { commentsOpen = false })
     if (speedOpen && speedEntry != null) PlaybackSpeedDialog(speedEntry, onDismiss = { speedOpen = false })
+    val press = remember { MutableInteractionSource() }
     Box {
         IconButton(
             onClick = { open = true },
             modifier = Modifier.focusRequester(triggerFocus)
-                .playerControlGlass(pressedScale = GlassPressedScale)
-                .tvFocusRing(CircleShape)
-        ) { Icon(Icons.Filled.MoreVert, "更多", tint = MaterialTheme.colorScheme.onSurface) }
+                .playerControlGlass(pressedScale = GlassPressedScale, interactionSource = press)
+                .tvFocusRing(CircleShape),
+            interactionSource = press,
+        ) { Icon(Icons.Filled.MoreVert, "更多") }
         val itemModifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp))
         AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) }, modifier = itemModifier)
@@ -1330,14 +1339,16 @@ internal fun SourcePill(
 ) {
     val provider = sourceProvider ?: if (song.url.startsWith("file:")) "本机" else song.source
     val quality = LocalPlayerQuality.current
+    val press = remember { MutableInteractionSource() }
     if (quality == null) {
-        Surface(
+        FocusSurface(
             onClick = onOpenSource,
             modifier = modifier
                 .height(32.dp)
                 .tvFocusRing(RoundedCornerShape(16.dp))
-                .playerControlGlass(pressedScale = GlassPressedScale)
+                .playerControlGlass(pressedScale = GlassPressedScale, interactionSource = press)
                 .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
+            interactionSource = press,
             shape = RoundedCornerShape(16.dp),
             color = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1368,64 +1379,70 @@ internal fun SourcePill(
     val rightShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
     // 只显示播放器实际解出的码率；档位名只出现在音质面板里
     val qualityText = sourceDetail.ifBlank { "音质" }
-    // 玻璃垫在两个点击区后面，自己收不到指针事件；两个点击区共用一个交互源把按下状态传给它
-    val press = remember { MutableInteractionSource() }
     Box(modifier.height(48.dp)) {
-        // 两个点击区共用一块 32dp 玻璃，避免中间两道高光，也不裁掉电视焦点环。
+        // 两侧共享背景和按压反馈，各自保留遥控器焦点。
         Box(Modifier.matchParentSize().padding(vertical = 8.dp).playerControlGlass(pressedScale = GlassPressedScale, interactionSource = press))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                onClick = onOpenSource,
-                interactionSource = press,
-                modifier = Modifier.height(48.dp).tvFocusRing(leftShape)
-                    .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
-                shape = leftShape,
-                color = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Row(
-                    Modifier.padding(8.dp).clearAndSetSemantics {},
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            TvFocusFill { fill ->
+                Surface(
+                    onClick = onOpenSource,
+                    interactionSource = press,
+                    modifier = Modifier.height(48.dp).tvFocusRing(leftShape).then(fill.observe)
+                        .semantics { contentDescription = "音源：$provider $sourceDetail，换源模式：$playbackMode。点按切换音源" },
+                    shape = leftShape,
+                    color = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
-                    ProviderIcon(id = song.source, name = provider, size = 18.dp, corner = 5.dp)
-                    Text(
-                        provider,
-                        Modifier.widthIn(max = 96.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        Modifier.fillMaxHeight().padding(vertical = 8.dp).background(if (fill.focused) MaterialTheme.colorScheme.surface else Color.Transparent, leftShape)
+                            .padding(horizontal = 8.dp).clearAndSetSemantics {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ProviderIcon(id = song.source, name = provider, size = 18.dp, corner = 5.dp)
+                            Text(
+                                provider,
+                                Modifier.widthIn(max = 96.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
             Box(Modifier.width(1.dp).height(16.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)))
-            Surface(
-                onClick = quality.open,
-                interactionSource = press,
-                modifier = Modifier.height(48.dp).tvFocusRing(rightShape)
-                    .semantics { contentDescription = "当前音质：$qualityText。点按切换当前歌曲音质" },
-                shape = rightShape,
-                color = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Row(
-                    Modifier.padding(8.dp).clearAndSetSemantics {},
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+            TvFocusFill { fill ->
+                Surface(
+                    onClick = quality.open,
+                    interactionSource = press,
+                    modifier = Modifier.height(48.dp).tvFocusRing(rightShape).then(fill.observe)
+                        .semantics { contentDescription = "当前音质：$qualityText。点按切换当前歌曲音质" },
+                    shape = rightShape,
+                    color = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ) {
-                    Text(
-                        qualityText,
-                        Modifier.weight(1f, fill = false).widthIn(max = 110.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        // 小屏空间不够时先缩字号，缩短码率文字的占宽，保留下拉箭头和完整的格式名
-                        autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 14.sp, stepSize = 1.sp),
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp))
+                    Box(
+                        Modifier.fillMaxHeight().padding(vertical = 8.dp).background(if (fill.focused) MaterialTheme.colorScheme.surface else Color.Transparent, rightShape)
+                            .padding(start = 8.dp, end = 8.dp).clearAndSetSemantics {},
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            // 小屏空间不够时先缩字号，缩短码率文字的占宽，保留下拉箭头和完整的格式名
+                            Text(
+                                qualityText,
+                                Modifier.weight(1f, fill = false).widthIn(max = 110.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 14.sp, stepSize = 1.sp),
+                            )
+                            Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }

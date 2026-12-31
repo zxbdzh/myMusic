@@ -82,21 +82,29 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import com.github.mytv.music.ui.components.AppDropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
 import com.github.mytv.music.ui.components.AppAlertDialog
 import com.github.mytv.music.ui.components.AppSnackbarHost
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import com.github.mytv.music.ui.components.Button
+import com.github.mytv.music.ui.components.ConnectedToggleGroup
+import com.github.mytv.music.ui.components.DropdownMenuItem
+import com.github.mytv.music.ui.components.FilledTonalButton
+import com.github.mytv.music.ui.components.IconButton
+import com.github.mytv.music.ui.components.ListRow
+import com.github.mytv.music.ui.components.Posture
+import com.github.mytv.music.ui.components.FocusSurface
+import com.github.mytv.music.ui.components.LocalAppWindow
+import com.github.mytv.music.ui.components.SegmentedGroup
+import com.github.mytv.music.ui.components.tvFocusRing
+import com.github.mytv.music.ui.components.SectionLabel
+import com.github.mytv.music.ui.components.SwitchRow
+import com.github.mytv.music.ui.components.TextButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -166,14 +174,6 @@ import com.github.mytv.music.ui.MusicUiState
 import com.github.mytv.music.ui.formatBytes
 import com.github.mytv.music.ui.local.LocalUploadNetwork
 import com.github.mytv.music.ui.adaptive.FoldSplit
-import com.github.mytv.music.ui.components.ConnectedToggleGroup
-import com.github.mytv.music.ui.components.ListRow
-import com.github.mytv.music.ui.components.LocalAppWindow
-import com.github.mytv.music.ui.components.Posture
-import com.github.mytv.music.ui.components.SectionLabel
-import com.github.mytv.music.ui.components.SegmentedGroup
-import com.github.mytv.music.ui.components.SwitchRow
-import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.player.playerFoldSplit
 import com.github.mytv.music.ui.player.rememberSystemAnimationsOff
 import com.github.mytv.music.ui.player.stage.ColorPickerSheet
@@ -1448,7 +1448,7 @@ private fun StyleRow(
 
 @Composable
 private fun ColorSwatchButton(label: String, color: Color, modifier: Modifier, onClick: () -> Unit) {
-    Surface(
+    FocusSurface(
         onClick = onClick,
         modifier = modifier.height(48.dp),
         shape = RoundedCornerShape(24.dp),

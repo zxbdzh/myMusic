@@ -30,9 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
@@ -76,11 +74,14 @@ import com.github.mytv.music.ui.WallPageActions
 import com.github.mytv.music.ui.adaptive.foldAnchor
 import com.github.mytv.music.ui.charts.SongAction
 import com.github.mytv.music.ui.charts.SongActionsSheet
+import com.github.mytv.music.ui.components.FocusSurface
+import com.github.mytv.music.ui.components.FilledTonalButton
+import com.github.mytv.music.ui.components.IconButton
 import com.github.mytv.music.ui.components.LocalAppSnackbar
-import com.github.mytv.music.ui.components.backGestureProgress
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.LocalSharedTransitionScope
 import com.github.mytv.music.ui.components.RequestKeepScreenOn
+import com.github.mytv.music.ui.components.backGestureProgress
 import com.github.mytv.music.ui.components.sharedNowPlayingCover
 import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.player.AmbientClock
@@ -481,7 +482,7 @@ private fun TouchChrome(
 /** 海报墙设置：56dp FAB 的样子，[enabled] 跟着浮层的淡出——看不见的时候点不到。 */
 @Composable
 private fun SettingsButton(onSettings: () -> Unit, enabled: Boolean) {
-    Surface(
+    FocusSurface(
         onClick = onSettings,
         enabled = enabled,
         modifier = Modifier.size(56.dp).tvFocusRing(RoundedCornerShape(16.dp)).posterGlass(RoundedCornerShape(16.dp), GlassPressedScale),
@@ -602,7 +603,7 @@ private fun LocateButton(wall: PosterWallState, enabled: Boolean) {
         label = "posterLocate",
     )
     val content by animateColorAsState(if (hot) scheme.onPrimary else scheme.onSurface, effects, label = "posterLocateIcon")
-    Surface(
+    FocusSurface(
         onClick = wall::locate,
         enabled = enabled,
         // 高亮时整颗钮填主色，底下不用再画玻璃

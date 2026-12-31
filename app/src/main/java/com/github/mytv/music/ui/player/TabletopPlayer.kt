@@ -68,6 +68,7 @@ import com.github.mytv.music.ui.CoverBox
 import com.github.mytv.music.ui.MusicActions
 import com.github.mytv.music.ui.ParsedLyrics
 import com.github.mytv.music.ui.adaptive.FoldSplit
+import com.github.mytv.music.ui.components.IconButton
 import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.WavySeekBar
 import com.github.mytv.music.ui.player.stage.LyricStage

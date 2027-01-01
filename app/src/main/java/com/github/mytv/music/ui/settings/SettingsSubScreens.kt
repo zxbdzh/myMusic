@@ -1907,7 +1907,7 @@ private fun AccountRow(
                         }
                         AppDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, restoreFocus = triggerFocus) {
                             DropdownMenuItem(
-                                text = { Text("导入我的歌单…") },
+                                text = { Text("查看或导入我的歌单…") },
                                 onClick = {
                                     menuOpen = false
                                     onImport()

@@ -93,11 +93,12 @@ fun PlatformImportSheet(state: PlatformImportUi, actions: MusicActions) {
     }
     AdaptiveSheet(
         onDismiss = { actions.dismissPlatformImport() },
-        title = "导入你的歌单",
-        subtitle = if (tagline.isBlank()) "选中的会变成跟随平台更新的歌单" else "$tagline · 选中的会变成跟随平台更新的歌单",
+        title = "我的在线歌单",
+        subtitle = listOf(tagline, "查看曲目不会导入歌单").filter { it.isNotBlank() }.joinToString(" · "),
         dismissGuard = guard,
     ) {
         when {
+            state.playlists.isNotEmpty() -> PlatformImportBody(state, actions, tv)
             state.loading -> Column(
                 Modifier.fillMaxWidth().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -113,7 +114,7 @@ fun PlatformImportSheet(state: PlatformImportUi, actions: MusicActions) {
                     modifier = Modifier.tvFocusRing(RoundedCornerShape(20.dp)),
                 ) { Text("重试") }
             }
-            state.playlists.isEmpty() -> Column(
+            else -> Column(
                 Modifier.fillMaxWidth().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -123,7 +124,6 @@ fun PlatformImportSheet(state: PlatformImportUi, actions: MusicActions) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            else -> PlatformImportBody(state, actions, tv)
         }
     }
     if (confirmLeave) {
@@ -169,7 +169,15 @@ private fun ColumnScope.PlatformImportBody(state: PlatformImportUi, actions: Mus
     val allShownSelected = shownSelectable.isNotEmpty() && shownSelectable.all { it.id in selected }
     val chosen = state.playlists.filter { it.id in selected }
     val applying = state.applying
+    val canImport = !state.loading && state.error.isBlank() && applying == null
     val allBound = selectable.isEmpty()
+    if (state.error.isNotBlank()) {
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            com.github.mytv.music.ui.ErrorBlock(state.error) { actions.openPlatformImport(state.provider) }
+        }
+    } else if (state.loading) {
+        Text("正在更新歌单…", Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+    }
     // 打开时焦点落在第一个能勾的，全都绑过就落在第一行。只放这一次：跟着筛选结果走会把焦点从搜索框抢走
     val defaultFocusId = remember(state.playlists, state.boundIds) {
         (selectable.firstOrNull() ?: state.playlists.first()).id
@@ -229,7 +237,7 @@ private fun ColumnScope.PlatformImportBody(state: PlatformImportUi, actions: Mus
                 val ids = shownSelectable.map { it.id }.toSet()
                 selected = if (allShownSelected) selected - ids else selected + ids
             },
-            enabled = applying == null && shownSelectable.isNotEmpty(),
+            enabled = canImport && shownSelectable.isNotEmpty(),
             tv = tv,
         )
         if (shown.isEmpty()) {
@@ -253,7 +261,11 @@ private fun ColumnScope.PlatformImportBody(state: PlatformImportUi, actions: Mus
                     provider = state.provider,
                     index = index,
                     count = shown.size,
-                    enabled = applying == null && !bound,
+                    enabled = canImport && !bound,
+                    onView = {
+                        actions.dismissPlatformImport()
+                        actions.openPlaylist(playlist.copy(source = state.provider))
+                    },
                     tv = tv,
                     modifier = if (playlist.id == defaultFocusId) Modifier.focusRequester(defaultFocus) else Modifier,
                     onToggle = {
@@ -268,7 +280,7 @@ private fun ColumnScope.PlatformImportBody(state: PlatformImportUi, actions: Mus
         onClick = {
             if (allBound) actions.dismissPlatformImport() else actions.applyPlatformImport(chosen.map { it.id })
         },
-        enabled = allBound || (applying == null && chosen.isNotEmpty()),
+        enabled = allBound || (canImport && chosen.isNotEmpty()),
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 12.dp)
@@ -315,6 +327,7 @@ private fun PlatformImportRow(
     enabled: Boolean,
     tv: Boolean,
     modifier: Modifier = Modifier,
+    onView: () -> Unit,
     onToggle: () -> Unit,
 ) {
     TvFocusFill { fill ->
@@ -415,6 +428,13 @@ private fun PlatformImportRow(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+            }
+            TextButton(
+                onClick = onView,
+                enabled = !dimmed,
+                modifier = Modifier.align(Alignment.CenterVertically).tvFocusRing(CircleShape),
+            ) {
+                Text("查看", Modifier.semantics { contentDescription = "查看${playlist.name}的歌曲" })
             }
         }
     }

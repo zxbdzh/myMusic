@@ -266,6 +266,7 @@ fun MyMusicApp(model: MusicViewModel) {
     var startRoute by rememberSaveable { mutableStateOf(model.startupRoute) }
     var selectedTab by rememberSaveable { mutableStateOf(startRoute) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var queueTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
     // 列表左右滑：收藏 / 下载状态包成 State 交给滑开的那一行自己读，平时列表不跟着下载进度重组
     val downloadsState = model.downloads.collectAsState()
@@ -902,8 +903,12 @@ fun MyMusicApp(model: MusicViewModel) {
         if (queueOpen) {
             PlayerTheme {
                 if (state.current?.source == "fanqie") com.github.mytv.music.listening.ChapterDialog(state, actions) { queueOpen = false }
-                else QueueSheet(state, actions, onDismiss = { queueOpen = false })
+                else QueueSheet(state, actions, onDismiss = { queueOpen = false; queueTarget = null }, targetKey = queueTarget)
             }
+        }
+        QueueRequestSheet(state, model) { key ->
+            queueTarget = key
+            queueOpen = true
         }
         if (timerOpen) {
             PlayerTheme { SleepTimerSheet(state, sleep, actions, onDismiss = { timerOpen = false }) }

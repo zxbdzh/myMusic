@@ -49,6 +49,7 @@ import com.github.mytv.music.playback.EqPresets
 import com.github.mytv.music.playback.EqualizerAvailability
 import com.github.mytv.music.playback.EqualizerUiState
 import com.github.mytv.music.playback.PlaybackSpeed
+import com.github.mytv.music.listening.isChapter
 import com.github.mytv.music.playback.PlayerVolumeState
 import com.github.mytv.music.playback.karaoke.KaraokePrefs
 import com.github.mytv.music.playback.karaoke.KaraokeSettings
@@ -449,9 +450,10 @@ private fun CatalogBuilder.playback(state: PanelSettingsState) {
         read = { it.ui.playerVolume.toDouble() },
     ) { actions.setPlayerVolume(it.roundToInt()) }
     group = "播放速度"
+    val speeds = PlaybackSpeed.options(state.ui.current?.isChapter == true)
     choice(
-        "playback.speed", "播放速度", PlaybackSpeed.OPTIONS, { PlaybackSpeed.label(it) }, { PlaybackSpeed.label(it) },
-        read = { s -> PlaybackSpeed.OPTIONS.firstOrNull { abs(it - s.ui.playbackSpeed) < 0.001f } },
+        "playback.speed", "播放速度", speeds, { PlaybackSpeed.label(it) }, { PlaybackSpeed.label(it) },
+        read = { s -> speeds.firstOrNull { abs(it - s.ui.playbackSpeed) < 0.001f } },
     ) { actions.setPlaybackSpeed(it) }
     group = "音频输出"
     choice(

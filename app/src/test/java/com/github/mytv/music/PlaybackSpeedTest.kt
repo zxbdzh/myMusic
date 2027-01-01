@@ -5,6 +5,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlaybackSpeedTest {
+    @Test fun listeningKeepsMusicOptionsAndAddsThreeSpeeds() {
+        val music = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val extra = listOf(1.75f, 2.5f, 3f)
+        assertEquals(music, PlaybackSpeed.options(false))
+        assertEquals((music + extra).sorted(), PlaybackSpeed.options(true))
+        assertEquals(listOf("1.75×", "2.5×", "3×"), extra.map(PlaybackSpeed::label))
+        for (speed in PlaybackSpeed.options(true)) {
+            assertEquals(speed, PlaybackSpeed.normalize(speed, listening = true), 0f)
+        }
+        assertEquals(1f, PlaybackSpeed.normalize(Float.NaN, listening = true), 0f)
+        assertEquals(3f, PlaybackSpeed.normalize(4f, listening = true), 0f)
+    }
+
     @Test
     fun normalizeSnapsToNearestOption() {
         assertEquals(1f, PlaybackSpeed.normalize(0.9f), 0f)

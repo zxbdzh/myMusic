@@ -148,7 +148,7 @@ class ComposePerformanceBehaviorTest {
             TestTheme {
                 TrackActionsSheet(
                     Song(id = "sample", name = "test song", source = "test"), false, playlists,
-                    onToggleFavorite = {}, onPlayNext = {}, onDownload = {}, onAddToPlaylist = { selected = it },
+                    onToggleFavorite = {}, onPlayNext = {}, onAddToQueue = {}, onDownload = {}, onAddToPlaylist = { selected = it },
                     onOpenSource = null, onRemoveFromPlaylist = null, onDismiss = { dismissed = true },
                 )
             }
@@ -205,7 +205,7 @@ class ComposePerformanceBehaviorTest {
             TestTheme {
                 TrackActionsSheet(
                     Song(id = "sample", name = "Test song", source = "test"), false, emptyList(),
-                    onToggleFavorite = {}, onPlayNext = { scheduled = true }, onDownload = {},
+                    onToggleFavorite = {}, onPlayNext = { scheduled = true }, onAddToQueue = {}, onDownload = {},
                     onAddToPlaylist = {}, onOpenSource = null, onRemoveFromPlaylist = null,
                     onDismiss = { dismissed = true },
                 )

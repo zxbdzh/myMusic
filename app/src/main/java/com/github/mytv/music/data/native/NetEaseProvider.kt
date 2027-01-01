@@ -14,6 +14,7 @@ import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.data.QRCheckResult
 import com.github.mytv.music.data.QRCreateResult
 import com.github.mytv.music.data.QRSession
+import com.github.mytv.music.data.ArtistCredit
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.normalizePublishTime
@@ -1381,6 +1382,7 @@ open class NetEaseProvider internal constructor(
                 id = item.id.toString(),
                 name = item.name,
                 artist = item.ar.joinToString("、") { it.name },
+                artistCredits = item.ar.map { ArtistCredit(it.name, it.id.toString()) },
                 album = item.al.name,
                 duration = item.dt / 1000,
                 source = "netease",
@@ -1517,6 +1519,7 @@ open class NetEaseProvider internal constructor(
             id = item.id.toString(),
             name = item.name,
             artist = item.ar.joinToString("、") { it.name },
+            artistCredits = item.ar.map { ArtistCredit(it.name, it.id.toString()) },
             album = item.al.name,
             duration = duration,
             size = size,

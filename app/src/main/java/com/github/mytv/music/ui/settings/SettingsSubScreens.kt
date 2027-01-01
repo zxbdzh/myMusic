@@ -172,6 +172,7 @@ import com.github.mytv.music.data.lx.LxSources
 import com.github.mytv.music.data.playreport.PlayReportHub
 import com.github.mytv.music.playback.AutomixPlanner
 import com.github.mytv.music.playback.PlaybackSpeed
+import com.github.mytv.music.listening.isChapter
 import com.github.mytv.music.playback.PlayerVolumeState
 import com.github.mytv.music.overlay.PlaybackIslandService
 import com.github.mytv.music.overlay.PlaybackIslandSupport
@@ -859,12 +860,13 @@ internal fun PlaybackSettingsScreen(
         }
         item(key = "speedHead", contentType = "sectionHeader") { SectionLabel("播放速度") }
         item(key = "speed", contentType = "toggleGroup") {
+            val listening = state.current?.isChapter == true
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PlaybackSpeed.OPTIONS.forEach { speed ->
+                    PlaybackSpeed.options(listening).forEach { speed ->
                         MusicChip(
                             PlaybackSpeed.label(speed),
                             state.playbackSpeed == speed,
@@ -872,7 +874,8 @@ internal fun PlaybackSettingsScreen(
                         ) { actions.setPlaybackSpeed(speed) }
                     }
                 }
-                SettingsNote("所有歌曲都按这个速度播放，声音不变调；切歌后保持。播放页的更多菜单和电视控制条也能直接改。")
+                SettingsNote(if (listening) "当前账号会记住听书倍速，切回音乐时恢复音乐原来的速度。"
+                    else "所有歌曲都按这个速度播放，声音不变调；切歌后保持。播放页的更多菜单和电视控制条也能直接改。")
             }
         }
         item(key = "audioOutHead", contentType = "sectionHeader") { SectionLabel("音频输出") }
@@ -1907,7 +1910,7 @@ private fun AccountRow(
                         }
                         AppDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, restoreFocus = triggerFocus) {
                             DropdownMenuItem(
-                                text = { Text("导入我的歌单…") },
+                                text = { Text("查看或导入我的歌单…") },
                                 onClick = {
                                     menuOpen = false
                                     onImport()

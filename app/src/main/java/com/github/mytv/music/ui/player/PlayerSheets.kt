@@ -124,7 +124,7 @@ fun formatClock(ms: Long): String {
 }
 
 @Composable
-fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit) {
+fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit, targetKey: String? = null) {
     val currentIndex = state.queue.indexOfFirst { it.key == state.current?.key }
     val queueKeys = remember(state.queue) { distinctKeys(state.queue) { it.key } }
     val tv = LocalAppWindow.current.isTv
@@ -135,9 +135,15 @@ fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit
     var pendingEditFocus by remember { mutableStateOf<String?>(null) }
     val reduceMotion = LocalAppearance.current.reduceMotion || rememberSystemAnimationsOff()
     val providerNames = remember(state.providers) { state.providers.associate { it.id to it.name } }
+    val target = remember(state.queue, targetKey) { if (targetKey == null) -1 else state.queue.indexOfFirst { it.key == targetKey } }
+    val focusIndex = if (target >= 0) target else currentIndex
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (currentIndex - 1).coerceAtLeast(0))
+    LaunchedEffect(targetKey) {
+        // 正在播放的歌后面有一行过渡设置，它不占歌曲序号。
+        if (target >= 0) list.scrollToItem(target + if (currentIndex in 0 until target && !editing) 1 else 0)
+    }
     val currentFocus = remember { FocusRequester() }
-    if (!editing && currentIndex >= 0) TvDefaultFocus(currentFocus, editing)
+    if (!editing && focusIndex >= 0) TvDefaultFocus(currentFocus, targetKey)
     LaunchedEffect(editing) {
         if (!editing) return@LaunchedEffect
         delay(350)
@@ -206,7 +212,11 @@ fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit
     AdaptiveSheet(
         onDismiss = onDismiss,
         title = "播放队列",
-        subtitle = if (state.queue.isEmpty()) "队列是空的" else "${state.queue.size} 首 · 正在播放第 ${currentIndex + 1} 首",
+        subtitle = when {
+            state.queue.isEmpty() -> "队列是空的"
+            state.shuffle -> "${state.queue.size} 首 · 随机播放 · 按列表顺序显示"
+            else -> "${state.queue.size} 首 · 正在播放第 ${currentIndex + 1} 首"
+        },
     ) {
         if (tv && editing) {
             Row(
@@ -316,6 +326,7 @@ fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit
                 listOf(provider, mode).filter { it.isNotBlank() }.joinToString(" · ")
             }
             val subtitle = listOfNotNull(
+                if (!editing && index == target) "已定位" else null,
                 recommendedBy?.let { "推荐：$it" },
                 (if (local != null) localSubtitle(song, local) else song.displayArtist).takeIf { it.isNotBlank() },
             ).joinToString(" · ")
@@ -370,7 +381,7 @@ fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit
                 SongRow(
                     title = song.title,
                     subtitle = subtitle,
-                    modifier = rowModifier.then(if (playing) Modifier.focusRequester(currentFocus) else Modifier),
+                    modifier = rowModifier.then(if (index == focusIndex) Modifier.focusRequester(currentFocus) else Modifier),
                     cover = song.cover,
                     index = if (showMix && index > currentIndex) index + 1 else index,
                     count = rowCount,

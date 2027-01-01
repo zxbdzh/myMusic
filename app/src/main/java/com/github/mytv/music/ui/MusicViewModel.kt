@@ -512,6 +512,7 @@ data class MusicUiState(
     val lyrics: String = "",
     /** [lyrics] 是哪首歌（Song.key）的；切歌后新歌词取回来之前还是上一首的，和 current 对不上就是还在取。 */
     val lyricsKey: String = "",
+    val lyricVersion: String = "",
     val playerOpen: Boolean = false,
     /** 队列海报墙开着；播放页可以盖在它上面，关掉播放页回到墙。 */
     val posterOpen: Boolean = false,
@@ -6527,7 +6528,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (origin?.kind == "local") viewModelScope.launch { app.settings.libraryPlaylistPlayed(origin.key) }
         if (toneLyrics == null) loadLyrics(resolvedSong) else {
             lyricsJob?.cancel()
-            base.update { it.copy(lyricsKey = resolvedSong.key, lyrics = toneLyrics) }
+            base.update { it.copy(lyricsKey = resolvedSong.key, lyrics = toneLyrics, lyricVersion = "") }
         }
         return true
     }
@@ -7881,7 +7882,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         base.value = base.value.copy(
             current = null, currentTrack = null, currentSource = null, duration = 0,
             queue = emptyList(), canonicalQueue = emptyList(), queueId = base.value.queueId + 1,
-            playbackOrigin = null, playbackNotice = "", lyrics = "", lyricsKey = "",
+            playbackOrigin = null, playbackNotice = "", lyrics = "", lyricsKey = "", lyricVersion = "",
             playerOpen = false, posterOpen = false,
         )
     }
@@ -7975,7 +7976,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsJob: Job? = null
 
     /** 取回来的一首歌词，和顺手补到的封面（公共兜底给的；没有就是空串）。 */
-    private class FetchedLyrics(val lyrics: String, val cover: String)
+    private class FetchedLyrics(val lyrics: String, val cover: String = "", val version: String = "")
+
+    internal fun lyricSources() = enabledProviders().filter { it.lyrics }.bySourceOrder()
+
+    internal suspend fun findLyrics(source: String, field: LyricField, query: String, group: Playlist?) =
+        requireNotNull(NativeProviders.get(source)).findLyrics(cookieFor(source), field, query, group)
+
+    internal suspend fun previewLyrics(source: String, candidate: Song) =
+        requireNotNull(NativeProviders.get(source)).previewLyrics(cookieFor(source), candidate, settingsState.value.lyricText)
+
+    internal suspend fun changeLyrics(song: Song, choice: LyricChoice?, clearWithoutLyrics: Boolean = false): Boolean {
+        check(base.value.current?.key == song.key && !song.isChapter)
+        val parsed = confirmedLyrics(choice, clearWithoutLyrics) { defaultLyrics(song, restoring = true).lyrics }
+            ?: return false
+        val span = withContext(Dispatchers.Default) { LyricPipeline.sungSpan(parsed.lines) }
+        check(base.value.current?.key == song.key)
+        // 落盘后即使面板已关闭，也要淘汰旧预取。切歌后不能把结果写到新曲上。
+        withContext(NonCancellable) {
+            app.database.dao().saveLyricChoice(song, choice)
+            if (lyricsPrefetch?.first == song.key) {
+                lyricsPrefetch?.second?.cancel()
+                lyricsPrefetch = null
+            }
+            CrossfadeLyrics.put(song.key, span)
+            if (base.value.current?.key == song.key) {
+                lyricsJob?.cancel()
+                base.update { it.copy(lyricsKey = song.key, lyrics = parsed.raw, lyricVersion = choice?.label.orEmpty()) }
+            }
+        }
+        return true
+    }
 
     private fun loadLyrics(song: Song) {
         // 快速切歌时上一首的请求可能比新歌晚返回，只保留最新一次
@@ -7984,7 +8015,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // 预取那次没取到（多半是网络一时不通）就当没有，现取一次
         val prefetched = lyricsPrefetch?.takeIf { it.first == song.key }?.second
         lyricsJob = viewModelScope.launch {
-            val fetched = prefetched?.let { awaitPrefetched(it) }?.takeIf { it.lyrics.isNotBlank() } ?: fetchLyrics(song)
+            val fetched = prefetched?.let { awaitPrefetched(it) }
+                ?.takeIf { it.lyrics.isNotBlank() || it.version.isNotEmpty() } ?: fetchLyrics(song)
             // 预取命中时上面不挂起：让出一下，等这次换歌的 onEvents 把 current 换成这首再读
             yield()
             if (!isActive) return@launch
@@ -8008,6 +8040,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 queue = if (cover.isBlank()) state.queue else state.queue.map { if (it.key == song.key) it.copy(cover = cover) else it },
                 lyrics = finalLyrics,
                 lyricsKey = song.key,
+                lyricVersion = fetched.version,
             )
         }
     }
@@ -8037,6 +8070,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun fetchLyrics(song: Song): FetchedLyrics {
         if (song.isChapter) return FetchedLyrics(ignoreFailure { fanqie.lyrics("", song) }.orEmpty(), "")
+        val choice = ignoreFailure { app.database.dao().lyricChoice(song) }
+        val result = if (choice != null) FetchedLyrics(choice.raw, version = choice.label) else defaultLyrics(song)
+        val span = withContext(Dispatchers.Default) { LyricPipeline.sungSpan(LyricsParser.parse(result.lyrics).lines) }
+        CrossfadeLyrics.put(song.key, span)
+        return result
+    }
+
+    private suspend fun defaultLyrics(song: Song, restoring: Boolean = false): FetchedLyrics {
         // 下载的歌把歌词存成了同名 .lrc：先从本机读，断网也能出词
         val downloadFile = if (song.source == LOCAL_SOURCE) null else downloadFilePath(song)
         val savedLyrics = downloadFile?.let { withContext(Dispatchers.IO) { LocalLrc.readSidecar(it) } }
@@ -8052,7 +8093,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             ""
         }
-        val needCover = song.cover.isBlank()
+        val needCover = !restoring && song.cover.isBlank()
         val fallback = if (settingsState.value.metadataFallback && (nativeLyrics.isBlank() || needCover)) {
             CommunityMetadata.fetch(song, needLyrics = nativeLyrics.isBlank(), needCover = needCover)
         } else {
@@ -8060,11 +8101,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         val finalLyrics = nativeLyrics.ifBlank { fallback?.lyrics.orEmpty() }
         // 在线播这首下载歌时顺手把歌词补存下来，老下载不用重下也能离线看词
-        if (downloadFile != null && savedLyrics == null && finalLyrics.isNotBlank()) {
-            withContext(Dispatchers.IO) { LocalLrc.writeSidecar(downloadFile, finalLyrics) }
+        if (!restoring && downloadFile != null && savedLyrics == null && finalLyrics.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                // 读不出的原文件或请求期间新放入的歌词也不能覆盖。
+                val siblings = downloadFile.parentFile?.list() ?: return@withContext
+                if (LocalLrc.findSidecar(downloadFile.name, siblings.toList()) == null) {
+                    LocalLrc.writeSidecar(downloadFile, finalLyrics)
+                }
+            }
         }
-        val span = withContext(Dispatchers.Default) { LyricPipeline.sungSpan(LyricsParser.parse(finalLyrics).lines) }
-        CrossfadeLyrics.put(song.key, span)
         return FetchedLyrics(finalLyrics, fallback?.cover.orEmpty())
     }
 

@@ -83,16 +83,15 @@ class AppleTokenScrapeTest {
         assertEquals("assets/index~cc245af156.js", first)
     }
 
-    // 真实的 developer token（2026-11 实测）：iat 1792780534 / exp 1798828534，约 70 天有效
-    private val realToken =
-        "eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiIsImtpZCI6IldlYlBsYXlLaWQifQ." +
-            "eyJpc3MiOiJBTVBXZWJQbGF5IiwiaWF0IjoxNzkyNzgwNTM0LCJleHAiOjE3OTg4Mjg1MzQs" +
-            "InJvb3RfaHR0cHNfb3JpZ2luIjpbImFwcGxlLmNvbSJdfQ.sig"
-
     @Test
-    fun realTokenIsNotExpired() {
-        // 1798828534 = 2027-01 前后，只要没过那天就算有效
-        assertTrue(!AppleTokenCache.isExpired(realToken))
+    fun tokenExpiresExactlyOneDayBeforeExpiry() {
+        // 沿用原样本的过期时间，只构造解析 exp 所需的数据。
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"exp":1798828534}""".toByteArray())
+        val token = "test.$payload.sig"
+        val cutoffMs = 1_798_828_534_000L - 86_400_000L
+        assertTrue(!AppleTokenCache.isExpired(token, nowMs = cutoffMs - 1))
+        assertTrue(AppleTokenCache.isExpired(token, nowMs = cutoffMs))
     }
 
     @Test

@@ -206,6 +206,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * 避免把同一条信令一层层穿过三套播放器布局。
  */
 internal val LocalShareLyricsRequest = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+private val LocalChangeLyrics = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 fun PlayerScreen(
@@ -250,15 +251,19 @@ fun PlayerScreen(
     var speedOpen by remember { mutableStateOf(false) }
     // 歌曲评论：更多菜单和遥控器长按左键共用，切歌后自动关掉上一首的面板
     var commentsOpen by remember(song.key) { mutableStateOf(false) }
+    var changeLyricsOpen by remember(song.key) { mutableStateOf(false) }
+    val changeLyrics: (() -> Unit)? = if (!song.isLive && song.source.isNotBlank() && song.id.isNotBlank()) {
+        { changeLyricsOpen = true }
+    } else null
     // 切歌即关闭上一首的核对面板，旧行和撤销按钮不能用于下一首。
     var playlistSong by remember(song.playlistKey) { mutableStateOf<Song?>(null) }
     // 歌词分享：全屏歌词长按任意一句进选句层，再进分享页；会话是长按那一刻的快照。
     // 电视没有长按手势，入口放在控制条的「分享歌词」；分享页里电视只保留听歌链接。
-    val shareAllowed = true
+    val shareAllowed = state.lyricsKey == song.key && state.lyrics.isNotBlank()
     var share by remember { mutableStateOf<ShareSession?>(null) }
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
-    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen
+    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen || changeLyricsOpen
     val idle = rememberIdleState(
         holdAwake = overlayOpen || tabletop,
         forceIdle = animationOpen && window.isTv,
@@ -406,6 +411,7 @@ fun PlayerScreen(
     val seedColor = LocalSeedColor.current
     // 长按和「更多 › 分享歌词」/电视控制条共用一个入口：都按当前句开局，选句层里再增减
     fun openShare(hit: Int? = null) {
+        if (!shareAllowed || lyricsLoading) return
         val lines = pickLines(lyrics.displayLines())
         if (lines.isEmpty()) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -525,6 +531,9 @@ fun PlayerScreen(
                 add(TvDockItem(Icons.Filled.HighQuality, "当前歌曲音质", it.open, action = TvDockAction.Quality))
             }
             add(TvDockItem(Icons.Filled.Timer, "歌词延迟", lyricOffsetEntry.open, action = TvDockAction.LyricOffset))
+            if (changeLyrics != null) {
+                add(TvDockItem(Icons.Filled.Lyrics, "更换歌词", changeLyrics, action = TvDockAction.LyricChoice))
+            }
             if (artist.isNotBlank()) {
                 add(TvDockItem(
                     Icons.Filled.Person,
@@ -645,10 +654,11 @@ fun PlayerScreen(
             LocalPlayerQuality provides qualityEntry,
             LocalPlayerComments provides commentsEntry,
             LocalPlayerLyricOffset provides lyricOffsetEntry,
+            LocalChangeLyrics provides changeLyrics,
             LocalPlayerSpeed provides speedEntry,
             LocalFloatingLyricsLocked provides state.floatingLyricsStyle.locked,
             LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed },
-            LocalShareLyricsRequest provides { openShare() },
+            LocalShareLyricsRequest provides if (shareAllowed) ({ openShare() }) else null,
             LocalStageBackdrop provides stageBackdrop,
             LocalStageLatent provides latentReport,
         ) {
@@ -842,6 +852,9 @@ fun PlayerScreen(
         if (state.rhythmDebug && rhythmDebugAvailable()) {
             RhythmDebugOverlay(pulse, state.rhythmOffsetMs, Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp))
         }
+    }
+    if (changeLyricsOpen) {
+        LyricChoiceSheet(song, state.lyricVersion.takeIf { lyricsReady }, actions.model) { changeLyricsOpen = false }
     }
     if (lyricOffsetOpen) {
         LyricOffsetDialog(lyricOffsetMs, adjustLyricOffset) { lyricOffsetOpen = false }
@@ -1048,6 +1061,7 @@ internal fun MoreMenu(
     val quality = LocalPlayerQuality.current
     val comments = LocalPlayerComments.current
     val lyricOffset = LocalPlayerLyricOffset.current
+    val changeLyrics = LocalChangeLyrics.current
     val speedEntry = LocalPlayerSpeed.current
     // 开桌面歌词要先有悬浮窗权限：没有就跳系统授权页，回来再开
     val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -1098,6 +1112,14 @@ internal fun MoreMenu(
                         )
                     },
                     onClick = { open = false; speedOpen = true },
+                    modifier = itemModifier,
+                )
+            }
+            if (changeLyrics != null) {
+                DropdownMenuItem(
+                    text = { Text("更换歌词") },
+                    leadingIcon = { Icon(Icons.Filled.Lyrics, null) },
+                    onClick = { open = false; changeLyrics() },
                     modifier = itemModifier,
                 )
             }

@@ -41,6 +41,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -64,13 +66,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.github.mytv.music.ui.components.Button
+import com.github.mytv.music.ui.components.TextButton
+import kotlinx.coroutines.CancellationException
 import com.github.mytv.music.ui.components.IconButton
 import com.github.mytv.music.ui.components.LocalAppWindow
+import com.github.mytv.music.ui.components.tvFocusRing
 import com.github.mytv.music.ui.components.AppSnackbarHost
 import com.github.mytv.music.ui.components.Posture
 import com.github.mytv.music.ui.player.playerFoldSplit
 import com.github.mytv.music.ui.player.rememberSystemAnimationsOff
 import com.github.mytv.music.ui.theme.LocalAppearance
+import com.github.mytv.music.ui.formatTime
 import com.github.mytv.music.ui.theme.liquidGlass
 import kotlinx.coroutines.launch
 
@@ -101,7 +107,7 @@ internal fun LyricPickLayer(
         Spacer(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.6f))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = if (session.fromFavorites) 1f else 0.92f))
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown().consume()
@@ -126,10 +132,32 @@ internal fun LyricPickLayer(
             val wide = widthDp >= 600
             val top = split?.let { with(density) { it.secondStart.toDp() } } ?: 0.dp
             val count = session.selected.size
+            var saving by remember(session) { mutableStateOf(false) }
             Column(Modifier.fillMaxSize().padding(top = top)) {
                 PickTopBar(
                     count = count,
-                    hintInBar = wide,
+                    hintInBar = widthDp >= 720,
+                    saving = saving,
+                    onSave = session.saveLyrics?.let { save ->
+                        {
+                            val selected = session.selected
+                            saving = true
+                            scope.launch {
+                                val result = try {
+                                    save(selected)
+                                    "已收藏 ${selected.size} 句 · 在「我的」查看"
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    "收藏失败，请核对账号或录音后重试"
+                                } finally {
+                                    saving = false
+                                }
+                                snackbar.currentSnackbarData?.dismiss()
+                                snackbar.showSnackbar(result)
+                            }
+                        }
+                    },
                     topPadding = if (layout == ShareLayout.TwoPane) 14.dp else 0.dp,
                     onClose = onClose,
                     onShare = onShare,
@@ -161,7 +189,10 @@ internal fun LyricPickLayer(
 }
 
 @Composable
-private fun PickTopBar(count: Int, hintInBar: Boolean, topPadding: Dp, onClose: () -> Unit, onShare: () -> Unit) {
+private fun PickTopBar(
+    count: Int, hintInBar: Boolean, topPadding: Dp, saving: Boolean, onSave: (() -> Unit)?,
+    onClose: () -> Unit, onShare: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().padding(top = topPadding).height(64.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -169,12 +200,15 @@ private fun PickTopBar(count: Int, hintInBar: Boolean, topPadding: Dp, onClose: 
         IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "退出选句", tint = MaterialTheme.colorScheme.onSurface) }
         Text(
             "已选 $count 句",
-            Modifier.padding(start = 4.dp),
+            Modifier.weight(1f).padding(start = 4.dp),
+            maxLines = 1,
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )
-        Spacer(Modifier.weight(1f))
         if (hintInBar) PickHint(Modifier.padding(end = 8.dp))
+        if (onSave != null) {
+            TextButton(onClick = onSave, enabled = count > 0 && !saving) { Text("收藏") }
+        }
         Button(onClick = onShare, enabled = count > 0, modifier = Modifier.padding(end = 8.dp)) {
             Icon(Icons.Filled.Share, null, Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
@@ -220,13 +254,13 @@ private fun PickList(
     ) {
         items(session.lines, key = { it.order }) { line ->
             val singing = session.synced && session.song.key == currentKey && line.source == active.value
-            PickRow(line, line.order in session.selected, singing) { onToggle(line.order) }
+            PickRow(line, line.order in session.selected, singing, session.fromFavorites) { onToggle(line.order) }
         }
     }
 }
 
 @Composable
-private fun PickRow(line: PickLine, selected: Boolean, singing: Boolean, onToggle: () -> Unit) {
+private fun PickRow(line: PickLine, selected: Boolean, singing: Boolean, showTime: Boolean, onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val reduceMotion = LocalAppearance.current.reduceMotion || rememberSystemAnimationsOff()
@@ -236,11 +270,12 @@ private fun PickRow(line: PickLine, selected: Boolean, singing: Boolean, onToggl
         if (reduceMotion) snap() else motion.fastEffectsSpec(),
         label = "pickBackground",
     )
-    val text = if (selected) scheme.onSecondaryContainer else scheme.onSurface.copy(alpha = 0.5f)
-    val sub = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant.copy(alpha = 0.6f)
+    val text = if (selected) scheme.onSecondaryContainer else scheme.onSurface
+    val sub = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant
     Row(
         Modifier
             .fillMaxWidth()
+            .tvFocusRing(RoundedCornerShape(corner), scale = 1.01f)
             .clip(RoundedCornerShape(corner))
             .background(background)
             .toggleable(selected, role = Role.Checkbox, onValueChange = { onToggle() })
@@ -285,6 +320,10 @@ private fun PickRow(line: PickLine, selected: Boolean, singing: Boolean, onToggl
             if (line.sub.isNotBlank()) {
                 Text(line.sub, Modifier.padding(top = 2.dp), fontSize = 13.5.sp, lineHeight = 18.sp, color = sub)
             }
+        }
+        // 用时间区分重复的副歌，制卡时保留纯歌词。
+        if (showTime && line.timeMs >= 0) {
+            Text(formatTime(line.timeMs), style = MaterialTheme.typography.labelMedium, color = sub)
         }
     }
 }

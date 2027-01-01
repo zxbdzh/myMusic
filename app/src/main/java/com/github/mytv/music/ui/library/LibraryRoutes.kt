@@ -52,6 +52,7 @@ fun NavGraphBuilder.libraryRoutes(app: AppNav) {
                 openPlaylist = { id -> app.navigate("localPlaylist/$id") },
                 openFavorites = { app.navigate("favorites") },
                 openHistory = { app.navigate("history") },
+                openSavedLyrics = { app.navigate("savedLyrics") },
                 openDownloads = { app.navigate("downloads") },
                 openCharts = { app.openTab("charts") },
                 openWelfare = { app.navigate("welfare") },
@@ -136,6 +137,10 @@ fun NavGraphBuilder.libraryRoutes(app: AppNav) {
             onBack = app::back,
             onBrowse = { app.openTab("charts") },
         )
+    }
+    composable("savedLyrics") {
+        val state by app.model.state.collectAsState()
+        SavedLyricsScreen(state, app.actions, app::back)
     }
     composable("history") {
         val state by app.model.state.collectAsState()

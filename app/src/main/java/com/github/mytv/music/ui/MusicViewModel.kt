@@ -512,6 +512,7 @@ data class MusicUiState(
     val lyrics: String = "",
     /** [lyrics] 是哪首歌（Song.key）的；切歌后新歌词取回来之前还是上一首的，和 current 对不上就是还在取。 */
     val lyricsKey: String = "",
+    val lyricsDownload: String? = null,
     val playerOpen: Boolean = false,
     /** 队列海报墙开着；播放页可以盖在它上面，关掉播放页回到墙。 */
     val posterOpen: Boolean = false,
@@ -803,6 +804,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 从单平台切到全音源前记住的页签；返回单平台时恢复。 */
     private var singleSourcePlaylistMode: PlaylistMode? = null
     private var playbackStartGeneration = 0L
+    private var lyricReplay: Pair<Int, String>? = null
+    internal val savedLyrics = SavedLyrics(app.database, app.settings, app.sync.webDavAccounts.info)
 
     private data class QualitySwitch(
         val player: MediaController,
@@ -6342,6 +6345,28 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { startTrack(track, queue, pinnedProvider, openPlayer, playbackOrigin, generation = generation) }
     }
 
+    internal fun lyricDownload(song: Song): String? {
+        val path = downloadFilePath(song) ?: return null
+        val records = downloads.value
+        if (records.none { it.path == path.path }) return null
+        return records.lyricDownload(song, path.path).orEmpty()
+    }
+
+    internal fun replayLyric(line: SavedLyric) {
+        val generation = beginPlaybackStart()
+        viewModelScope.launch {
+            try {
+                if (!savedLyrics.owns(line)) return@launch message("账号已变化，请重新选择")
+                val track = canonicalForSong(line.song)
+                startTrack(track, listOf(track), null, true, generation = generation, lyric = line)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (generation == playbackStartGeneration) message("无法重听这句歌词，请重试")
+            }
+        }
+    }
+
     /** 解析 [track] 并把整份队列装进播放器开播；装上了返回 true。 */
     private suspend fun startTrack(
         track: CanonicalTrack,
@@ -6356,6 +6381,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         positionMs: Long = 0,
         savedMode: SavedCursor? = null,
         changingTone: Boolean = false,
+        lyric: SavedLyric? = null,
     ): Boolean {
         val player = awaitController()
         restoreJob?.await()
@@ -6377,7 +6403,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         var startIndex = ordered.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         // 实际起播的那首：点中的这首全源失败时往后顺延，见下面的循环
         var target = track
-        var local = localFileFor(target)
+        var local = if (lyric == null || lyric.song.source == LOCAL_SOURCE || lyric.download != null) localFileFor(target) else null
+        if (lyric?.download != null && (local == null || lyricDownload(lyric.song.copy(url = local.second)) != lyric.download)) {
+            message("原下载录音已更换或移除，无法重听")
+            return false
+        }
         var playableTrack = target
         var ready: Resolution.Ready? = null
         var notice = ""
@@ -6386,7 +6416,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         var firstFailure: Pair<String, String>? = null
         while (local == null) {
             // 用户点名的平台只对点中的这首有效，顺延到后面的歌按正常换源规则走
-            val result = resolvePlayable(target, pinnedProvider.takeIf { target.id == track.id })
+            // 收藏句只对原录音有效，不能按歌名自动补配其他版本。
+            val result = if (lyric != null) {
+                if (lyric.song.source == LOCAL_SOURCE) {
+                    message("原录音不在本机，请先恢复文件")
+                    return false
+                }
+                AutoResolution(target, resolver.resolve(target, lyric.song.source, rejectPreview = true))
+            } else resolvePlayable(target, pinnedProvider.takeIf { target.id == track.id })
             // 不让解析较慢的旧点播覆盖后来选中的队列，或清空后重新起播。
             currentCoroutineContext().ensureActive()
             if (!canStart() || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return false
@@ -6394,6 +6431,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ready = result.resolution as? Resolution.Ready
             if (ready != null) break
             val reason = noSourceMessage(playableTrack, result.resolution)
+            if (lyric != null) {
+                message("原录音不可用：$reason")
+                return false
+            }
             val (firstReason, firstLink) = firstFailure
                 ?: (reason to (result.resolution as? Resolution.None)?.deepLink.orEmpty()).also { firstFailure = it }
             skipped++
@@ -6465,6 +6506,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             persistCursor()?.join()
             if (!canStart()) return false
         }
+        if (lyric != null) {
+            val at = lyric.position(lyricMemory(lyric.song.lyricRecording(lyric.download))?.offsetMs ?: 0L)
+            val owned = savedLyrics.owns(lyric)
+            if (!canStart()) return false
+            if (!owned || resolvedSong.key != lyric.song.key || at == null) {
+                message("账号、录音或句首位置已变化，无法重听")
+                return false
+            }
+            offset = at
+        }
         if (aggregate == null) stopAggregateListen()
         aggregateActiveFeed = aggregate
         aggregate?.let {
@@ -6496,6 +6547,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         player.prepare()
         if (shouldPlay) player.play() else player.pause()
         val requestId = base.value.queueId + 1
+        lyricReplay = lyric?.let { requestId to it.song.key }
         base.value = base.value.copy(
             queue = queueSongs,
             canonicalQueue = canonicalQueue,
@@ -6519,7 +6571,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             listeningSync.refresh(again = true)
         }
-        verifyQueueApplied(player, requestId)
+        verifyQueueApplied(player, requestId, lyricStart = offset.takeIf { lyric != null })
         rememberCanonical(playableTrack)
         // 起播的取流限时只约束播放器准备，历史写盘随后独立完成。
         if (aggregate == null) remember("history", historySong(resolvedSong))
@@ -6536,7 +6588,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * MediaController 的命令要经会话转给播放器，会话正好在换播放器（交叉淡化换主）或刚重连时会被顶掉：
      * 界面已经换了歌，播放器却还是上一份队列，听感就是「点了没切」。装上以后核对一次，对不上补装一遍。
      */
-    private fun verifyQueueApplied(player: MediaController, requestId: Int, retried: Boolean = false) {
+    private fun verifyQueueApplied(player: MediaController, requestId: Int, retried: Boolean = false, lyricStart: Long? = null) {
         viewModelScope.launch {
             fun stillCurrent() = controller === player && base.value.queueId == requestId
             fun applied(): Boolean {
@@ -6557,7 +6609,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (retried) return@launch
             val index = queue.indexOfFirst { it.key == currentKey }.coerceAtLeast(0)
-            player.setMediaItems(queue.map(::mediaItem), index, if (queue[index].isChapter) _position.value else 0)
+            player.setMediaItems(queue.map(::mediaItem), index, lyricStart ?: if (queue[index].isChapter) _position.value else 0)
             player.prepare()
             if (!queue[index].isChapter) player.play()
             verifyQueueApplied(player, requestId, retried = true)
@@ -7982,7 +8034,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         lyricsJob?.cancel()
         // 自动接歌预载下一首时已经取过：换页点上直接有，第一句不会已经过去。
         // 预取那次没取到（多半是网络一时不通）就当没有，现取一次
-        val prefetched = lyricsPrefetch?.takeIf { it.first == song.key }?.second
+        val download = lyricDownload(song)
+        val prefetched = lyricsPrefetch?.takeIf { it.first == song.lyricRecording(download) }?.second
         lyricsJob = viewModelScope.launch {
             val fetched = prefetched?.let { awaitPrefetched(it) }?.takeIf { it.lyrics.isNotBlank() } ?: fetchLyrics(song)
             // 预取命中时上面不挂起：让出一下，等这次换歌的 onEvents 把 current 换成这首再读
@@ -7991,7 +8044,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // 请求完成后再读 base：先取 base.value 再挂起会把请求期间更新的当前歌曲、播放状态写回旧值
             val state = base.value
             val currentSong = state.current ?: return@launch
-            if (currentSong.key != song.key) return@launch
+            if (currentSong.key != song.key || lyricDownload(currentSong) != download) return@launch
             val finalLyrics = fetched.lyrics
             val cover = fetched.cover
             val current = if (cover.isNotBlank()) currentSong.copy(cover = cover) else currentSong
@@ -8008,6 +8061,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 queue = if (cover.isBlank()) state.queue else state.queue.map { if (it.key == song.key) it.copy(cover = cover) else it },
                 lyrics = finalLyrics,
                 lyricsKey = song.key,
+                lyricsDownload = download,
             )
         }
     }
@@ -8027,8 +8081,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 唱词时间也随之登记给播放服务，换页点按两首的歌词挑。
      */
     private fun prefetchLyrics(song: Song) {
-        if (song.key.isBlank() || lyricsPrefetch?.first == song.key) return
-        lyricsPrefetch = song.key to viewModelScope.async { fetchLyrics(song) }
+        val recording = song.lyricRecording(lyricDownload(song))
+        if (song.key.isBlank() || lyricsPrefetch?.first == recording) return
+        lyricsPrefetch = recording to viewModelScope.async { fetchLyrics(song) }
     }
 
     /**
@@ -9097,6 +9152,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     "${error.message?.take(160)} ← ${error.cause?.javaClass?.simpleName}: ${error.cause?.message?.take(120)}",
             )
             if (handleQualityPlaybackError()) return
+            if (lyricReplay == (base.value.queueId to base.value.queue.getOrNull(errorIndex)?.key)) {
+                controller?.pause()
+                base.update { it.copy(playbackNotice = "原录音播放中断，请重试") }
+                return
+            }
             if (failoverInProgress) return
             resetQualitySession()
             val index = controller?.currentMediaItemIndex ?: return
@@ -10163,7 +10223,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         rememberCanonical(found.track)
         remember("history", historySong(resumedSong))
-        if (base.value.lyricsKey != resumedSong.key) loadLyrics(resumedSong)
+        if (base.value.lyricsKey != resumedSong.key || base.value.lyricsDownload != lyricDownload(resumedSong)) loadLyrics(resumedSong)
         return MediaSession.MediaItemsWithStartPosition(
             queue.map(::mediaItem),
             found.index,

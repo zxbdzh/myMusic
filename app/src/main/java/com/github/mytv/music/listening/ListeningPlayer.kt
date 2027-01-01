@@ -77,7 +77,8 @@ internal fun ListeningPlayer(
     LaunchedEffect(tv, sheetOpen, panel) { if (tv && !sheetOpen && panel.isEmpty()) focus.requestFocusWithRetry() }
     when (panel) {
         "reviews" -> ReviewDialog(model, song.albumId) { panel = "" }
-        "speed" -> PlaybackSpeedDialog(PlayerSpeedEntry(state.playbackSpeed) { actions.setPlaybackSpeed(it) }) { panel = "" }
+        "speed" -> PlaybackSpeedDialog(PlayerSpeedEntry(state.playbackSpeed) { actions.setPlaybackSpeed(it) },
+            description = "听书和音乐分别记忆倍速。开启听书同步后，同一账号沿用上次手动选择的倍速。") { panel = "" }
         "tone" -> AppAlertDialog(onDismissRequest = { panel = "" }, title = { Text("本书音色") },
             confirmButton = { TextButton({ panel = "" }, Modifier.tvFocusRing()) { Text("关闭") } },
             text = {

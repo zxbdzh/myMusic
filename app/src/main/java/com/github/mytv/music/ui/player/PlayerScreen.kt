@@ -985,7 +985,11 @@ internal val LocalFloatingLyricsLocked = androidx.compose.runtime.staticComposit
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit) {
+internal fun PlaybackSpeedDialog(
+    entry: PlayerSpeedEntry,
+    description: String = "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
+    onDismiss: () -> Unit,
+) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("播放速度") },
@@ -1004,7 +1008,7 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit)
                     }
                 }
                 Text(
-                    "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
+                    description,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

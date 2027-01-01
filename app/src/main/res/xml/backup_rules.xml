@@ -3,6 +3,8 @@
     <exclude domain="sharedpref" path="mymusic_secrets.xml" />
     <exclude domain="sharedpref" path="subsonic_security.xml" />
     <exclude domain="sharedpref" path="fanqie-session.xml" />
+    <!-- WebDAV 文件以本机设备号命名，恢复到另一台设备后必须重新分配。 -->
+    <exclude domain="sharedpref" path="listening-sync.xml" />
     <exclude domain="sharedpref" path="mymusic_harness.xml" />
     <exclude domain="sharedpref" path="mymusic_harness_sessions.xml" />
     <exclude domain="sharedpref" path="mymusic_harness_browse.xml" />

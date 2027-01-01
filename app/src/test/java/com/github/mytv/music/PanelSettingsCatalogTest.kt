@@ -4,6 +4,8 @@ import com.github.mytv.music.aggregate.AggregationSettings
 import com.github.mytv.music.data.CrossfadeMode
 import com.github.mytv.music.data.LyricsBackgroundMode
 import com.github.mytv.music.data.ProviderInfo
+import com.github.mytv.music.data.Song
+import com.github.mytv.music.listening.FANQIE
 import com.github.mytv.music.data.SyncAccountEntity
 import com.github.mytv.music.data.sync.PanelOption
 import com.github.mytv.music.data.sync.PanelSetting
@@ -191,6 +193,19 @@ class PanelSettingsCatalogTest {
         val unlinked = state(sync = SyncUiState())
         assertFalse("没连同步没有自动同步开关", visible("sync.autoSync", unlinked))
         assertFalse("转写要 Android 10", visible("player.traditional", state(sdk = 28)))
+    }
+
+    @Test
+    fun chapterSpeedReadsBackOnPhoneAndTv() {
+        for (tv in listOf(false, true)) {
+            for ((speed, label) in mapOf(1.75f to "1.75×", 2.5f to "2.5×", 3f to "3×")) {
+                val current = state(ui = MusicUiState(current = Song(source = FANQIE), playbackSpeed = speed), tv = tv)
+                val item = panelSettingsCatalog(current)["playback.speed"]!!
+                val value = item.read(current)
+                assertEquals(JsonPrimitive(label), value)
+                assertEquals(value, item.normalize(value))
+            }
+        }
     }
 
     @Test

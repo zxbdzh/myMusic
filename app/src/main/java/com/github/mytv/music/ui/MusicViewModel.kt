@@ -468,7 +468,7 @@ data class MusicUiState(
     val volumeNormalization: Boolean = false,
     /** 播放器音量（0..100），独立于系统音量；100 等于不改动，见 [setPlayerVolume]。 */
     val playerVolume: Int = 100,
-    /** 播放倍速（0.5–2，1 是原速），见 [setPlaybackSpeed]。 */
+    /** 当前队列的倍速，音乐和听书分别保存，见 [setPlaybackSpeed]。 */
     val playbackSpeed: Float = PlaybackSpeed.DEFAULT,
     /** 独占播放：是否申请系统音频焦点，见 [AppSettings.exclusivePlayback]。 */
     val exclusivePlayback: Boolean = true,
@@ -6492,7 +6492,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             player.repeatMode = if (isBook) Player.REPEAT_MODE_OFF else savedMode?.repeatMode?.toPlayerRepeatMode() ?: Player.REPEAT_MODE_OFF
         }
         player.setMediaItems(queueSongs.map(::mediaItem), startIndex, offset)
-        if (wasBook || isBook) player.setPlaybackSpeed(if (isBook) listeningHistory.speed else settingsState.value.playbackSpeed)
+        val speed = speedFor(resolvedSong)
+        // 换账号会先清空队列，此时上一章的倍速仍可能留在播放器上。
+        if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
         player.prepare()
         if (shouldPlay) player.play() else player.pause()
         val requestId = base.value.queueId + 1
@@ -6502,7 +6504,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             queueId = requestId,
             playbackOrigin = origin,
             current = resolvedSong,
-            playbackSpeed = if (isBook) listeningHistory.speed else settingsState.value.playbackSpeed,
+            playbackSpeed = speed,
             shuffle = player.shuffleModeEnabled,
             repeat = player.repeatMode.toRepeatMode(),
             currentTrack = playableTrack,
@@ -9897,7 +9899,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 duration = saved.cursor.durationMs.takeIf { duration -> duration > 0 } ?: current.duration * 1000L,
                 playing = false,
                 shuffle = saved.cursor.shuffle,
-                playbackSpeed = if (current.isChapter) listeningHistory.speed else settingsState.value.playbackSpeed,
+                playbackSpeed = speedFor(current),
                 repeat = saved.cursor.repeatMode,
             )
         }
@@ -10042,7 +10044,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ?: return false
         if (player.mediaItemCount > 0) return true
         player.setMediaItems(items.mediaItems, items.startIndex, items.startPositionMs)
-        if (saved.current.isChapter) player.setPlaybackSpeed(listeningHistory.speed)
+        player.setPlaybackSpeed(speedFor(saved.current))
         // 休眠期间用户可能翻过随机 / 循环：以界面状态为准，装好队列后应用
         player.shuffleModeEnabled = base.value.shuffle
         player.repeatMode = base.value.repeat.toPlayerRepeatMode()
@@ -10460,14 +10462,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun setPlayerVolume(value: Int) =
         viewModelScope.launch { app.settings.playerVolume(value) }
-    /**
-     * 播放倍速：写进 DataStore 后由播放服务的收集任务写回播放器，改完马上生效，切歌后保持。
-     */
+    private fun speedFor(song: Song) = if (song.isChapter) listeningHistory.speed else settingsState.value.playbackSpeed
+
+    /** 听书按账号保存，音乐由播放服务监听全局设置。 */
     fun setPlaybackSpeed(value: Float) =
         viewModelScope.launch {
             if (base.value.current?.isChapter == true) {
-                val speed = PlaybackSpeed.normalize(value)
-                listeningHistory.speed = speed
+                listeningHistory.speed = value
+                val speed = listeningHistory.speed
                 base.update { it.copy(playbackSpeed = speed) }
                 controller?.setPlaybackSpeed(speed)
             } else app.settings.playbackSpeed(value)

@@ -1006,7 +1006,7 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, listening: Boolean = f
                     }
                 }
                 Text(
-                    if (listening) "当前账号会记住听书倍速，切回音乐时恢复音乐原来的速度。"
+                    if (listening) "听书和音乐分别记忆倍速。开启听书同步后，同一账号沿用上次手动选择的倍速。"
                     else "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

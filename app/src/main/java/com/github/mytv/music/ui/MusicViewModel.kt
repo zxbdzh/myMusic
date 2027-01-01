@@ -614,7 +614,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val http = OkHttpClient()
     private val base = MutableStateFlow(MusicUiState())
-    internal val listeningSync = ListeningSync(app, viewModelScope, listeningHistory, app.sync.webDavAccounts) { book, mark ->
+    internal val listeningSync = ListeningSync(app, viewModelScope, listeningHistory, app.sync.webDavAccounts, { speed ->
+        val current = base.value.current
+        if (current?.isChapter == true && current.extra["profile"] == listeningHistory.account.value) {
+            base.update { it.copy(playbackSpeed = speed) }
+            controller?.setPlaybackSpeed(speed)
+        }
+    }) { book, mark ->
         followListening(book, mark)
     }
     private var openingBook: String? = null
@@ -10584,10 +10590,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setPlaybackSpeed(value: Float) =
         viewModelScope.launch {
             if (base.value.current?.isChapter == true) {
-                listeningHistory.speed = value
-                val speed = listeningHistory.speed
-                base.update { it.copy(playbackSpeed = speed) }
-                controller?.setPlaybackSpeed(speed)
+                if (base.value.current?.extra?.get("profile") == listeningHistory.account.value) {
+                    listeningSync.selectSpeed(value)
+                }
             } else app.settings.playbackSpeed(value)
         }
     fun setExclusivePlayback(value: Boolean) =

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -129,6 +130,7 @@ import com.github.mytv.music.ui.poster.CollectionPosterView
 import com.github.mytv.music.ui.poster.PosterExtraAction
 import com.github.mytv.music.ui.poster.collectionKindLabel
 import com.github.mytv.music.ui.artist.AlbumCard
+import com.github.mytv.music.ui.artist.AlbumShareSheet
 import com.github.mytv.music.ui.artist.ArtistPill
 import com.github.mytv.music.ui.artist.ExpandableText
 import com.github.mytv.music.ui.artist.VinylCover
@@ -147,6 +149,7 @@ private class CollectionOps(
     val queue: () -> Unit,
     val save: () -> Unit,
     val openPlaybackSettings: (() -> Unit)?,
+    val shareAlbum: (() -> Unit)?,
 )
 
 /**
@@ -195,13 +198,19 @@ fun CollectionScreen(
         collectionSaved(collection.kind, collection.id, collection.source, collection.title, playlists, savedNow)
     }
     val allSongs = collection.songs
+    var sharingAlbum by rememberSaveable(collection.key) { mutableStateOf(false) }
+    val canShare = collection.kind == CollectionKind.Album && !collection.loading && allSongs.isNotEmpty()
+    if (canShare && sharingAlbum) {
+        // 搜索只过滤屏幕上的列表，分享图始终按专辑原序取全量曲目。
+        AlbumShareSheet(collection, onDismiss = { sharingAlbum = false })
+    }
     var searchOpen by rememberSaveable(collection.key) { mutableStateOf(false) }
     var searchQuery by rememberSaveable(collection.key) { mutableStateOf("") }
     val songs = remember(allSongs, searchQuery) { filterCollectionSongs(allSongs, searchQuery) }
     val shownCollection = remember(collection, songs) { collection.copy(songs = songs) }
     val settingsTarget = rememberUpdatedState(onOpenPlaybackSettings)
     val openPlaybackSettings: () -> Unit = remember { { settingsTarget.value() } }
-    val ops = remember(actions, allSongs, collection.id, collection.kind, openPlaybackSettings) {
+    val ops = remember(actions, allSongs, collection.key, collection.id, collection.kind, canShare, openPlaybackSettings) {
         CollectionOps(
             playAll = actions::playCollection,
             shuffle = {
@@ -214,6 +223,7 @@ fun CollectionScreen(
                 if (songs.isNotEmpty()) savedNow = true
             },
             openPlaybackSettings = openPlaybackSettings.takeIf { collection.kind == CollectionKind.Chart },
+            shareAlbum = if (canShare) ({ sharingAlbum = true }) else null,
         )
     }
     val tint = rememberCoverTint(collection.cover, actions)
@@ -272,7 +282,7 @@ fun CollectionScreen(
                 actions = actions,
                 onBack = onBack,
                 onMore = onPosterMore,
-                holdAwake = target != null || pickerOpen || posterSettingsOpen,
+                holdAwake = target != null || pickerOpen || posterSettingsOpen || sharingAlbum,
                 settingsOpen = posterSettingsOpen,
                 onSettingsOpenChange = { posterSettingsOpen = it },
                 onOpenHarness = onOpenHarness,
@@ -399,6 +409,7 @@ private fun CollectionPoster(
         sourceName = sourceName,
         extra = save,
         sourceSettings = ops.openPlaybackSettings,
+        shareAlbum = ops.shareAlbum,
         harness = onOpenHarness,
         message = message,
         resetKey = collection.kind to collection.id,
@@ -523,6 +534,11 @@ private fun PhoneCollection(
                         IconButton(onClick = onBack, modifier = Modifier.tvFocusRing(CircleShape)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                     },
                     actions = {
+                        ops.shareAlbum?.let { open ->
+                            IconButton(onClick = open, modifier = Modifier.tvFocusRing(CircleShape)) {
+                                Icon(Icons.Filled.Image, "专辑分享图")
+                            }
+                        }
                         IconButton(onClick = { onSearchOpen(!searchOpen) }, modifier = Modifier.tvFocusRing(CircleShape)) {
                             Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "关闭歌单内检索" else "歌单内检索")
                         }
@@ -760,6 +776,11 @@ private fun TwoPaneCollection(
                             }
                             SaveToggle(ops, saved, collection.kind == CollectionKind.Playlist, if (tv) 48.dp else null)
                             MultiSelectToggle(selection, if (tv) 48.dp else null)
+                            ops.shareAlbum?.let { open ->
+                                FilledTonalIconButton(onClick = open, modifier = Modifier.size(48.dp).tvFocusRing(CircleShape)) {
+                                    Icon(Icons.Filled.Image, "专辑分享图")
+                                }
+                            }
                             PosterViewToggle(onPosterView, if (tv) 48.dp else null)
                             onOpenHarness?.let { open ->
                                 FilledTonalIconButton(onClick = open, modifier = Modifier.size(48.dp).tvFocusRing(CircleShape)) {

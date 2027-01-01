@@ -4,6 +4,7 @@ import com.github.mytv.music.aggregate.TrackNormalizer
 import com.github.mytv.music.data.AlbumSummary
 import com.github.mytv.music.data.Playlist
 import com.github.mytv.music.ui.CollectionKind
+import java.net.URI
 
 /** 详情页缓存最多留几页：够一条正常的返回栈用，太早的页被挤掉后返回时按 key 重新加载。 */
 internal const val MAX_COLLECTION_PAGES = 16
@@ -20,9 +21,17 @@ internal fun parseCollectionKey(key: String): Triple<CollectionKind, String, Str
     return Triple(kind, parts[1], parts[2])
 }
 
-/** 专辑头部有没有比名字、封面多的信息（发行时间、厂牌、类型、简介、歌手 id），有才值得在详情回来之前先显示。 */
+/** 部分平台只有列表带歌手和专辑链接，详情回来后仍要保留，供分享图使用。 */
 internal fun AlbumSummary.hasHeaderInfo(): Boolean =
-    publishTime.isNotBlank() || company.isNotBlank() || type.isNotBlank() || description.isNotBlank() || artistId.isNotBlank()
+    artist.isNotBlank() || link.isNotBlank() || publishTime.isNotBlank() || company.isNotBlank() ||
+        type.isNotBlank() || description.isNotBlank() || artistId.isNotBlank()
+
+// 只认专辑自己的网页地址，不能用单曲链接、封面 URL 或带登录凭据的地址代替。
+internal fun albumShareLink(raw: String): String? = raw.trim().takeIf { link ->
+    val uri = runCatching { URI(link) }.getOrNull() ?: return@takeIf false
+    (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) &&
+        !uri.host.isNullOrBlank() && uri.userInfo == null
+}
 
 /** 专辑详情回来后和打开时带的头部合并：详情里有的用详情的，没有的保留原来的（歌手专辑列表里的类型等）。 */
 internal fun mergeAlbumHeader(seed: AlbumSummary?, detail: AlbumSummary): AlbumSummary {
@@ -38,7 +47,8 @@ internal fun mergeAlbumHeader(seed: AlbumSummary?, detail: AlbumSummary): AlbumS
         trackCount = detail.trackCount.takeIf { it > 0 } ?: seed.trackCount,
         company = detail.company.ifBlank { seed.company },
         description = detail.description.ifBlank { seed.description },
-        link = detail.link.ifBlank { seed.link },
+        // 详情有时只返回应用内跳转地址，不能覆盖列表里可扫码的网页链接。
+        link = albumShareLink(detail.link) ?: albumShareLink(seed.link) ?: detail.link.ifBlank { seed.link },
     )
 }
 

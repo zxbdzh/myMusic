@@ -95,6 +95,14 @@ class AppleTokenScrapeTest {
     }
 
     @Test
+    fun futureExpiryUsesSystemClockByDefault() {
+        val futureExp = System.currentTimeMillis() / 1000L + 7 * 24 * 60 * 60
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"exp":$futureExp}""".toByteArray())
+        assertTrue(!AppleTokenCache.isExpired("test.$payload.sig"))
+    }
+
+    @Test
     fun expiredTokenIsDetected() {
         val stale = "eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiJ9." +
             "eyJpc3MiOiJYIiwiZXhwIjoxMDAwMDAwMDAwfQ.sig"

@@ -440,7 +440,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
                     id = playlist.id,
                     name = playlist.title,
                     cover = buildImageUrl(playlist.urlCover, "~c5_300x300.jpg"),
-                    trackCount = playlist.countTracks,
+                    trackCount = playlist.countTracks ?: 0,
                     creator = creator,
                     description = playlist.desc,
                     link = "https://www.qishui.com/playlist/${playlist.id}",
@@ -3141,7 +3141,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
 
         val name = firstNonEmpty(item.title, item.publicTitle, playlistId)
         val creator = firstNonEmpty(item.owner.publicName, item.owner.nickname, currentNickname, currentUserId)
-        var trackCount = item.countTracks
+        var trackCount = item.countTracks ?: 0
         if (trackCount == 0) trackCount = item.resourceCnt.trackCnt
         var playCount = item.playCount
         if (playCount == 0) playCount = item.stats.countPlayed
@@ -3150,6 +3150,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
             "user_id" to currentUserId,
             "type" to item.type.toString(),
         )
+        if (item.countTracks == 0 && trackCount == 0) extra["confirmed_empty"] = "1"
         val ownerId = item.owner.id.trim()
         if (ownerId.isNotEmpty()) extra["owner_id"] = ownerId
         val publicTitle = item.publicTitle.trim()
@@ -3435,7 +3436,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
     private fun topListFromPlaylist(playlist: SodaUserPlaylistItem): TopList {
         val name = firstNonEmpty(playlist.title, playlist.publicTitle)
         val creator = firstNonEmpty(playlist.owner.nickname, playlist.owner.publicName)
-        var trackCount = playlist.countTracks
+        var trackCount = playlist.countTracks ?: 0
         if (trackCount == 0) trackCount = playlist.resourceCnt.trackCnt
 
         var description = cleanTopListText(playlist.desc, 200)
@@ -4841,7 +4842,7 @@ private data class SodaUserPlaylistItem(
     @SerialName("public_title") val publicTitle: String = "",
     val desc: String = "",
     @SerialName("url_cover") val urlCover: SodaImage = SodaImage(),
-    @SerialName("count_tracks") val countTracks: Int = 0,
+    @SerialName("count_tracks") val countTracks: Int? = null,
     @SerialName("play_count") val playCount: Int = 0,
     val owner: SodaPlaylistOwner = SodaPlaylistOwner(),
     @SerialName("review_status") val reviewStatus: String = "",

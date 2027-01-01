@@ -510,6 +510,15 @@ fun LocalMusicScreen(
         )
     }
     pickerSongs?.let { picked ->
+        val openPicker = com.github.mytv.music.ui.LocalPlaylistPicker.current
+        if (picked.size == 1 && openPicker != null) {
+            androidx.compose.runtime.LaunchedEffect(picked) {
+                pickerSongs = null
+                selection.exit()
+                openPicker(picked.single())
+            }
+            return@let
+        }
         PlaylistPickerSheet(
             playlists = playlists,
             onPick = { playlistId ->

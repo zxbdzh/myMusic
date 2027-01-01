@@ -1674,6 +1674,7 @@ private fun TrackMenu(
 ) {
     val song = preferredSong(track, ctx.cookies.value) ?: return
     val favorite = favoriteSong(track, ctx.favoriteKeys.value)
+    val openPicker = com.github.mytv.music.ui.LocalPlaylistPicker.current
     var pickPlaylist by remember(expanded) { mutableStateOf(false) }
     AppDropdownMenu(expanded = expanded, onDismissRequest = onDismiss, restoreFocus = restoreFocus, shape = RoundedCornerShape(20.dp)) {
         if (!pickPlaylist) {
@@ -1688,8 +1689,8 @@ private fun TrackMenu(
                 text = { Text("加入歌单") },
                 leadingIcon = { Icon(Icons.Filled.LibraryAdd, null) },
                 trailingIcon = { Icon(Icons.Filled.ChevronRight, null) },
-                enabled = ctx.playlists.value.isNotEmpty(),
-                onClick = { pickPlaylist = true },
+                enabled = openPicker != null || ctx.playlists.value.isNotEmpty(),
+                onClick = { if (openPicker == null) pickPlaylist = true else { onDismiss(); openPicker(song) } },
                 modifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp)),
             )
             MenuItem("下载", Icons.Filled.Download) { onDismiss(); ctx.actions.download(song) }

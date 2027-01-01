@@ -13,6 +13,7 @@ import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.data.QRCheckResult
 import com.github.mytv.music.data.QRCreateResult
 import com.github.mytv.music.data.QRSession
+import com.github.mytv.music.data.ArtistCredit
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.normalizePublishTime
@@ -1996,6 +1997,7 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
                     id = songInfo.mid,
                     name = songInfo.name,
                     artist = artists.joinToString(", "),
+                    artistCredits = songInfo.singer.map { ArtistCredit(it.name, it.mid) },
                     album = songInfo.album.name,
                     albumId = songInfo.album.mid,
                     duration = songInfo.interval,

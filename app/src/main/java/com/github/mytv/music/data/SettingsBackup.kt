@@ -2,29 +2,22 @@ package com.github.mytv.music.data
 
 import android.content.Context
 import android.net.Uri
-import android.util.Base64
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.byteArrayPreferencesKey
-import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.github.mytv.music.data.transfer.TransferReader
+import com.github.mytv.music.ui.components.DeviceKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -32,115 +25,199 @@ import kotlinx.serialization.json.put
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.CRC32
 
 class SettingsBackupException(message: String) : Exception(message)
 
-/** 一份解析好的设置备份：带类型的 DataStore 键和值，写回时逐项落进 `mymusic`。 */
-data class SettingsBackupData(
-    val entries: List<Pair<Preferences.Key<*>, Any>>,
-    val exportedAt: Long,
+enum class BackupStatus(val label: String) {
+    New("新增"), Conflict("冲突"), Same("相同"), Local("仅本机"), Incompatible("布局不适用")
+}
+
+class BackupRow internal constructor(
+    val id: String, val label: String, val group: BackupGroup, val status: BackupStatus,
+    val current: Any?, val incoming: Any?,
+) {
+    val selectable get() = status == BackupStatus.New || status == BackupStatus.Conflict
+}
+
+class BackupPreview internal constructor(
+    val source: DeviceKind?, val target: DeviceKind, val rows: List<BackupRow>,
 )
 
-/**
- * 设置备份文件（设置 › 存储 › 设置备份）：把 `mymusic` 这个 DataStore 里的全部设置原样导成 JSON，导入时整份覆盖。
- * 同步令牌、WebDAV 密码、AI 搜索密钥走 [com.github.mytv.music.data.sync.SecretStore] 的 Keystore 加密，不进这里。
- */
+// 旧键只在确实存在时补齐新键。新值始终优先，不依赖 DataStore 或旧文件的字段顺序。
+private val legacyFlags = mapOf<String, (Boolean) -> Pair<String, String>>(
+    "notification_lyrics" to { "notification_lyrics_mode" to resolveNotificationLyricsMode(null, it).name },
+    "dynamic_color" to { "color_source" to legacyColorSource(it) },
+)
+
+private fun MutableMap<String, Any>.putLegacyFlag(name: String, enabled: Boolean) {
+    val (key, value) = legacyFlags.getValue(name)(enabled)
+    putIfAbsent(key, value)
+}
+
+internal class BackupSnapshot(
+    preferences: Preferences,
+    val pins: Map<String, String>,
+    val offsets: Map<String, Long>,
+) {
+    val values = buildMap<String, Any> {
+        preferences.asMap().forEach { (key, value) ->
+            if (key.name in backupFields) put(key.name, value)
+            else if (key.name in legacyFlags && value is Boolean) putLegacyFlag(key.name, value)
+        }
+        pins.forEach { (key, mode) -> if (songKeyPattern.matches(key)) put("pin:$key", mode) }
+        offsets.forEach { (key, ms) -> if (songKeyPattern.matches(key) && ms != 0L) put("offset:$key", ms) }
+    }
+}
+
 object SettingsBackup {
-    const val APP = "myMusic"
-    const val KIND = "settings"
-    const val VERSION = 1
+    private const val VERSION = 2
     const val MIME = "application/json"
-
-    /** 读备份文件的上限：设置都是短值，超过这个数多半不是设置备份。 */
     const val MAX_BYTES = 4 * 1024 * 1024
-
-    private val json = Json { ignoreUnknownKeys = true }
+    internal val pinsKey = stringPreferencesKey("lyric_visualizer_pins")
+    internal val offsetsKey = stringPreferencesKey("lyric_offsets")
 
     fun fileName(now: Long = System.currentTimeMillis()): String =
         "myMusic-settings-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(now))}.json"
 
-    fun encode(preferences: Preferences, exportedAt: Long = System.currentTimeMillis()): String {
+    private fun compatible(name: String, value: Any, device: DeviceKind): Boolean {
+        val field = backupFields[name] ?: return true
+        return device in field.devices && (name != "layout_mode" || value == "Auto" || value == device.name)
+    }
+
+    // 校验设备标记和内容，避免文件损坏后仍是合法 JSON、却改变恢复结果。
+    private fun checksum(device: DeviceKind, settings: JsonObject) = CRC32().apply {
+        update(device.name.toByteArray())
+        update(settings.toString().toByteArray())
+    }.value
+
+    internal fun encode(snapshot: BackupSnapshot, groups: Set<BackupGroup>, device: DeviceKind): String {
         val settings = buildJsonObject {
-            preferences.asMap().forEach { (key, value) ->
-                val (type, encoded) = encodeValue(value) ?: return@forEach
-                put(key.name, buildJsonObject {
-                    put("type", type)
-                    put("value", encoded)
-                })
+            for ((name, value) in snapshot.values) {
+                val field = backupFields[name]
+                if ((field?.group ?: BackupGroup.Songs) !in groups || !compatible(name, value, device)) continue
+                if (field != null && !field.valid(value)) continue
+                if (name.startsWith("pin:") && !portableMode(value as String)) continue
+                if (name.startsWith("offset:") && (value as Long) !in -30_000L..30_000L) continue
+                when (value) {
+                    is String -> put(name, value)
+                    is Number -> put(name, value)
+                    is Boolean -> put(name, value)
+                }
             }
         }
-        return buildJsonObject {
-            put("app", APP)
-            put("kind", KIND)
+        if (settings.isEmpty()) throw SettingsBackupException("所选类别没有可备份的设置")
+        val raw = buildJsonObject {
+            put("app", "myMusic")
+            put("kind", "settings")
             put("version", VERSION)
-            put("exported_at", exportedAt)
+            put("device", device.name)
+            put("exported_at", System.currentTimeMillis())
             put("settings", settings)
+            put("crc32", checksum(device, settings))
         }.toString()
+        if (raw.toByteArray().size > MAX_BYTES) throw SettingsBackupException("备份过大，请分开导出")
+        return raw
     }
 
-    /** 解析并校验备份文件；格式不对或来自更新版本时抛 [SettingsBackupException]，消息可直接展示给用户。 */
-    fun decode(raw: String): SettingsBackupData {
-        val text = raw.removePrefix("\uFEFF").trim()
-        if (text.isEmpty()) throw SettingsBackupException("备份文件是空的")
-        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
-            ?: throw SettingsBackupException("不是有效的 myMusic 设置备份文件")
-        if (root.string("app") != APP || root.string("kind") != KIND) {
-            throw SettingsBackupException("不是有效的 myMusic 设置备份文件")
-        }
-        val version = (root["version"] as? JsonPrimitive)?.intOrNull ?: 0
-        if (version <= 0) throw SettingsBackupException("不是有效的 myMusic 设置备份文件")
-        if (version > VERSION) throw SettingsBackupException("备份文件来自更新版本的 myMusic，无法导入")
-        val settings = root["settings"] as? JsonObject ?: throw SettingsBackupException("备份文件里没有设置内容")
-        val entries = ArrayList<Pair<Preferences.Key<*>, Any>>(settings.size)
-        for ((name, element) in settings) {
-            if (name.isBlank()) continue
-            val item = element as? JsonObject ?: continue
-            val type = (item["type"] as? JsonPrimitive)?.contentOrNull ?: continue
-            val value = item["value"] ?: continue
-            entries += decodeValue(name, type, value) ?: continue
-        }
-        if (entries.isEmpty()) throw SettingsBackupException("备份文件里没有可恢复的设置")
-        return SettingsBackupData(entries, (root["exported_at"] as? JsonPrimitive)?.longOrNull ?: 0L)
-    }
+    private fun invalid(): Nothing = throw SettingsBackupException("备份文件无效或已损坏，未更改设置")
 
-    private fun encodeValue(value: Any): Pair<String, JsonElement>? = when (value) {
-        is Boolean -> "boolean" to JsonPrimitive(value)
-        is Int -> "int" to JsonPrimitive(value)
-        is Long -> "long" to JsonPrimitive(value)
-        is Float -> if (value.isFinite()) "float" to JsonPrimitive(value) else null
-        is Double -> if (value.isFinite()) "double" to JsonPrimitive(value) else null
-        is String -> "string" to JsonPrimitive(value)
-        is Set<*> -> "string_set" to buildJsonArray {
-            value.filterIsInstance<String>().forEach { add(JsonPrimitive(it)) }
-        }
-        is ByteArray -> "bytes" to JsonPrimitive(Base64.encodeToString(value, Base64.NO_WRAP))
-        else -> null
-    }
-
-    private fun decodeValue(name: String, type: String, value: JsonElement): Pair<Preferences.Key<*>, Any>? {
-        val primitive = value as? JsonPrimitive
+    private fun decodeValue(type: String, value: JsonPrimitive): Any {
+        if (value.isString != (type == "string")) invalid()
         return when (type) {
-            "boolean" -> kotlin.Pair(booleanPreferencesKey(name), primitive?.booleanOrNull ?: return null)
-            "int" -> kotlin.Pair(intPreferencesKey(name), primitive?.intOrNull ?: return null)
-            "long" -> kotlin.Pair(longPreferencesKey(name), primitive?.longOrNull ?: return null)
-            "float" -> kotlin.Pair(floatPreferencesKey(name), primitive?.floatOrNull?.takeIf { it.isFinite() } ?: return null)
-            "double" -> kotlin.Pair(doublePreferencesKey(name), primitive?.doubleOrNull?.takeIf { it.isFinite() } ?: return null)
-            "string" -> {
-                if (primitive == null || !primitive.isString) return null
-                kotlin.Pair(stringPreferencesKey(name), primitive.content as Any)
-            }
-            "string_set" -> {
-                val array = value as? JsonArray ?: return null
-                val set: Set<String> = array.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.toSet()
-                kotlin.Pair(stringSetPreferencesKey(name), set as Any)
-            }
-            "bytes" -> {
-                if (primitive == null || !primitive.isString) return null
-                val bytes = runCatching { Base64.decode(primitive.content, Base64.NO_WRAP) }.getOrNull() ?: return null
-                kotlin.Pair(byteArrayPreferencesKey(name), bytes as Any)
-            }
+            "boolean" -> value.booleanOrNull
+            "int" -> value.intOrNull
+            "float" -> value.floatOrNull
+            "long" -> value.longOrNull
+            "string" -> value.content
             else -> null
+        } ?: invalid()
+    }
+
+    internal fun preview(raw: String, local: BackupSnapshot, target: DeviceKind): BackupPreview {
+        if (raw.toByteArray().size > MAX_BYTES) invalid()
+        val root = runCatching { Json.parseToJsonElement(raw.removePrefix("\uFEFF")) }.getOrNull() as? JsonObject ?: invalid()
+        if (root["app"] != JsonPrimitive("myMusic") || root["kind"] != JsonPrimitive("settings")) invalid()
+        val version = (root["version"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: invalid()
+        if (version > VERSION) throw SettingsBackupException("备份来自更新版本的 myMusic")
+        if (version < 1) invalid()
+        val source = if (version == 1) null else {
+            DeviceKind.entries.firstOrNull { root["device"] == JsonPrimitive(it.name) } ?: invalid()
         }
+        val settings = root["settings"] as? JsonObject ?: invalid()
+        if (source != null && root["crc32"] != JsonPrimitive(checksum(source, settings))) invalid()
+        val incoming = mutableMapOf<String, Any>()
+        for ((name, element) in settings) {
+            val field = backupFields[name]
+            if (version == 1) {
+                // 旧文件含整份 DataStore，只提取白名单与可移植的单曲固定动画。
+                val type = field?.type ?: when (name) {
+                    pinsKey.name -> "string"
+                    in legacyFlags -> "boolean"
+                    else -> continue
+                }
+                val item = element as? JsonObject ?: invalid()
+                if (item["type"] != JsonPrimitive(type)) invalid()
+                val value = decodeValue(type, item["value"] as? JsonPrimitive ?: invalid())
+                if (name in legacyFlags) {
+                    incoming.putLegacyFlag(name, value as Boolean)
+                } else if (field == null) {
+                    val pins = runCatching { Json.decodeFromString<Map<String, String>>(value as String) }.getOrElse { invalid() }
+                    pins.forEach { (key, mode) -> if (songKeyPattern.matches(key) && portableMode(mode)) incoming["pin:$key"] = mode }
+                } else if (field.valid(value)) {
+                    incoming[name] = value
+                } else if (name != "lyric_visualizer" || '#' !in value.toString()) invalid()
+            } else {
+                val p = element as? JsonPrimitive ?: invalid()
+                incoming[name] = when {
+                    field != null -> decodeValue(field.type, p).takeIf(field.valid) ?: invalid()
+                    !songKeyPattern.matches(name.substringAfter(':')) -> invalid()
+                    name.startsWith("pin:") -> p.content.takeIf { p.isString && portableMode(it) } ?: invalid()
+                    name.startsWith("offset:") -> (decodeValue("long", p) as Long).takeIf { it != 0L && it in -30_000L..30_000L } ?: invalid()
+                    else -> invalid()
+                }
+            }
+        }
+        if (incoming.isEmpty()) throw SettingsBackupException("没有可恢复的设置")
+        val rows = (incoming.keys + local.values.keys).mapNotNull { name ->
+            val field = backupFields[name]
+            val group = field?.group ?: BackupGroup.Songs
+            val old = local.values[name]
+            val new = incoming[name]
+            if (new == null && old != null && !compatible(name, old, target)) return@mapNotNull null
+            val status = when {
+                new == null -> BackupStatus.Local
+                !compatible(name, new, target) || (group == BackupGroup.Layout && source != null && source != target) -> BackupStatus.Incompatible
+                old == null -> BackupStatus.New
+                old == new -> BackupStatus.Same
+                else -> BackupStatus.Conflict
+            }
+            val label = field?.label ?: name.substringAfter(':') + if (name.startsWith("pin:")) " · 动画" else " · 歌词延迟"
+            BackupRow(name, label, group, status, old, new)
+        }.sortedBy { it.status }
+        return BackupPreview(source, target, rows)
+    }
+
+    /** 同一个 edit 内核对预览值并合并。未选中的本机项（含本地曲目）原样保留。 */
+    internal fun apply(values: MutablePreferences, local: BackupSnapshot, preview: BackupPreview, selected: Set<String>) {
+        val pins = mutableMapOf<String, String>()
+        val offsets = mutableMapOf<String, Long>()
+        val changes = preview.rows.filter { it.selectable && it.id in selected }
+        if (changes.isEmpty() || changes.size != selected.size) invalid()
+        for (row in changes) {
+            val name = row.id
+            if (local.values[name] != row.current) throw SettingsBackupException("本机设置已变化，请重新预览")
+            when (val value = row.incoming) {
+                is Long -> offsets[name.substringAfter(':')] = value
+                is String -> if (name.startsWith("pin:")) pins[name.substringAfter(':')] = value else values[stringPreferencesKey(name)] = value
+                is Boolean -> values[booleanPreferencesKey(name)] = value
+                is Int -> values[intPreferencesKey(name)] = value
+                is Float -> values[floatPreferencesKey(name)] = value
+                else -> invalid()
+            }
+        }
+        if (pins.isNotEmpty()) values[pinsKey] = Json.encodeToString(local.pins + pins)
+        if (offsets.isNotEmpty()) values[offsetsKey] = Json.encodeToString(local.offsets + offsets)
     }
 
     /** 把备份写到系统文件选择器返回的地址；磁盘 I/O 固定在 IO 线程。 */
@@ -154,8 +231,6 @@ object SettingsBackup {
         val input = context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
         val bytes = input.use { TransferReader.readBounded(it, MAX_BYTES.toLong()) }
             ?: error("文件太大，不像是设置备份")
-        bytes.toString(Charsets.UTF_8)
+        bytes.decodeToString(throwOnInvalidSequence = true)
     }
-
-    private fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 }

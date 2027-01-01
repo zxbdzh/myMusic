@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Block
@@ -501,6 +502,7 @@ fun SearchScreen(
             playlists = ctx.playlists.value,
             onToggleFavorite = { actions.favorite(favorite ?: song) },
             onPlayNext = { ctx.playNext(track) },
+            onAddToQueue = { actions.addTrackToQueue(track) },
             onDownload = { actions.download(song) },
             onAddToPlaylist = { id -> actions.addSongToPlaylist(id, song) },
             onOpenSource = {
@@ -1634,6 +1636,7 @@ private fun SearchSongRow(
             favoriteKeys = sourceKeys,
             onChooseSource = { ctx.openSource(track) },
             onPlayNext = { ctx.playNext(track) },
+            onAddToQueue = { ctx.actions.addTrackToQueue(track) },
         ),
         // 平板行尾有「更多」菜单按钮：悬停按钮插在它前面
         hoverReplacesTrailing = !window.isTablet,
@@ -1677,6 +1680,7 @@ private fun TrackMenu(
         if (!pickPlaylist) {
             MenuItem("播放", Icons.Filled.PlayArrow) { onDismiss(); ctx.play(track) }
             MenuItem("下一首播放", Icons.Filled.QueuePlayNext) { onDismiss(); ctx.playNext(track) }
+            MenuItem("加入播放队列", Icons.AutoMirrored.Filled.QueueMusic) { onDismiss(); ctx.actions.addTrackToQueue(track) }
             MenuItem(if (favorite != null) "取消收藏" else "收藏", if (favorite != null) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder) {
                 onDismiss()
                 ctx.actions.favorite(favorite ?: song)

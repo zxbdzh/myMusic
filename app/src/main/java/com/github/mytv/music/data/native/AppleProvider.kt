@@ -10,6 +10,7 @@ import com.github.mytv.music.data.CollectionResult
 import com.github.mytv.music.data.Playlist
 import com.github.mytv.music.data.PlaylistCategory
 import com.github.mytv.music.data.ProviderInfo
+import com.github.mytv.music.data.ArtistCredit
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.normalizePublishTime
@@ -905,6 +906,9 @@ class AppleProvider : BaseNativeProvider(APPLE_INFO) {
             id = resource.id,
             name = attr.name,
             artist = attr.artistName,
+            artistCredits = resource.relationships.artists.data
+                .takeIf { artists -> artists.isNotEmpty() && artists.all { it.attributes.name.isNotBlank() } }
+                ?.map { ArtistCredit(it.attributes.name, it.id) },
             album = attr.albumName,
             duration = attr.durationInMillis / 1000,
             source = "apple",

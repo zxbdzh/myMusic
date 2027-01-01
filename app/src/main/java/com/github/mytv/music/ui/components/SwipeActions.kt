@@ -375,6 +375,7 @@ fun rememberRowSwipe(
     favoriteKeys: List<String>? = null,
     onChooseSource: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
 ): RowSwipe? {
     val env = LocalSongSwipeEnv.current ?: return null
     if (song == null || !enabled || !env.prefs.value.enabled) return null
@@ -384,6 +385,7 @@ fun rememberRowSwipe(
     val latestDelete = rememberUpdatedState(delete)
     val latestChooseSource = rememberUpdatedState(onChooseSource)
     val latestPlayNext = rememberUpdatedState(onPlayNext)
+    val latestAddToQueue = rememberUpdatedState(onAddToQueue)
     val latestNotifier = rememberUpdatedState(LocalSwipeNotifier.current)
     val deleteFacts = delete?.let { SwipeDeleteFacts(it.label, it.sameAsUnfavorite) }
     val deleteSpoken = delete?.spoken.orEmpty()
@@ -437,7 +439,7 @@ fun rememberRowSwipe(
                             }
                             SwipeAction.Delete -> latestDelete.value?.run?.invoke()
                             SwipeAction.PlayNext -> latestPlayNext.value?.invoke() ?: actions.playSongNext(target)
-                            SwipeAction.AddToQueue -> actions.addToQueue(target)
+                            SwipeAction.AddToQueue -> latestAddToQueue.value?.invoke() ?: actions.addToQueue(target)
                             SwipeAction.OpenArtist -> swipeArtistToOpen(target.artist, hideArtist)?.let { actions.openArtistByName(it, target) }
                             SwipeAction.OpenAlbum -> actions.openAlbumOf(target)
                             SwipeAction.ChooseSource ->

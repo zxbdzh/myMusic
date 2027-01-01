@@ -348,6 +348,7 @@ fun FavoritesScreen(
             playlists = playlists,
             onToggleFavorite = { unfavorite(song); actionSong = null },
             onPlayNext = { actions.playSongNext(song) },
+            onAddToQueue = { actions.addToQueue(song) },
             onDownload = { actions.download(song) },
             onAddToPlaylist = { id -> actions.addSongToPlaylist(id, song) },
             onOpenSource = {
@@ -642,6 +643,7 @@ fun HistoryScreen(
             playlists = playlists,
             onToggleFavorite = { actions.favorite(song) },
             onPlayNext = { actions.playSongNext(song) },
+            onAddToQueue = { actions.addToQueue(song) },
             onDownload = { actions.download(song) },
             onAddToPlaylist = { id -> actions.addSongToPlaylist(id, song) },
             onOpenSource = {

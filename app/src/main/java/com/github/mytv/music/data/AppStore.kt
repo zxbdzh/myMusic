@@ -33,6 +33,9 @@ import com.github.mytv.music.harness.HarnessStore
 import kotlinx.coroutines.CancellationException
 import com.github.mytv.music.aggregate.AggregationSettings
 import com.github.mytv.music.playback.PlaybackSpeed
+import com.github.mytv.music.ui.components.DeviceKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.github.mytv.music.data.local.LocalMusicSettings
 import com.github.mytv.music.data.local.LocalTrackDao
 import com.github.mytv.music.data.local.LocalRefDao
@@ -93,6 +96,8 @@ internal fun resolveNotificationLyricsMode(modeName: String?, legacyEnabled: Boo
         legacyEnabled == true -> NotificationLyricsMode.ReplaceArtist
         else -> NotificationLyricsMode.Off
     }
+
+internal fun legacyColorSource(dynamicColor: Boolean) = if (dynamicColor) "Wallpaper" else "Cover"
 
 /**
  * 歌词背景“律动”跟拍的幅度：柔和只有光晕和流光跟拍；标准再加上封面弹跳和小节首拍的光环；强烈弹得更明显、每拍都有光环。
@@ -607,7 +612,7 @@ class SettingsStore(
     private val lyricVisualizerKey = stringPreferencesKey("lyric_visualizer")
     private val lyricVisualizerAutoKey = stringPreferencesKey("lyric_visualizer_auto")
     private val lyricTempoRulesKey = stringPreferencesKey("lyric_tempo_rules")
-    private val lyricVisualizerPinsKey = stringPreferencesKey("lyric_visualizer_pins")
+    private val lyricVisualizerPinsKey = SettingsBackup.pinsKey
     private val lyricVisualizerMemoryKey = stringPreferencesKey("lyric_visualizer_memory")
     private val lyricPluginSettingsKey = stringPreferencesKey("lyric_plugin_settings")
     private val lyricSpectrumKey = booleanPreferencesKey("lyric_spectrum")
@@ -774,8 +779,7 @@ class SettingsStore(
             }.getOrDefault(emptyList()),
             lastUpdateCheck = values[lastUpdateCheckKey] ?: 0L,
             // 旧版“系统取色”开关迁移为“系统壁纸”配色来源
-            colorSource = values[colorSourceKey]
-                ?: if (values[dynamicColorKey] == true) "Wallpaper" else "Cover",
+            colorSource = values[colorSourceKey] ?: legacyColorSource(values[dynamicColorKey] == true),
             customSeed = values[customSeedKey] ?: 0xFF006B5F.toInt(),
             browseStyle = values[browseStyleKey] ?: "TonalSpot",
             playerStyle = values[playerStyleKey] ?: "Vibrant",
@@ -1162,20 +1166,30 @@ class SettingsStore(
     suspend fun cacheLimitMb(value: Int) = context.dataStore.edit { it[cacheLimitKey] = value }
     suspend fun saveWhileListening(value: Boolean) = context.dataStore.edit { it[saveWhileListeningKey] = value }
 
-    /** 把全部设置编码成备份 JSON；导入会整份覆盖当前设置。 */
-    suspend fun exportBackup(): String = SettingsBackup.encode(context.dataStore.data.first())
+    // 首次写入时将旧文件里的手动延迟一起带到主库，之后只以主库为准，清零也不会复活旧值。
+    private suspend fun lyricOffsets(values: Preferences): Map<String, Long> {
+        values[SettingsBackup.offsetsKey]?.let { return json.decodeFromString(it) }
+        val legacy = context.lyricMemoryStore.data.first()[lyricVisualizerMemoryKey] ?: return emptyMap()
+        return json.decodeFromString<Map<String, LyricMemoryEntry>>(legacy)
+            .filterValues { it.offsetMs != 0L }.mapValues { it.value.offsetMs }
+    }
 
-    /** 用备份文件覆盖当前设置，返回恢复的项数；文件不对时抛 [SettingsBackupException]。 */
-    suspend fun importBackup(raw: String): Int {
-        val data = SettingsBackup.decode(raw)
+    private suspend fun backupSnapshot(values: Preferences) = BackupSnapshot(
+        values, json.decodeFromString(values[lyricVisualizerPinsKey] ?: "{}"), lyricOffsets(values),
+    )
+
+    suspend fun exportBackup(groups: Set<BackupGroup>, device: DeviceKind) = withContext(Dispatchers.Default) {
+        SettingsBackup.encode(backupSnapshot(context.dataStore.data.first()), groups, device)
+    }
+
+    suspend fun previewBackup(raw: String, device: DeviceKind) = withContext(Dispatchers.Default) {
+        SettingsBackup.preview(raw, backupSnapshot(context.dataStore.data.first()), device)
+    }
+
+    suspend fun restoreBackup(preview: BackupPreview, selected: Set<String>) {
         context.dataStore.edit { values ->
-            values.clear()
-            data.entries.forEach { (key, value) ->
-                @Suppress("UNCHECKED_CAST")
-                values[key as Preferences.Key<Any>] = value
-            }
+            SettingsBackup.apply(values, backupSnapshot(values), preview, selected)
         }
-        return data.entries.size
     }
 
     suspend fun githubMirror(value: GithubMirror) = context.dataStore.edit { it[githubMirrorKey] = value.name }
@@ -1279,7 +1293,20 @@ class SettingsStore(
     /** 这首歌记下的随机结果和速度；没记过返回 null。 */
     suspend fun lyricMemory(songKey: String): LyricMemoryEntry? {
         if (songKey.isBlank()) return null
-        return decodeLyricMemory(context.lyricMemoryStore.data.first()[lyricVisualizerMemoryKey])[songKey]
+        val cached = decodeLyricMemory(context.lyricMemoryStore.data.first()[lyricVisualizerMemoryKey])[songKey]
+        val raw = context.dataStore.data.first()[SettingsBackup.offsetsKey] ?: return cached
+        val offset = json.decodeFromString<Map<String, Long>>(raw)[songKey] ?: 0L
+        if (cached == null && offset == 0L) return null
+        return (cached ?: LyricMemoryEntry()).copy(offsetMs = offset)
+    }
+
+    suspend fun setLyricOffset(songKey: String, offset: Long) {
+        if (songKey.isBlank()) return
+        context.dataStore.edit { values ->
+            val offsets = lyricOffsets(values).toMutableMap()
+            if (offset == 0L) offsets.remove(songKey) else offsets[songKey] = offset
+            values[SettingsBackup.offsetsKey] = json.encodeToString(offsets)
+        }
     }
 
     /** 更新这首歌的记录并挪到最新；超过 [LYRIC_MEMORY_LIMIT] 首时丢掉最久没听的。 */

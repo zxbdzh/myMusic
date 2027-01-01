@@ -77,7 +77,9 @@ internal fun ListeningPlayer(
     LaunchedEffect(tv, sheetOpen, panel) { if (tv && !sheetOpen && panel.isEmpty()) focus.requestFocusWithRetry() }
     when (panel) {
         "reviews" -> ReviewDialog(model, song.albumId) { panel = "" }
-        "speed" -> PlaybackSpeedDialog(PlayerSpeedEntry(state.playbackSpeed) { actions.setPlaybackSpeed(it) }) { panel = "" }
+        "speed" -> PlaybackSpeedDialog(
+            PlayerSpeedEntry(state.playbackSpeed) { actions.setPlaybackSpeed(it) }, listening = true,
+        ) { panel = "" }
         "tone" -> AppAlertDialog(onDismissRequest = { panel = "" }, title = { Text("本书音色") },
             confirmButton = { TextButton({ panel = "" }, Modifier.tvFocusRing()) { Text("关闭") } },
             text = {

@@ -1279,7 +1279,7 @@ class HarnessRuntime(app: MyMusicApp, vm: MusicViewModel, actions: MusicActions)
                     markProposal(proposal, allSkipped = "歌词偏移已变化，请重新生成")
                     return
                 }
-                host.actions.rememberLyric(key) { it.copy(offsetMs = offset) }
+                host.actions.setLyricOffset(key, offset)
                 markProposalItems(proposal) { it.copy(status = "applied") }
             }
             "FAVORITE" -> {

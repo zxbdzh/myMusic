@@ -12,19 +12,22 @@ object PlaybackSpeed {
 
     /** 档位，界面按这个顺序排。 */
     val OPTIONS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+    val LISTENING_OPTIONS = (OPTIONS + listOf(1.75f, 2.5f, 3f)).sorted()
+
+    fun options(listening: Boolean) = if (listening) LISTENING_OPTIONS else OPTIONS
 
     val MIN: Float get() = OPTIONS.first()
     val MAX: Float get() = OPTIONS.last()
 
     /** 存下来的值收到最近的档位：键缺失、或者以后档位调整过，都不会留下界面上选不中的中间值。 */
-    fun normalize(value: Float): Float {
+    fun normalize(value: Float, listening: Boolean = false): Float {
         if (!value.isFinite()) return DEFAULT
-        return OPTIONS.minByOrNull { kotlin.math.abs(it - value) } ?: DEFAULT
+        return options(listening).minByOrNull { kotlin.math.abs(it - value) } ?: DEFAULT
     }
 
     /** 界面上的短标签：1×、0.75×、1.5×。 */
     fun label(value: Float): String {
-        val rounded = normalize(value)
+        val rounded = normalize(value, listening = true)
         val text = if (rounded % 1f == 0f) rounded.toInt().toString() else rounded.toString().trimEnd('0').trimEnd('.')
         return "$text×"
     }

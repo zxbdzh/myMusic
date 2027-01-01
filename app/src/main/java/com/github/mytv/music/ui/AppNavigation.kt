@@ -652,6 +652,7 @@ fun MyMusicApp(model: MusicViewModel) {
         LocalLyricFont provides lyricFont,
         LocalAppSnackbar provides snackbar,
         // 电视不滑：不给环境，整套滑动代码不进组合
+        LocalPlaylistPicker provides swipeEnv.openAddToPlaylist,
         LocalSongSwipeEnv provides if (window.isTv) null else swipeEnv,
         LocalSwipeNotifier provides swipeNotifier,
         LocalPageChromeScheme provides pageChrome,

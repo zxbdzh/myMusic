@@ -77,6 +77,7 @@ import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalSeedColor
 import com.github.mytv.music.ui.theme.isTelevision
 import com.github.mytv.music.ui.AddToPlaylistSheet
+import com.github.mytv.music.data.native.playlistKey
 import com.github.mytv.music.ui.defaultPlaylistGroup
 import com.github.mytv.music.ui.harness.rememberHarnessRuntime
 import androidx.compose.material.icons.filled.Download
@@ -254,8 +255,8 @@ fun PlayerScreen(
     val changeLyrics: (() -> Unit)? = if (!song.isLive && song.source.isNotBlank() && song.id.isNotBlank()) {
         { changeLyricsOpen = true }
     } else null
-    // 「加到歌单」面板：打开那一刻的这首。面板开着时切了歌，勾的还是打开时那首，不会悄悄改到下一首上
-    var playlistSong by remember { mutableStateOf<Song?>(null) }
+    // 切歌即关闭上一首的核对面板，旧行和撤销按钮不能用于下一首。
+    var playlistSong by remember(song.playlistKey) { mutableStateOf<Song?>(null) }
     // 歌词分享：全屏歌词长按任意一句进选句层，再进分享页；会话是长按那一刻的快照。
     // 电视没有长按手势，入口放在控制条的「分享歌词」；分享页里电视只保留听歌链接。
     val shareAllowed = state.lyricsKey == song.key && state.lyrics.isNotBlank()
@@ -293,7 +294,7 @@ fun PlayerScreen(
         isFavoriteForCurrentPlayback(song, state.current, state.currentTrack?.primarySource?.song, favoriteKeys)
     }
     // 这首（含同一首的其他平台版本）已经在任一自建歌单里：「加到歌单」按钮换成打勾的图标、填上底色
-    val inPlaylists by remember(song.key) { actions.playlistsContaining(song) }.collectAsState(initial = emptySet())
+    val inPlaylists by remember(song.playlistKey) { actions.playlistsContaining(song) }.collectAsState(initial = emptySet())
     val addedToPlaylist = inPlaylists.isNotEmpty()
     val onAddToPlaylist: () -> Unit = { playlistSong = song }
     // 切歌后新歌词取回来之前 state.lyrics 还是上一首的（解析失败跳过、取词慢时会一直挂着）：没对上这首就按“还在取”处理

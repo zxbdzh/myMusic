@@ -5,7 +5,15 @@ import com.github.mytv.music.data.BackupGroup
 import com.github.mytv.music.data.BackupPreview
 import com.github.mytv.music.ui.components.DeviceKind
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import com.github.mytv.music.ui.components.requestFocusWithRetry
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.automirrored.filled.CallMerge
 import com.github.mytv.music.ui.components.AppAlertDialog
@@ -318,8 +326,6 @@ class MusicActions(internal val model: MusicViewModel) {
     /** 这首（含同一首的其他平台版本）在哪些自建歌单里，按歌单 id。 */
     fun playlistsContaining(song: Song): kotlinx.coroutines.flow.Flow<Set<String>> = model.playlistsContaining(song)
     /** 「加到歌单」面板的加入 / 移出 / 新建并加入：提示交回面板显示（见 [PlaylistEditResult]）。 */
-    fun addSongToPlaylistQuietly(id: String, song: Song) = model.addSongToPlaylistQuietly(id, song)
-    fun removeSongFromPlaylist(id: String, song: Song) = model.removeSongFromPlaylistQuietly(id, song)
     fun createPlaylistWithSong(name: String, song: Song) = model.createPlaylistWithSongQuietly(name, song)
     fun createPlaylistWithSongs(name: String, songs: List<Song>) = model.createPlaylistWithSongsQuietly(name, songs)
     fun removeEntry(id: String, position: Int) = model.removePlaylistEntry(id, position)
@@ -928,6 +934,7 @@ fun TrackActionsSheet(
     /** 最近播放里的“从最近播放删除”（红色，排在最后，和“从歌单移除”同一种行）；别的列表为 null。 */
     onRemoveFromHistory: (() -> Unit)? = null,
 ) {
+    val openPicker = LocalPlaylistPicker.current
     var showPlaylists by remember { mutableStateOf(false) }
     // 打开面板那一刻取一次：面板开着时页面状态变了（比如收藏了），关掉再开才换
     val page = remember(wallPage) { wallPage?.menu?.invoke()?.takeIf { it.items.isNotEmpty() } }
@@ -946,7 +953,9 @@ fun TrackActionsSheet(
                         onToggleFavorite()
                     }
                     QuickAction(Icons.Filled.Download, "下载", false, Modifier.weight(1f)) { onDownload(); onDismiss() }
-                    QuickAction(Icons.Filled.LibraryAdd, "加到歌单", false, Modifier.weight(1f), enabled = playlists.isNotEmpty()) { showPlaylists = true }
+                    QuickAction(Icons.Filled.LibraryAdd, "加到歌单", false, Modifier.weight(1f), enabled = openPicker != null || playlists.isNotEmpty()) {
+                        if (openPicker == null) showPlaylists = true else { onDismiss(); openPicker(song) }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 // 直播（电台）没有歌手 / 专辑可看
@@ -1090,7 +1099,20 @@ private fun WallPageGroup(menu: WallMenu, scroll: androidx.compose.foundation.Sc
  * [note] 绑定歌单改动后会怎样（写回网易云音乐 / 改动后解除绑定 / 收藏的歌单不能改）；[locked] 不能改。
  */
 @androidx.compose.runtime.Immutable
-class PlaylistCheck(val checked: Boolean, val busy: Boolean = false, val note: String = "", val locked: Boolean = false)
+class PlaylistCheck(
+    val checked: Boolean,
+    val busy: Boolean = false,
+    val note: String = "",
+    val locked: Boolean = false,
+    val verify: (() -> Unit)? = null,
+    val pending: Boolean = verify != null,
+) {
+    val section get() = when {
+        pending -> "还没查完"
+        checked -> "已收录"
+        else -> "未收录"
+    }
+}
 
 /**
  * 电视上面板焦点重试的帧数：面板是 Dialog 窗口，刚组合好时窗口还没拿到焦点，
@@ -1143,7 +1165,8 @@ fun PlaylistPickerSheet(
     var name by rememberSaveable { mutableStateOf("") }
     val window = com.github.mytv.music.ui.components.LocalAppWindow.current
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val focusRow = remember { androidx.compose.ui.focus.FocusRequester() }
+    val rowFocus = remember { mutableMapOf<String, FocusRequester>() }
+    fun focusFor(id: String) = rowFocus.getOrPut(id) { FocusRequester() }
     val focusField = remember { androidx.compose.ui.focus.FocusRequester() }
     val focusTabs = remember { androidx.compose.ui.focus.FocusRequester() }
     val focusNew = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -1160,18 +1183,15 @@ fun PlaylistPickerSheet(
     val selected = tabs?.selected?.takeIf { it in tabs.groups }
     val groupedPlaylists = remember(playlists) { libraryPlaylistGroups(playlists) }
     val tabCounts = remember(groupedPlaylists) { libraryPlaylistTabCounts(groupedPlaylists) }
-    val sections: List<Pair<String, List<LocalPlaylistSummary>>> = when {
-        tabs == null -> listOf("" to playlists)
-        selected == null -> groupedPlaylists.toList()
-        else -> listOf(selected to playlists.filter { playlistGroupOf(it) == selected })
+    val filtered = if (selected == null) playlists else playlists.filter { playlistGroupOf(it) == selected }
+    val sections = if (checks == null) listOf("" to filtered) else {
+        val byStatus = filtered.groupBy { checks(it.id).section }
+        listOf("已收录", "还没查完", "未收录").mapNotNull { title -> byStatus[title]?.let { title to it } }
     }
-    // 「全部」下每段有小标题；选中单个分组时不重复显示
-    val showSections = tabs != null && selected == null
+    val showSections = checks != null
     val visible = sections.flatMap { it.second }
     // 从 tab 进列表时落哪一行：优先面板给的第一个未加入可改歌单，没有就这一组的第一行
     val rowTarget = focusId?.takeIf { id -> visible.any { it.id == id } } ?: visible.firstOrNull()?.id
-    fun sectionName(groupId: String): String =
-        if (groupId.isBlank()) "本地歌单" else providerName(tabs?.providers.orEmpty(), groupId)
     fun submit() {
         if (name.isBlank()) return
         onCreate(name.trim())
@@ -1185,29 +1205,46 @@ fun PlaylistPickerSheet(
             tabs?.onSelect?.invoke("")
         }
     }
-    /** 从 tab 进入列表：滚到目标行并拿焦点；这一组没有歌单就落在「新建歌单」上。 */
+    // 短屏上段标题和只读行可能占满一屏，默认方向键找不到下一段。按展示顺序移焦，段首带上标题。
+    fun targetIndex(id: String): Int {
+        var offset = 0
+        for ((_, group) in sections) {
+            val at = group.indexOfFirst { it.id == id }
+            if (at >= 0) return offset + if (at == 0) 0 else at + 1
+            offset += group.size + 1
+        }
+        return 0
+    }
+    @Composable
+    fun tvRowFocus(id: String, locked: Boolean): Modifier {
+        val navigation = Modifier.focusRequester(focusFor(id))
+            .onFocusChanged { if (id == rowTarget) rowFocused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                val delta = when (event.key) {
+                    Key.DirectionDown -> 1
+                    Key.DirectionUp -> -1
+                    else -> return@onPreviewKeyEvent false
+                }
+                val at = visible.indexOfFirst { it.id == id }
+                val target = visible.getOrNull(at + delta) ?: return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyDown) scope.launch {
+                    val info = listState.layoutInfo
+                    val shown = info.visibleItemsInfo.any { it.key == target.id && it.offset >= info.viewportStartOffset &&
+                        it.offset + it.size <= info.viewportEndOffset }
+                    if (!shown) listState.scrollToItem(targetIndex(target.id))
+                    focusFor(target.id).requestFocusWithRetry(maxFrames = PickerFocusRetryFrames)
+                }
+                true
+            }
+        return if (locked) navigation.tvFocusRing().focusable() else navigation
+    }
     fun enterList() {
         if (tabs == null) return
         if (rowTarget == null) {
             runCatching { focusNew.requestFocus() }
             return
         }
-        // 「全部」下段标题也占一个 Lazy 项，目标行在 LazyColumn 里的位置要加上前面所有标题和歌单
-        var lazyIndex = 0
-        if (showSections) {
-            for ((_, group) in sections) {
-                if (group.isEmpty()) continue
-                lazyIndex++ // 段标题
-                val at = group.indexOfFirst { it.id == rowTarget }
-                if (at >= 0) {
-                    lazyIndex += at
-                    break
-                }
-                lazyIndex += group.size
-            }
-        } else {
-            lazyIndex = visible.indexOfFirst { it.id == rowTarget }.coerceAtLeast(0)
-        }
+        val lazyIndex = targetIndex(rowTarget)
         // 面板是滑进来的、切分组会重排列表，晚几帧再滚/请求焦点，没接住就下一帧再试
         scope.launch {
             rowFocused = false
@@ -1215,7 +1252,7 @@ fun PlaylistPickerSheet(
                 androidx.compose.runtime.withFrameNanos { }
                 if (rowFocused) return@launch
                 runCatching { listState.scrollToItem(lazyIndex) }
-                runCatching { focusRow.requestFocus() }
+                runCatching { focusFor(rowTarget).requestFocus() }
             }
         }
     }
@@ -1235,7 +1272,7 @@ fun PlaylistPickerSheet(
             // tab 上要不到焦点时不干等着：面板是单独的窗口，窗口还没拿到输入焦点时对可横向滚动的
             // tab 行请求焦点会被静默拒绝（重试多久都没用）。退回列表里的目标行，面板照样能直接遥控操作，
             // 想切分组按一下上键就回到 tab 行
-            if (rowTarget != null) runCatching { focusRow.requestFocus() }
+            if (rowTarget != null) runCatching { focusFor(rowTarget).requestFocus() }
             return@LaunchedEffect
         }
         if (checks == null) return@LaunchedEffect
@@ -1248,8 +1285,8 @@ fun PlaylistPickerSheet(
                 if (newFocused) return@LaunchedEffect
                 runCatching { focusNew.requestFocus() }
             } else {
-                runCatching { listState.scrollToItem(visible.indexOfFirst { it.id == rowTarget }.coerceAtLeast(0)) }
-                runCatching { focusRow.requestFocus() }
+                runCatching { listState.scrollToItem(targetIndex(rowTarget)) }
+                runCatching { focusFor(rowTarget).requestFocus() }
             }
         }
     }
@@ -1365,10 +1402,11 @@ fun PlaylistPickerSheet(
                     }
                     sections.forEach { (groupId, group) ->
                         if (group.isEmpty()) return@forEach
-                        // 「全部」下按组插小标题，和歌单库的样子一致
                         if (showSections) {
-                            item(key = "head:$groupId", contentType = "pickerSection") {
-                                SectionLabel(sectionName(groupId), trailing = { CountTag("${group.size} 个") })
+                            // 首段固定锚点，查到第一张已收录歌单时列表顶部不会被挤出屏幕。
+                            val headerKey = if (groupId == sections.first().first) "pickerTop" else "head:$groupId"
+                            item(key = headerKey, contentType = "pickerSection") {
+                                SectionLabel(groupId, trailing = { CountTag("${group.size} 个") })
                             }
                         }
                         itemsIndexed(group, key = { _, playlist -> playlist.id }, contentType = { _, _ -> "pickerPlaylist" }) { index, playlist ->
@@ -1388,18 +1426,16 @@ fun PlaylistPickerSheet(
                                     title = playlist.name,
                                     index = index,
                                     count = group.size,
-                                    onClick = if (check.locked) null else ({ if (!check.busy) onPick(playlist.id) }),
+                                    onClick = check.verify ?: if (check.locked) null else ({ if (!check.busy) onPick(playlist.id) }),
                                     // 行内勾选框不带语义，勾没勾由整行提供（同 SwitchRow）；只读不是另一种「未勾选」
                                     modifier = Modifier
                                         .then(
-                                            if (playlist.id == rowTarget) {
-                                                Modifier.focusRequester(focusRow).onFocusChanged { rowFocused = it.isFocused }
-                                            } else {
-                                                Modifier
-                                            },
+                                            if (window.isTv) tvRowFocus(playlist.id, check.locked) else Modifier,
                                         )
                                         .semantics {
-                                            if (check.locked) {
+                                            if (check.verify != null) {
+                                                stateDescription = check.section + "，点按优先核对"
+                                            } else if (check.locked) {
                                                 stateDescription = "只读"
                                             } else {
                                                 role = androidx.compose.ui.semantics.Role.Checkbox
@@ -1428,6 +1464,7 @@ fun PlaylistPickerSheet(
                                         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                                             when {
                                                 check.busy -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                                check.verify != null -> Text("核对", color = MaterialTheme.colorScheme.primary)
                                                 check.locked -> Icon(
                                                     Icons.Filled.Lock,
                                                     contentDescription = null,

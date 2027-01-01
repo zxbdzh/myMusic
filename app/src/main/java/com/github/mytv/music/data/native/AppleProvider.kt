@@ -436,6 +436,12 @@ class AppleProvider : BaseNativeProvider(APPLE_INFO) {
     override suspend fun playlistSongs(cookie: String, id: String): List<Song> =
         fetchPlaylistDetail(cookie, id).second
 
+    override suspend fun playlistContains(cookie: String, id: String, keys: Set<String>): Boolean? {
+        val (playlist, songs) = fetchPlaylistDetail(cookie, id, strict = true)
+        if (songs.any { it.key in keys }) return true
+        return if (songs.isNotEmpty() && songs.distinctBy { it.key }.size == playlist.trackCount) false else null
+    }
+
     override suspend fun parsePlaylist(cookie: String, link: String): CollectionResult {
         val playlistId = extractAppleId(link, "playlist")
             ?: throw IllegalArgumentException("invalid apple music playlist link: $link")
@@ -760,7 +766,7 @@ class AppleProvider : BaseNativeProvider(APPLE_INFO) {
         return fetchChartSongs(cookie, ref, safeLimit)
     }
 
-    private suspend fun fetchPlaylistDetail(cookie: String, playlistId: String): Pair<Playlist, List<Song>> {
+    private suspend fun fetchPlaylistDetail(cookie: String, playlistId: String, strict: Boolean = false): Pair<Playlist, List<Song>> {
         val storefront = storefront(cookie)
         val resource = runCatching {
             val body = ampGet(
@@ -770,7 +776,8 @@ class AppleProvider : BaseNativeProvider(APPLE_INFO) {
             )
             json.decodeFromString<AppleResourceResponse>(body).data.firstOrNull()
         }.getOrNull() ?: throw IllegalStateException("apple playlist not found: $playlistId")
-        val tracks = fetchAllTrackResources(cookie, storefront, playlistId, resource.relationships.tracks)
+        if (strict) check(resource.id == playlistId)
+        val tracks = fetchAllTrackResources(cookie, storefront, playlistId, resource.relationships.tracks, strict)
         val playlist = playlistFromResource(resource)
         val songs = tracks.map { songFromCatalog(it, storefront) }
         return playlist.copy(trackCount = if (playlist.trackCount == 0 || songs.size > playlist.trackCount) songs.size else playlist.trackCount) to songs
@@ -790,10 +797,11 @@ class AppleProvider : BaseNativeProvider(APPLE_INFO) {
         storefront: String,
         playlistId: String,
         first: AppleTrackRelationship,
+        strict: Boolean = false,
     ): List<AppleResource> {
         val all = first.data.toMutableList()
         // 第一页就没满一页，说明没有了
-        if (first.data.size < APPLE_TRACK_PAGE) return all
+        if (first.data.size < APPLE_TRACK_PAGE && (!strict || first.next.isBlank())) return all
         var offset = first.data.size
         var guard = 0
         while (guard < 30) {
@@ -807,13 +815,18 @@ class AppleProvider : BaseNativeProvider(APPLE_INFO) {
                         "extend" to "extendedAssetUrls",
                     ),
                 )
-                json.decodeFromString<AppleResourceListResponse>(body).data
-            }.getOrNull()?.takeIf { it.isNotEmpty() } ?: break
-            all += page
-            offset += page.size
+                json.decodeFromString<AppleResourceListResponse>(body)
+            }.getOrElse { if (strict) throw it else null } ?: break
+            if (page.data.isEmpty()) {
+                check(!strict || page.next.isBlank())
+                return all
+            }
+            all += page.data
+            offset += page.data.size
             guard += 1
-            if (page.size < APPLE_TRACK_PAGE) break
+            if (page.data.size < APPLE_TRACK_PAGE && (!strict || page.next.isBlank())) return all
         }
+        check(!strict)
         return all
     }
 

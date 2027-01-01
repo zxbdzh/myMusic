@@ -355,7 +355,10 @@ class MHubProvider : BaseNativeProvider(MHUB_INFO) {
                 cover = obj.str("cover"),
                 trackCount = (obj["tracks"] as? JsonArray)?.size ?: 0,
                 source = MHUB_ID,
-                extra = mapOf("library" to "1"),
+                extra = buildMap {
+                    put("library", "1")
+                    if ((obj["tracks"] as? JsonArray)?.isEmpty() == true) put("confirmed_empty", "1")
+                },
             )
         }
     }

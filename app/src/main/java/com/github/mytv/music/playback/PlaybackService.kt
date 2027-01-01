@@ -4,6 +4,7 @@ import com.github.mytv.music.playback.karaoke.Karaoke
 import androidx.media3.common.PlaybackParameters
 import com.github.mytv.music.AppLog
 import com.github.mytv.music.data.AudioOutputMode
+import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.native.MHubTls
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -71,6 +72,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -468,12 +471,18 @@ class PlaybackService : MediaSessionService() {
         // 预载那一路是按上一首的倍速起的，换主后按当前设置补写一次
         applyPlaybackSpeed(next, playbackSpeed)
         next.addListener(mediaButtonStateListener)
+        orderRevision.value++
         refreshMediaButtonPreferences()
     }
 
     private val mediaButtonStateListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = refreshMediaButtonPreferences()
-        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = refreshMediaButtonPreferences()
+        override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+            orderRevision.value++
+            refreshMediaButtonPreferences()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) { orderRevision.value++ }
     }
 
     private fun publishActualAudio(exo: ExoPlayer, format: Format?) {
@@ -609,7 +618,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        if (running?.get() === this) running = null
+        if (running?.get() === this) {
+            running = null
+            orderRevision.value++
+        }
         flymeLyrics?.detach()
         flymeLyrics = null
         buttonStateJob?.cancel()
@@ -754,6 +766,19 @@ class PlaybackService : MediaSessionService() {
 
         @Volatile
         private var running: java.lang.ref.WeakReference<PlaybackService>? = null
+
+        // 列表不变时随机顺序也可能改变。只通知版本，打开位置面板时才复制顺序。
+        private val orderRevision = MutableStateFlow(0L)
+        internal val queueOrderRevision = orderRevision.asStateFlow()
+
+        /** 只读主播放器的现有顺序。控制器可能还在预演移动，队列对不上时不能拿旧下标报位置。 */
+        internal fun shuffleOrderFor(queue: List<Song>): IntArray? {
+            val player = running?.get()?.player ?: return null
+            if (!player.shuffleModeEnabled || player.mediaItemCount != queue.size ||
+                queue.indices.any { player.getMediaItemAt(it).mediaId != queue[it].key }
+            ) return null
+            return (player.shuffleOrder as? QueueShuffleOrder)?.order()?.takeIf { it.size == queue.size }
+        }
 
         /**
          * 强制退出：和「从最近任务划掉」一样用 [pauseAllPlayersAndStopSelf] 收场，在主线程调。

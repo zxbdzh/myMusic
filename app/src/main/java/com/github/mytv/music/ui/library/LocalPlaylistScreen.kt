@@ -799,6 +799,7 @@ fun LocalPlaylistScreen(
             playlists = playlists.filterNot { it.id == playlistId },
             onToggleFavorite = { actions.favorite(song) },
             onPlayNext = { actions.playSongNext(song) },
+            onAddToQueue = { actions.addToQueue(song) },
             onDownload = { actions.download(song) },
             onAddToPlaylist = { id -> actions.addSongToPlaylist(id, song) },
             onOpenSource = {

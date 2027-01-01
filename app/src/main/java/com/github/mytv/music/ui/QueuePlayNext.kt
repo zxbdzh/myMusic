@@ -1,9 +1,42 @@
 package com.github.mytv.music.ui
 
 import com.github.mytv.music.aggregate.CanonicalTrack
+import com.github.mytv.music.data.RepeatMode
 import com.github.mytv.music.data.Song
 
 internal data class PlayNextPick(val track: CanonicalTrack, val queueIndex: Int?)
+
+internal data class QueueRequest(val tracks: List<CanonicalTrack>, val queueId: Int, val next: Boolean)
+
+/** 列表下标映射到播放序号，多选共用一份。未恢复的随机队列没有确定顺序。 */
+internal fun queueRanks(size: Int, shuffle: Boolean, order: IntArray?): IntArray? {
+    if (!shuffle) return IntArray(size) { it + 1 }
+    if (order == null || order.size != size) return null
+    val ranks = IntArray(size)
+    order.forEachIndexed { rank, index ->
+        if (index !in ranks.indices || ranks[index] != 0) return null
+        ranks[index] = rank + 1
+    }
+    return ranks
+}
+
+internal fun queuePosition(ranks: IntArray?, current: Int, target: Int, repeat: RepeatMode): String {
+    if (ranks == null) return if (current == target) "当前歌曲 · 随机顺序待确定" else "随机顺序待确定"
+    val rank = ranks.getOrNull(target) ?: return "播放队列正在更新"
+    val position = "第 $rank 首"
+    val from = ranks.getOrNull(current) ?: return position
+    val status = when {
+        current == target -> "当前歌曲"
+        repeat == RepeatMode.One -> "单曲循环中，不会自动切换"
+        rank < from && repeat == RepeatMode.Off -> "本轮已过"
+        else -> {
+            // 只算两首之间的歌曲，当前歌曲和目标歌曲都不计入等待数。
+            val wait = (rank - from + ranks.size) % ranks.size - 1
+            if (wait == 0) "下一首播放" else "还要等 $wait 首"
+        }
+    }
+    return "$position · $status"
+}
 
 internal fun playNextPicks(
     requested: List<CanonicalTrack>,

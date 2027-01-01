@@ -21,6 +21,8 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.focusGroup
@@ -205,6 +207,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * 避免把同一条信令一层层穿过三套播放器布局。
  */
 internal val LocalShareLyricsRequest = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+private val LocalChangeLyrics = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 fun PlayerScreen(
@@ -250,15 +253,19 @@ fun PlayerScreen(
     // 歌曲评论：更多菜单和遥控器长按左键共用，切歌后自动关掉上一首的面板
     var commentsOpen by remember(song.key) { mutableStateOf(false) }
     var loopOpen by remember(song.key) { mutableStateOf(false) }
+    var changeLyricsOpen by remember(song.key) { mutableStateOf(false) }
+    val changeLyrics: (() -> Unit)? = if (!song.isLive && song.source.isNotBlank() && song.id.isNotBlank()) {
+        { changeLyricsOpen = true }
+    } else null
     // 「加到歌单」面板：打开那一刻的这首。面板开着时切了歌，勾的还是打开时那首，不会悄悄改到下一首上
     var playlistSong by remember { mutableStateOf<Song?>(null) }
     // 歌词分享：全屏歌词长按任意一句进选句层，再进分享页；会话是长按那一刻的快照。
     // 电视没有长按手势，入口放在控制条的「分享歌词」；分享页里电视只保留听歌链接。
-    val shareAllowed = true
+    val shareAllowed = state.lyricsKey == song.key && state.lyrics.isNotBlank()
     var share by remember { mutableStateOf<ShareSession?>(null) }
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
-    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen || loopOpen
+    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen || loopOpen || changeLyricsOpen
     val idle = rememberIdleState(
         holdAwake = overlayOpen || tabletop,
         forceIdle = animationOpen && window.isTv,
@@ -327,7 +334,7 @@ fun PlayerScreen(
             val next = (current + delta).coerceIn(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS)
             controller.adjustOffset(song, lyricsState.lyrics.takeUnless { lyricsLoading }, current, next)
             lyricOffsetState.value = next
-            actions.rememberLyric(key) { it.copy(offsetMs = next) }
+            actions.setLyricOffset(key, next)
         }
     }
     val director = rememberLyricDirector(song, state.lyricStage, stageLyrics, lyricsLoading, position, state.playing, actions)
@@ -407,6 +414,7 @@ fun PlayerScreen(
     val seedColor = LocalSeedColor.current
     // 长按和「更多 › 分享歌词」/电视控制条共用一个入口：都按当前句开局，选句层里再增减
     fun openShare(hit: Int? = null) {
+        if (!shareAllowed || lyricsLoading) return
         val lines = pickLines(lyrics.displayLines())
         if (lines.isEmpty()) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -527,6 +535,9 @@ fun PlayerScreen(
             }
             add(TvDockItem(Icons.Filled.Timer, "歌词延迟", lyricOffsetEntry.open, action = TvDockAction.LyricOffset))
             if (openLoop != null) add(TvDockItem(Icons.Filled.Repeat, "歌词循环", openLoop, on = loop != null, action = TvDockAction.LyricLoop))
+            if (changeLyrics != null) {
+                add(TvDockItem(Icons.Filled.Lyrics, "更换歌词", changeLyrics, action = TvDockAction.LyricChoice))
+            }
             if (artist.isNotBlank()) {
                 add(TvDockItem(
                     Icons.Filled.Person,
@@ -648,10 +659,11 @@ fun PlayerScreen(
             LocalPlayerQuality provides qualityEntry,
             LocalPlayerComments provides commentsEntry,
             LocalPlayerLyricOffset provides lyricOffsetEntry,
+            LocalChangeLyrics provides changeLyrics,
             LocalPlayerSpeed provides speedEntry,
             LocalFloatingLyricsLocked provides state.floatingLyricsStyle.locked,
             LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed },
-            LocalShareLyricsRequest provides { openShare() },
+            LocalShareLyricsRequest provides if (shareAllowed) ({ openShare() }) else null,
             LocalStageBackdrop provides stageBackdrop,
             LocalStageLatent provides latentReport,
         ) {
@@ -852,6 +864,9 @@ fun PlayerScreen(
     if (loopOpen && lines.isNotEmpty()) {
         LyricLoopDialog(song.key, lines, state.duration, position.value, loop, controller::start) { loopOpen = false }
     }
+    if (changeLyricsOpen) {
+        LyricChoiceSheet(song, state.lyricVersion.takeIf { lyricsReady }, actions.model) { changeLyricsOpen = false }
+    }
     if (lyricOffsetOpen) {
         LyricOffsetDialog(lyricOffsetMs, adjustLyricOffset) { lyricOffsetOpen = false }
     }
@@ -993,21 +1008,21 @@ internal val LocalFloatingLyricsLocked = androidx.compose.runtime.staticComposit
 
 /**
  * 播放速度：几档常用值横排，选中立即生效（对话框不关，方便边听边换），点「完成」收起。
- * 设置页里同一组档位；这里改的和设置页是同一个持久化值。
+ * 听书与音乐各自使用对应的档位和存储。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit) {
+internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, listening: Boolean = false, onDismiss: () -> Unit) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("播放速度") },
+        title = { Text(if (listening) "听书倍速" else "播放速度") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PlaybackSpeed.OPTIONS.forEach { speed ->
+                    PlaybackSpeed.options(listening).forEach { speed ->
                         MusicChip(
                             PlaybackSpeed.label(speed),
                             entry.speed == speed,
@@ -1016,7 +1031,8 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit)
                     }
                 }
                 Text(
-                    "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
+                    if (listening) "听书和音乐分别记忆倍速。开启听书同步后，同一账号沿用上次手动选择的倍速。"
+                    else "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1057,6 +1073,7 @@ internal fun MoreMenu(
     val comments = LocalPlayerComments.current
     val lyricOffset = LocalPlayerLyricOffset.current
     val openLoop = LocalLyricLoopRequest.current
+    val changeLyrics = LocalChangeLyrics.current
     val speedEntry = LocalPlayerSpeed.current
     // 开桌面歌词要先有悬浮窗权限：没有就跳系统授权页，回来再开
     val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -1115,6 +1132,14 @@ internal fun MoreMenu(
                         )
                     },
                     onClick = { open = false; speedOpen = true },
+                    modifier = itemModifier,
+                )
+            }
+            if (changeLyrics != null) {
+                DropdownMenuItem(
+                    text = { Text("更换歌词") },
+                    leadingIcon = { Icon(Icons.Filled.Lyrics, null) },
+                    onClick = { open = false; changeLyrics() },
                     modifier = itemModifier,
                 )
             }

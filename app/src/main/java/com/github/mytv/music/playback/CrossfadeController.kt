@@ -222,6 +222,10 @@ internal class CrossfadeController(
             return
         }
         if (!enabled) return
+        if (app.lyricLoop.state.value != null) {
+            if (secondary != null) cancel("歌词循环")
+            return
+        }
         // nextMediaItemIndex 为手动切歌忽略单曲循环，自动过渡不能沿用它。
         if (player.repeatMode == Player.REPEAT_MODE_ONE) {
             if (secondary != null) cancel("单曲循环")

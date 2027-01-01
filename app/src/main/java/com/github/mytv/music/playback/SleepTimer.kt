@@ -32,10 +32,16 @@ class SleepTimer(private val scope: CoroutineScope) {
     val state: StateFlow<SleepTimerState> = _state.asStateFlow()
     private var player: ExoPlayer? = null
     private var job: Job? = null
+    // 循环与「播完这首再停」共用曲尾保护，退出任一项不能撤掉另一项。
+    internal var lyricLoopActive = false
+        set(value) {
+            field = value
+            player?.pauseAtEndOfMediaItems = value || _state.value.endOfTrack
+        }
 
     private val listener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && _state.value.endOfTrack) {
+            if (!lyricLoopActive && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && _state.value.endOfTrack) {
                 player?.pauseAtEndOfMediaItems = false
                 _state.value = SleepTimerState()
             }
@@ -84,7 +90,7 @@ class SleepTimer(private val scope: CoroutineScope) {
         job?.cancel()
         job = null
         player?.volume = 1f
-        player?.pauseAtEndOfMediaItems = false
+        player?.pauseAtEndOfMediaItems = lyricLoopActive
         _state.value = SleepTimerState()
     }
 

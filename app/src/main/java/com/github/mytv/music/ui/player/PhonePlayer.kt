@@ -82,7 +82,6 @@ import com.github.mytv.music.ui.linearWords
 import com.github.mytv.music.ui.lyricLineEnd
 import com.github.mytv.music.ui.artist.artistNameRanges
 import com.github.mytv.music.ui.components.IconButton
-import com.github.mytv.music.ui.components.LocalAppWindow
 import com.github.mytv.music.ui.components.WavySeekBar
 import com.github.mytv.music.ui.player.stage.AnimationSheetButton
 import com.github.mytv.music.ui.player.stage.LyricStage
@@ -109,6 +108,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun PhonePlayer(
     song: Song,
+    short: Boolean,
     playing: Boolean,
     duration: Long,
     position: State<Long>,
@@ -166,7 +166,6 @@ internal fun PhonePlayer(
         label = "previewSpace",
     )
     val coverOnTop = rememberUpdatedState(lyricsMode)
-    val short = LocalAppWindow.current.short
     val bottomChrome = LocalPlayerBottomChrome.current
     // 这一份是播放页默认界面和控制区的量法；离开组合（换设备形态、关播放页）时撤掉
     DisposableEffect(bottomChrome) { onDispose { bottomChrome.clear(PlayerBottomChrome.Panel) } }

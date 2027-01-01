@@ -899,6 +899,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), updateState.value.copy(progress = 0f))
     val equalizerState = app.equalizer.state
     val sleepTimer = app.sleepTimer.state
+    internal val lyricLoop get() = app.lyricLoop
 
     /** 「天天听歌」的本机听歌计时，只给汽水的任务进度当个参考。 */
     val listenTaskState: StateFlow<ListenTaskState> = app.listenTasks.state
@@ -7458,6 +7459,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             listeningHistory.save(it, position, base.value.duration, advance = true)
             listeningSync.refresh(again = true)
         }
+        lyricLoop.state.value?.let { if (position !in it) lyricLoop.stop() }
         controller?.seekTo(position)
         progressJumpAllowed = true
         _position.value = position.coerceAtLeast(0)
@@ -9047,7 +9049,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
          * 就暂停只留提示。用户已经切走时只提示，不再动播放器。
          */
         private fun skipUnplayable(index: Int, title: String, message: String) {
-            if (base.value.queue.getOrNull(index)?.isChapter == true) {
+            if (base.value.queue.getOrNull(index)?.isChapter == true || lyricLoop.state.value != null) {
                 controller?.pause()
                 base.update { it.copy(playbackNotice = message) }
                 return
@@ -9412,7 +9414,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun maybePrefetchNextForCrossfade(player: Player, position: Long, duration: Long) {
         if (base.value.current?.isChapter == true) return
-        if (!settingsState.value.crossfadeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) return
+        if (!settingsState.value.crossfadeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE || lyricLoop.state.value != null) return
         if (duration == C.TIME_UNSET || duration <= 0) return
         if (duration - position <= 0) return
         val queue = base.value.queue

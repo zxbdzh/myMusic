@@ -446,6 +446,7 @@ class MusicActions(internal val model: MusicViewModel) {
     fun setLyricText(transform: (com.github.mytv.music.data.LyricTextPrefs) -> com.github.mytv.music.data.LyricTextPrefs) =
         model.setLyricText(transform)
     suspend fun lyricMemory(songKey: String) = model.lyricMemory(songKey)
+    internal fun lyricAlignmentPosition(songKey: String) = model.lyricAlignmentPosition(songKey)
     fun rememberLyric(songKey: String, update: (com.github.mytv.music.data.LyricMemoryEntry) -> com.github.mytv.music.data.LyricMemoryEntry) =
         model.rememberLyric(songKey, update)
     suspend fun lyricMemoryModeCount() = model.lyricMemoryModeCount()

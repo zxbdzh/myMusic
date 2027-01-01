@@ -9690,6 +9690,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var progressClock = ProgressClock()
     private var lastProgressRaw = -1L
 
+    /** 点选歌词时取这一刻的进度，切歌途中不把新录音的时间记给旧录音。 */
+    internal fun lyricAlignmentPosition(key: String): Long? {
+        if (base.value.current?.key != key) return null
+        val player = controller
+        if (player == null || player.mediaItemCount == 0) {
+            return dormant?.takeIf { it.current.key == key }?.cursor?.positionMs
+        }
+        if (player.currentMediaItem?.mediaId != key) return null
+        val clock = progressClock
+        val now = if (player.isPlaying && !progressJumpAllowed && clock.key == key) {
+            clock.positionAt(SystemClock.elapsedRealtime())
+        } else player.currentPosition
+        return now.coerceAtLeast(0L).coerceAtMost(player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    }
+
     /** 跳转、切歌、播放/缓冲状态变化时允许进度倒退一次。 */
     private var progressJumpAllowed = true
 

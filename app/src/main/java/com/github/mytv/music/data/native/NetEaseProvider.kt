@@ -20,6 +20,8 @@ import com.github.mytv.music.data.normalizePublishTime
 import com.github.mytv.music.data.toAlbumSummary
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -1338,7 +1340,15 @@ class NetEaseProvider internal constructor(
             put("csrf_token", "")
         }
         val response = weapiPost(PLAYLIST_API, body, cookie, sendCookie = sendCookie)
-        val data = json.decodeFromString<NeteasePlaylistResponse>(response.body)
+        return readPlaylistDetail(response.body, maxSongs) { fetchSongsBatch(cookie, it) }
+    }
+
+    internal suspend fun readPlaylistDetail(
+        raw: String,
+        maxSongs: Int,
+        fetch: suspend (List<String>) -> List<Song>,
+    ): Pair<Playlist, List<Song>> {
+        val data = json.decodeFromString<NeteasePlaylistResponse>(raw)
         if (data.code != 200) throw IllegalStateException("netease api error code: ${data.code}")
         val detail = data.playlist ?: throw IllegalStateException("netease playlist not found")
         val playlist = Playlist(
@@ -1352,13 +1362,36 @@ class NetEaseProvider internal constructor(
             source = "netease",
             link = "https://music.163.com/#/playlist?id=${detail.id}",
         )
-        var ids = detail.trackIds.map { it.id.toString() }
-        if (maxSongs > 0 && ids.size > maxSongs) ids = ids.take(maxSongs)
-        val songs = mutableListOf<Song>()
-        ids.chunked(500).forEach { batch ->
-            runCatching { fetchSongsBatch(cookie, batch) }.getOrDefault(emptyList()).let { songs += it }
+        val ids = detail.trackIds.map { it.id.toString() }
+        // 试听和榜单只取前几首，不能用整张歌单的数量校验。
+        val limited = maxSongs > 0
+        val requested = if (limited) ids.take(maxSongs) else ids
+        var pending = requested.distinct()
+        if (!limited) {
+            check(pending.size == detail.trackCount && detail.trackIds.all { it.id > 0 }) {
+                "歌单中的曲目编号未读取完整"
+            }
         }
-        return playlist to songs
+        val found = mutableMapOf<String, Song>()
+        // 详情接口即使成功也可能只返回部分歌曲。按 ID 补一次，不能用条数或返回顺序判断。
+        repeat(if (limited) 1 else 2) {
+            for (batch in pending.chunked(500)) {
+                currentCoroutineContext().ensureActive()
+                val songs = try {
+                    fetch(batch)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    continue
+                }
+                val expected = batch.toHashSet()
+                for (song in songs) if (song.id in expected) found[song.id] = song
+            }
+            pending = pending.filterNot(found::containsKey)
+        }
+        currentCoroutineContext().ensureActive()
+        check(limited || pending.isEmpty()) { "还有 ${pending.size} 首歌未加载完成" }
+        return playlist to requested.mapNotNull(found::get)
     }
 
     private suspend fun fetchSongsBatch(cookie: String, songIds: List<String>): List<Song> {
@@ -1375,6 +1408,7 @@ class NetEaseProvider internal constructor(
         }
         val response = weapiPost(DETAIL_API, body, cookie, sendCookie = false)
         val data = json.decodeFromString<NeteaseSongDetailResponse>(response.body)
+        check(data.code == 200) { "netease api error code: ${data.code}" }
         // v3/song/detail 的音质权限在兄弟数组 privileges 里，不在 songs 内
         val privileges = data.privileges.associateBy { it.id }
         return data.songs.map { item ->
@@ -2071,6 +2105,7 @@ private data class NeteaseRadioAlbum(
 
 @Serializable
 private data class NeteaseSongDetailResponse(
+    val code: Int = 0,
     val songs: List<NeteaseDetailSong> = emptyList(),
     val privileges: List<NeteasePrivilege> = emptyList(),
 )

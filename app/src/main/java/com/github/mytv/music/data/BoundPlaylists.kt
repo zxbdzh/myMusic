@@ -1,5 +1,41 @@
 package com.github.mytv.music.data
 
+import androidx.room.withTransaction
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+// 同步期间退出再登录同一账号，凭据可能相同，仍需核对登录变更时间。
+internal fun CookieSnapshot.samePlaylistAccount(current: CookieSnapshot, provider: String): Boolean =
+    cookies[provider].orEmpty() == current.cookies[provider].orEmpty() && updatedAt[provider] == current.updatedAt[provider]
+
+internal suspend fun AppDatabase.applyBoundRefresh(
+    playlist: PlaylistEntity,
+    songs: List<Song>,
+    now: Long,
+    entryOf: (String, Int, Song) -> PlaylistEntryEntity,
+    accountIsCurrent: suspend () -> Boolean,
+): Pair<PlaylistEntity, BoundDiff>? = withTransaction {
+    // 读取期间可能改名、删除或换绑，按事务内的最新绑定决定能否覆盖。
+    val dao = library()
+    val id = playlist.id
+    val latest = dao.playlistOnce(id) ?: return@withTransaction null
+    if (latest.deletedAt != null || latest.linkProvider != playlist.linkProvider || latest.linkId != playlist.linkId) {
+        return@withTransaction null
+    }
+    check(accountIsCurrent()) { "账号已切换" }
+    val diff = boundDiff(dao.entriesOnce(id).map { it.songKey }, songs.map { it.key })
+    dao.replaceEntries(id, songs.distinctBy { it.key }.mapIndexed { index, song -> entryOf(id, index, song) })
+    if (diff.changed) {
+        dao.putPlaylist(latest.copy(linkSyncedAt = now, updatedAt = now, dirty = true))
+    } else {
+        dao.putPlaylist(latest.copy(linkSyncedAt = now))
+    }
+    // 大歌单写入期间也能切换账号或取消，必须抛出异常让曲目和同步时间一起回滚。
+    check(accountIsCurrent()) { "账号已切换" }
+    currentCoroutineContext().ensureActive()
+    latest to diff
+}
+
 /** 平台歌单刷新后的内容差异，用于提示“新增几首、移除几首”。 */
 data class BoundDiff(val added: Int, val removed: Int) {
     val changed get() = added > 0 || removed > 0

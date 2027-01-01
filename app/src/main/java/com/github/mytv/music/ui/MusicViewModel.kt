@@ -117,7 +117,8 @@ import com.github.mytv.music.data.native.SodaStreaming
 import com.github.mytv.music.data.native.SodaWelfare
 import com.github.mytv.music.data.bindingTarget
 import com.github.mytv.music.data.platformImportMarks
-import com.github.mytv.music.data.boundDiff
+import com.github.mytv.music.data.applyBoundRefresh
+import com.github.mytv.music.data.samePlaylistAccount
 import com.github.mytv.music.data.prependPlaylistEntries
 import com.github.mytv.music.data.CollectionView
 import com.github.mytv.music.data.CoverShapeChoice
@@ -5241,6 +5242,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * （下次打开会再试）；手动同步总是执行并给出结果提示。
      */
     fun refreshBoundPlaylist(id: String, manual: Boolean = false, force: Boolean = false) {
+        val requestedCookie = cookieFor("netease")
         launchPlaylistEdit {
             val playlist = libraryDao.playlistOnce(id) ?: return@launchPlaylistEdit
             if (playlist.deletedAt != null || !playlist.bound) {
@@ -5255,37 +5257,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             } else if (reorderJobs[id] != null) {
                 return@launchPlaylistEdit
             }
-            val songs = runCatching {
-                app.repository.playlistSongs(playlist.linkProvider, cookieFor(playlist.linkProvider), playlist.linkId)
+            val (latest, diff) = runCatching {
+                val provider = playlist.linkProvider
+                val account = if (provider == "netease") app.settings.cookieSnapshot() else null
+                val cookie = if (account == null) cookieFor(provider) else account.cookies[provider].orEmpty()
+                if (account != null) check(cookie == requestedCookie) { "账号已切换" }
+                val songs = app.repository.playlistSongs(provider, cookie, playlist.linkId)
+                if (songs.isEmpty()) {
+                    if (manual) message("平台歌单暂时没有歌曲，本机内容保持不变")
+                    return@launchPlaylistEdit
+                }
+                app.database.applyBoundRefresh(playlist, songs, now, ::entryOf) {
+                    account == null || account.samePlaylistAccount(app.settings.cookieSnapshot(), provider)
+                } ?: return@launchPlaylistEdit
             }.getOrElse {
                 if (it is CancellationException) throw it
                 if (manual) message("同步失败：${it.message ?: "平台没有响应"}", error = true)
                 return@launchPlaylistEdit
             }
-            if (songs.isEmpty()) {
-                if (manual) message("平台歌单暂时没有歌曲，本机内容保持不变")
-                return@launchPlaylistEdit
-            }
-            // 拉平台要几秒：期间可能改了名、解除了绑定或删了歌单，重新读一次再写回，
-            // 别把拉取前的那一整行盖回去（解除绑定会被写活、改名会被改回去）
-            val latest = libraryDao.playlistOnce(id) ?: return@launchPlaylistEdit
-            if (latest.deletedAt != null) return@launchPlaylistEdit
-            // 拉取期间被解绑或换绑（包括同步带来的“另一台设备编辑过”）：不能再拿平台内容盖掉
-            if (latest.linkProvider != playlist.linkProvider || latest.linkId != playlist.linkId) return@launchPlaylistEdit
-            val entries = libraryDao.entriesOnce(id)
-            val diff = boundDiff(entries.map { it.songKey }, songs.map { it.key })
-            libraryDao.replaceEntries(
-                id,
-                songs.distinctBy { it.key }.mapIndexed { index, song ->
-                    PlaylistEntryEntity(id, index, song.key, json.encodeToString(song.forStorage()))
-                },
-            )
-            if (diff.changed) {
-                libraryDao.putPlaylist(latest.copy(linkSyncedAt = now, updatedAt = now, dirty = true))
-                app.sync.onLocalChange()
-            } else {
-                libraryDao.putPlaylist(latest.copy(linkSyncedAt = now))
-            }
+            if (diff.changed) app.sync.onLocalChange()
             if (manual || diff.changed) {
                 val parts = buildList {
                     if (diff.added > 0) add("新增 ${diff.added} 首")

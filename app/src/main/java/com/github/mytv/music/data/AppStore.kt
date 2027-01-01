@@ -488,6 +488,15 @@ class SettingsStore(
     private val layoutModeKey = stringPreferencesKey("layout_mode")
     private val cookiesKey = stringPreferencesKey("cookies")
     private val cookieUpdatedAtKey = stringPreferencesKey("cookie_updated_at")
+    private val sodaLyricSession = stringPreferencesKey("soda_lyric_session")
+
+    // 汽水会自动换发会话。只在当前凭据与上次续期结果一致时沿用原分区，主动换号不继承。
+    private fun lyricSession(values: Preferences, cookie: String): String {
+        val digest = favoriteCredentialFingerprint(cookie)
+        val previous = values[sodaLyricSession].orEmpty()
+        return if (previous.startsWith("$digest:")) previous.substringAfter(':') else digest
+    }
+
     private val favoriteSyncKey = stringPreferencesKey("favorite_sync")
     private val favoriteSyncEnabledKey = booleanPreferencesKey("favorite_sync_enabled")
     private val syncSizeLimitKey = intPreferencesKey("sync_size_limit_mb")
@@ -624,6 +633,13 @@ class SettingsStore(
     private val githubMirrorKey = stringPreferencesKey("github_mirror")
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    internal val lyricCredentials = context.dataStore.data.map { values ->
+        val cookies = runCatching { json.decodeFromString<Map<String, String>>(values[cookiesKey] ?: "{}") }
+            .getOrDefault(emptyMap())
+        val soda = cookies["soda"] ?: return@map cookies
+        cookies + ("soda" to lyricSession(values, soda))
+    }
 
     private fun libraryPlaylistLastPlayedPrefs(values: Preferences): Map<String, Long> = runCatching {
         json.decodeFromString<Map<String, Long>>(values[libraryPlaylistLastPlayedKey] ?: "{}")
@@ -1516,6 +1532,9 @@ class SettingsStore(
             if (current[provider] != expectedRaw) return@edit
             val merged = mergeCookieHeader(current[provider].orEmpty(), updates)
             if (merged == current[provider].orEmpty()) return@edit
+            if (provider == "soda") {
+                values[sodaLyricSession] = favoriteCredentialFingerprint(merged) + ":" + lyricSession(values, expectedRaw)
+            }
             values[cookiesKey] = json.encodeToString(current + (provider to merged))
             written = true
         }
@@ -2299,6 +2318,9 @@ interface LibraryDao {
             "WHERE p.deleted_at IS NULL AND e.song_key IN (:keys)"
     )
     fun playlistsWithSongs(keys: List<String>): Flow<List<String>>
+    // MHub 的底层平台只存在 payload 中，同一个 song_key 还需核对平台。
+    @Query("SELECT e.* FROM playlist_entries e JOIN playlists p ON p.id = e.playlist_id WHERE p.deleted_at IS NULL AND e.song_key = :key")
+    fun playlistEntriesForKey(key: String): Flow<List<PlaylistEntryEntity>>
     // 必须 upsert 不能 INSERT OR REPLACE：REPLACE 先删旧行再插入，playlist_entries 的
     // ON DELETE CASCADE 会把整份曲目连带删掉（刷新绑定歌单、解除绑定都会把歌曲清空）
     @Upsert suspend fun putPlaylist(playlist: PlaylistEntity)

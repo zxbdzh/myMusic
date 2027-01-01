@@ -791,6 +791,23 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
         return playlists
     }
 
+    override suspend fun playlistContains(cookie: String, id: String, keys: Set<String>): Boolean? {
+        if (id != QQ_FAVORITE_PLAYLIST_ID) return super.playlistContains(cookie, id, keys)
+        val uin = normalizeQqUin(cookie)
+        if (uin.isBlank()) return null
+        var count = -1
+        val songs = qqFavoritePages { page -> fetchProfileOrderSongs(cookie, uin, page, 300).also { count = it.first } }
+        if (songs.any { it.key in keys }) return true
+        return if (songs.size == count) false else null
+    }
+
+    override suspend fun playlistSongsForCheck(cookie: String, id: String): List<Song> {
+        if (id != QQ_FAVORITE_PLAYLIST_ID) return playlistSongs(cookie, id)
+        val uin = normalizeQqUin(cookie)
+        check(uin.isNotBlank())
+        return qqFavoritePages { page -> fetchProfileOrderSongs(cookie, uin, page, 300) }
+    }
+
     override suspend fun playlistSongs(cookie: String, id: String): List<Song> {
         val playlistId = id.trim()
         if (playlistId == QQ_FAVORITE_PLAYLIST_ID) {
@@ -1477,9 +1494,8 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
             if (playlistId.isEmpty()) continue
             val name = firstNonEmpty(item.dissName, item.title)
             if (name.isEmpty()) continue
-            var trackCount = item.songCount
-            if (trackCount == 0) trackCount = item.songNum
-            if (trackCount == 0) trackCount = item.songCnt
+            val counts = listOfNotNull(item.songCount, item.songNum, item.songCnt)
+            val trackCount = counts.firstOrNull { it > 0 } ?: 0
             val dirId = if (item.dirid > 0) item.dirid.toString() else ""
             val playCount = if (item.listenNum != 0) item.listenNum else item.visitnum
             addPlaylist(
@@ -1502,7 +1518,7 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
                         "dirid" to dirId,
                         "tid" to item.tid.toString(),
                         "commit_time" to item.commitTime,
-                    ),
+                    ) + if (counts.isNotEmpty() && trackCount == 0) mapOf("confirmed_empty" to "1") else emptyMap(),
                 )
             )
         }
@@ -3262,7 +3278,7 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
         return "https://y.qq.com/n/ryqq/playlist/$playlistId"
     }
 
-    private fun normalizeQqUin(cookie: String): String {
+    internal fun normalizeQqUin(cookie: String): String {
         var uin = firstNonEmpty(
             cookieValue(cookie, "qm_str_musicid"),
             cookieValue(cookie, "wxuin"),
@@ -3625,9 +3641,19 @@ class QQProvider : BaseNativeProvider(QQ_INFO) {
     }
 }
 
-/**
- * 会员产品与等级：svip/超级会员，vip/豪华绿钻；identity.level 或 userinfo.music_level 是会员等级。
- */
+// 收藏列表的总数来自平台；重复页或空页不能无限重试，也不能把截断的列表当成完整歌单。
+internal suspend fun qqFavoritePages(read: suspend (Int) -> Pair<Int, List<Song>>): List<Song> {
+    val songs = linkedMapOf<String, Song>()
+    var page = 1
+    while (true) {
+        val (total, items) = read(page++)
+        val before = songs.size
+        items.forEach { songs[it.key] = it }
+        if (songs.size >= total || songs.size == before) return songs.values.toList()
+    }
+}
+
+/** 会员产品与等级：svip/超级会员，vip/豪华绿钻；identity.level 或 userinfo.music_level 是会员等级。 */
 internal fun qqMembershipLabel(data: JsonObject?): String? {
     data ?: return null
     val identity = data["identity"] as? JsonObject
@@ -4187,9 +4213,9 @@ private data class QQUserDiss(
     val title: String = "",
     @SerialName("diss_cover") val dissCover: String = "",
     val cover: String = "",
-    @SerialName("song_cnt") val songCnt: Int = 0,
-    @SerialName("song_num") val songNum: Int = 0,
-    @SerialName("song_count") val songCount: Int = 0,
+    @SerialName("song_cnt") val songCnt: Int? = null,
+    @SerialName("song_num") val songNum: Int? = null,
+    @SerialName("song_count") val songCount: Int? = null,
     @SerialName("listen_num") val listenNum: Int = 0,
     val visitnum: Int = 0,
     @SerialName("diss_desc") val dissDesc: String = "",
@@ -4238,7 +4264,7 @@ private data class QQProfileSongsResponse(
 
 @Serializable
 private data class QQProfileSongsData(
-    val totalsong: Int = 0,
+    val totalsong: Int = -1,
     val songlist: List<QQProfileSongEntry> = emptyList(),
 )
 

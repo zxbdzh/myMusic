@@ -14,6 +14,24 @@ class LyricLoopTest {
         [00:07.00]停下""".trimIndent())
     private val lines = loopLines(song, synced)
 
+    @Test fun alignUndoAndResetKeepLoopOnTheSelectedLine() {
+        val initial = checkNotNull(lyricLoop(song.key, lines, 1, 1, 9000))
+        var range = initial
+        var previous = 0L
+        val timing = com.github.mytv.music.ui.player.LyricTiming(previous) { next ->
+            range = checkNotNull(range.withOffset(song, synced, previous, next, 9000))
+            previous = next
+        }
+        assertTrue(timing.align(lines[1], 3300L))
+        assertEquals(3300L, range.startMs)
+        timing.undo()
+        assertEquals(initial, range)
+        timing.adjust(-500L)
+        assertEquals(1800L, range.startMs)
+        timing.reset()
+        assertEquals(initial, range)
+    }
+
     @Test fun singleLineExcludesNextStart() {
         val loop = checkNotNull(lyricLoop(song.key, lines, 1, 1, 9000))
         assertEquals(LyricLoop(song.key, 1..1, 2300, 4500), loop)

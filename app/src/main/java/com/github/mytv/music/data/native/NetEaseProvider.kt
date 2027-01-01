@@ -76,13 +76,14 @@ private val NETEASE_URL_TRAILING = charArrayOf(
     ')', '）', ']', '】', '》', '」', '』', '"', '\'', ',', '，', '。', '、', ';', '；', '!', '！', '?', '？',
 )
 
-class NetEaseProvider internal constructor(
+open class NetEaseProvider internal constructor(
     private val accountApi: String,
     private val songLikeApi: String,
 ) : BaseNativeProvider(NETEASE_INFO) {
     constructor() : this(USER_ACCOUNT_API, SONG_LIKE_API)
 
     private val json = NativeHttp.json
+    private val playlistSongsCache = PlaylistSongCache(ttlMs = 24 * 60 * 60_000L)
     private val urlCache = ConcurrentHashMap<String, CachedUrl>()
     private val shortLinkCache = ConcurrentHashMap<String, String>()
     /** 音质探测结果按 cookie 缓存：探测要打十几次取流接口，不能每次进设置页都重跑。 */
@@ -533,13 +534,13 @@ class NetEaseProvider internal constructor(
     private fun JsonObject.profileUserId(): Long? =
         (this["profile"] as? JsonObject)?.long("userId")?.takeIf { it > 0 }
 
-    private suspend fun playlistDetail(cookie: String, id: String): NeteasePlaylistDetail {
+    private suspend fun playlistDetail(cookie: String, id: String, sendCookie: Boolean = true): NeteasePlaylistDetail {
         val body = buildJsonObject {
             put("id", id)
             put("n", 0)
             put("csrf_token", "")
         }
-        val response = weapiPost(PLAYLIST_API, body, cookie)
+        val response = weapiPost(PLAYLIST_API, body, cookie, sendCookie = sendCookie)
         val data = json.decodeFromString<NeteasePlaylistResponse>(response.body)
         if (data.code != 200) {
             val failure = if (data.code == 404) PlaylistWriteFailure.SongNotFound else PlaylistWriteFailure.Other
@@ -1279,7 +1280,7 @@ class NetEaseProvider internal constructor(
      * 云盘接口（data/cloud/netease）也走这里，所以是 internal。[randomIp] 默认照旧带随机国内 IP；
      * 云盘上传传 false：同一串上传请求里 IP 来回跳，容易被当成异常环境回 -460。
      */
-    internal suspend fun weapiPost(
+    internal open suspend fun weapiPost(
         url: String,
         body: JsonObject,
         cookie: String,
@@ -1332,15 +1333,13 @@ class NetEaseProvider internal constructor(
         maxSongs: Int,
         sendCookie: Boolean = true,
     ): Pair<Playlist, List<Song>> {
-        val body = buildJsonObject {
-            put("id", playlistId)
-            put("n", 0)
-            put("csrf_token", "")
+        // 只看返回条数会把重复 ID 当成缺失的歌。无法确认时从头重读一次，不拼接两次结果。
+        suspend fun read(): Pair<NeteasePlaylistDetail, List<String>>? {
+            val detail = playlistDetail(cookie, playlistId, sendCookie)
+            val ids = detail.completeIds(playlistId) ?: return null
+            return detail to ids
         }
-        val response = weapiPost(PLAYLIST_API, body, cookie, sendCookie = sendCookie)
-        val data = json.decodeFromString<NeteasePlaylistResponse>(response.body)
-        if (data.code != 200) throw IllegalStateException("netease api error code: ${data.code}")
-        val detail = data.playlist ?: throw IllegalStateException("netease playlist not found")
+        val (detail, ids) = checkNotNull(read() ?: read()) { "歌单曲目列表不完整，请重试" }
         val playlist = Playlist(
             id = detail.id.toString(),
             name = detail.name,
@@ -1352,11 +1351,9 @@ class NetEaseProvider internal constructor(
             source = "netease",
             link = "https://music.163.com/#/playlist?id=${detail.id}",
         )
-        var ids = detail.trackIds.map { it.id.toString() }
-        if (maxSongs > 0 && ids.size > maxSongs) ids = ids.take(maxSongs)
-        val songs = mutableListOf<Song>()
-        ids.chunked(500).forEach { batch ->
-            runCatching { fetchSongsBatch(cookie, batch) }.getOrDefault(emptyList()).let { songs += it }
+        val tracks = if (maxSongs > 0) ids.take(maxSongs) else ids
+        val songs = playlistSongsCache.resolve(cookie, tracks) { missing ->
+            missing.chunked(500).flatMap { fetchSongsBatch(cookie, it) }
         }
         return playlist to songs
     }
@@ -1375,6 +1372,7 @@ class NetEaseProvider internal constructor(
         }
         val response = weapiPost(DETAIL_API, body, cookie, sendCookie = false)
         val data = json.decodeFromString<NeteaseSongDetailResponse>(response.body)
+        check(data.code == 200) { "netease song detail error code: ${data.code}" }
         // v3/song/detail 的音质权限在兄弟数组 privileges 里，不在 songs 内
         val privileges = data.privileges.associateBy { it.id }
         return data.songs.map { item ->
@@ -2071,6 +2069,7 @@ private data class NeteaseRadioAlbum(
 
 @Serializable
 private data class NeteaseSongDetailResponse(
+    val code: Int = 200,
     val songs: List<NeteaseDetailSong> = emptyList(),
     val privileges: List<NeteasePrivilege> = emptyList(),
 )
@@ -2098,12 +2097,18 @@ private data class NeteasePlaylistDetail(
     val coverImgUrl: String = "",
     val description: String = "",
     val playCount: Long = 0,
-    val trackCount: Int = 0,
+    val trackCount: Int = -1,
     val creator: NeteaseCreator = NeteaseCreator(),
-    val trackIds: List<NeteaseTrackId> = emptyList(),
+    val trackIds: List<NeteaseTrackId>? = null,
     /** 5 = 我喜欢的音乐等特殊歌单，不能按普通歌单加删。 */
     val specialType: Int = 0,
-)
+) {
+    fun completeIds(playlistId: String): List<String>? {
+        if (id <= 0 || id.toString() != playlistId || trackIds == null || trackIds.any { it.id <= 0 }) return null
+        val ids = trackIds.map { it.id.toString() }.distinct()
+        return ids.takeIf { it.size == trackCount }
+    }
+}
 
 @Serializable
 private data class NeteaseTrackId(val id: Long = 0)

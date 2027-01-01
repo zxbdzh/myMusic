@@ -174,6 +174,8 @@ import com.github.mytv.music.ui.player.stage.pin
 import com.github.mytv.music.ui.player.stage.rememberAnimationDraft
 import com.github.mytv.music.ui.player.stage.rememberLyricDirector
 import com.github.mytv.music.ui.LyricsParser
+import com.github.mytv.music.ui.lyricSelection
+import com.github.mytv.music.ui.lyricRecording
 import com.github.mytv.music.ui.offsetBy
 import com.github.mytv.music.ui.MusicActions
 import com.github.mytv.music.ui.MusicChip
@@ -247,7 +249,9 @@ fun PlayerScreen(
     var speedOpen by remember { mutableStateOf(false) }
     // 歌曲评论：更多菜单和遥控器长按左键共用，切歌后自动关掉上一首的面板
     var commentsOpen by remember(song.key) { mutableStateOf(false) }
-    var changeLyricsOpen by remember(song.key) { mutableStateOf(false) }
+    val download = actions.model.lyricDownload(song)
+    val recording = song.lyricRecording(download)
+    var changeLyricsOpen by remember(recording) { mutableStateOf(false) }
     val changeLyrics: (() -> Unit)? = if (!song.isLive && song.source.isNotBlank() && song.id.isNotBlank()) {
         { changeLyricsOpen = true }
     } else null
@@ -259,7 +263,7 @@ fun PlayerScreen(
     var share by remember { mutableStateOf<ShareSession?>(null) }
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
-    var lyricOffsetOpen by remember(song.key) { mutableStateOf(false) }
+    var lyricOffsetOpen by remember(recording) { mutableStateOf(false) }
     val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen || lyricOffsetOpen || changeLyricsOpen
     val idle = rememberIdleState(
         holdAwake = overlayOpen || tabletop,
@@ -295,15 +299,15 @@ fun PlayerScreen(
     val addedToPlaylist = inPlaylists.isNotEmpty()
     val onAddToPlaylist: () -> Unit = { playlistSong = song }
     // 切歌后新歌词取回来之前 state.lyrics 还是上一首的（解析失败跳过、取词慢时会一直挂着）：没对上这首就按“还在取”处理
-    val lyricsReady = state.lyricsKey == song.key
+    val lyricsReady = state.lyricsKey == song.key && state.lyricsDownload == download
     // 解析放在后台；状态不随原文重建，换歌词文字设置时先保留上一份结果，等新原文解析完成再替换。
     val lyricsState = rememberParsedLyrics(if (lyricsReady) state.lyrics else "", state.lyricText)
-    // 用实际播放的来源和曲目 ID 隔离版本，不按歌名或聚合结果共用。
-    var timing by remember(song.key) { mutableStateOf<LyricTiming?>(null) }
-    LaunchedEffect(song.key) {
+    // 同一曲目的在线与下载录音分别校准，重听使用相同的录音键。
+    var timing by remember(recording) { mutableStateOf<LyricTiming?>(null) }
+    LaunchedEffect(recording) {
         if (song.source.isNotBlank() && song.id.isNotBlank()) {
-            timing = LyricTiming(actions.lyricMemory(song.key)?.offsetMs ?: 0L) { offset ->
-                actions.setLyricOffset(song.key, offset)
+            timing = LyricTiming(actions.lyricMemory(recording)?.offsetMs ?: 0L) { offset ->
+                actions.setLyricOffset(recording, offset)
             }
         }
     }
@@ -388,11 +392,15 @@ fun PlayerScreen(
 
     val haptics = LocalHapticFeedback.current
     val seedColor = LocalSeedColor.current
+    val accounts by actions.model.savedLyrics.accounts.collectAsState(initial = null)
     // 长按和「更多 › 分享歌词」/电视控制条共用一个入口：都按当前句开局，选句层里再增减
     fun openShare(hit: Int? = null) {
-        if (!shareAllowed || lyricsLoading) return
+        if (!shareAllowed || lyricsLoading || lyricsState.lyrics.raw != state.lyrics) return
         val lines = pickLines(lyrics.displayLines())
         if (lines.isEmpty()) return
+        // 在平移、替换副行之前取快照，负偏移截到零后无法倒推原句时间。
+        val original = lyricsState.lyrics.displayLines()
+        val owner = accounts?.owner(song.source)
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         share = ShareSession(
             song = song,
@@ -401,6 +409,11 @@ fun PlayerScreen(
             synced = lyrics.synced,
             seed = seedColor,
             initial = initialPick(lines, hit, active.value),
+            saveLyrics = if (owner == null || song.isLive || song.source.isBlank() || song.id.isBlank()) null else { selected ->
+                val indices = selected.map { lines[it].source }
+                check(download != "") { "下载记录冲突" }
+                actions.model.savedLyrics.save(lyricSelection(song, owner, original, indices, download))
+            },
         )
         // 专注栏、标题、底部按钮在压暗层下面淡出
         idle.sleep()
@@ -491,10 +504,8 @@ fun PlayerScreen(
                 focus = TvDockFocus.AddToPlaylist,
                 action = TvDockAction.AddToPlaylist,
             ))
-            // 电视没有长按歌词的手势，分享入口放在控制条上；分享页里只保留听歌链接
-            LocalShareLyricsRequest.current?.let { shareLyrics ->
-                add(TvDockItem(Icons.Filled.Share, "分享歌词", shareLyrics, action = TvDockAction.ShareLyrics))
-            }
+            // 控制条在 CompositionLocalProvider 之外构建，直接复用本页的选句入口。
+            add(TvDockItem(Icons.Filled.Share, "分享歌词", { openShare() }, action = TvDockAction.ShareLyrics))
             add(TvDockItem(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", onOpenQueue, action = TvDockAction.Queue))
             add(TvDockItem(Icons.Filled.GridView, "海报墙", actions::openPosterWall, action = TvDockAction.PosterWall))
             add(TvDockItem(Icons.Filled.SwapHoriz, "换音源", onOpenSource, action = TvDockAction.Source))

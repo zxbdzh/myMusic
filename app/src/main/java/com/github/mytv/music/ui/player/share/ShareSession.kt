@@ -31,6 +31,8 @@ internal class ShareSession(
     val synced: Boolean,
     val seed: Color,
     val initial: Int,
+    val saveLyrics: (suspend (Set<Int>) -> Unit)? = null,
+    val fromFavorites: Boolean = false,
 ) {
     var page by mutableStateOf(SharePage.Pick)
 

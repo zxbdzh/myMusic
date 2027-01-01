@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
@@ -200,6 +201,7 @@ class LibraryNav(
     val openKaraokeTakes: () -> Unit = {},
     val openStats: () -> Unit = {},
     val openHarness: () -> Unit = {},
+    val openSavedLyrics: () -> Unit = {},
 )
 
 /**
@@ -540,24 +542,35 @@ private fun LazyListScope.libraryEntryItems(
     statsBrief: StatsBrief,
     harnessConnected: Boolean,
 ) {
+    item(key = "savedLyrics", contentType = "card") {
+        ListRow(
+            title = "收藏的歌词",
+            index = 0,
+            count = 3,
+            onClick = nav.openSavedLyrics,
+            icon = Icons.Filled.Lyrics,
+            iconTone = IconTone.Primary,
+            summary = "从原句重听，或选几句做卡片",
+            modifier = Modifier.padding(top = 12.dp),
+        )
+    }
     item(key = "harness", contentType = "card") {
         ListRow(
             title = "myHarness",
-            index = 0,
-            count = 2,
+            index = 1,
+            count = 3,
             onClick = nav.openHarness,
             icon = Icons.Filled.AutoAwesome,
             iconTone = IconTone.Primary,
             summary = "用你接入的模型排查播放、分析收听、整理设置",
             value = if (harnessConnected) "已连接" else "接入模型",
-            modifier = Modifier.padding(top = 12.dp),
         )
     }
     item(key = "listeningStats", contentType = "card") {
         ListRow(
             title = "听歌统计",
-            index = 1,
-            count = 2,
+            index = 2,
+            count = 3,
             onClick = nav.openStats,
             icon = Icons.Filled.Insights,
             iconTone = IconTone.Primary,
@@ -875,6 +888,15 @@ private fun TvLibrary(
                     ) {
                         Text("最近播放", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(stats.historyLabel, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    TvTile(
+                        modifier = Modifier.width(170.dp),
+                        container = MaterialTheme.colorScheme.secondaryContainer,
+                        content = MaterialTheme.colorScheme.onSecondaryContainer,
+                        onClick = nav.openSavedLyrics,
+                    ) {
+                        Text("收藏的歌词", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("重听 · 制作卡片", style = MaterialTheme.typography.bodyMedium)
                     }
                     TvTile(
                         modifier = Modifier.width(170.dp),

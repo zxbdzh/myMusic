@@ -2598,6 +2598,8 @@ class KugouProvider : BaseNativeProvider(KUGOU_INFO) {
                     id = finalHash,
                     name = name,
                     artist = artist,
+                    // 文件名推测的歌手只用于展示，不能作为合作署名。
+                    artistCredits = if (artist == item.singerName.trim()) null else emptyList(),
                     album = item.albumName.trim(),
                     albumId = item.albumId,
                     duration = item.duration,

@@ -2,6 +2,7 @@ package com.github.mytv.music.listening
 
 import android.content.Context
 import com.github.mytv.music.data.Song
+import com.github.mytv.music.playback.PlaybackSpeed
 import com.github.mytv.music.playback.QueueStore
 import com.github.mytv.music.ui.LyricsParser
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,8 +45,10 @@ class ListeningHistory(private val context: Context) {
         get() = prefs.getBoolean("active", false)
         set(value) { prefs.edit().putBoolean("active", value).apply() }
     var speed: Float
-        get() = prefs.getFloat("speed." + account.value, 1f)
-        set(value) { prefs.edit().putFloat("speed." + account.value, value).apply() }
+        get() = PlaybackSpeed.normalize(prefs.getFloat("speed." + account.value, PlaybackSpeed.DEFAULT), listening = true)
+        set(value) {
+            prefs.edit().putFloat("speed." + account.value, PlaybackSpeed.normalize(value, listening = true)).apply()
+        }
 
     fun switch(id: String, name: String) {
         val profile = if (id.isEmpty()) "guest" else MessageDigest.getInstance("SHA-256")

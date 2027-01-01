@@ -1022,6 +1022,7 @@ internal fun SongActionsSheet(
         playlists = playlists,
         onToggleFavorite = { actions.favorite(target.song) },
         onPlayNext = { actions.playSongNext(target.song) },
+        onAddToQueue = { actions.addToQueue(target.song) },
         onDownload = { actions.download(target.song) },
         onAddToPlaylist = { id -> actions.addSongToPlaylist(id, target.song) },
         onOpenSource = {

@@ -31,6 +31,10 @@ import androidx.room.withTransaction
 import com.google.common.util.concurrent.ListenableFuture
 import com.github.mytv.music.data.local.DownloadExport
 import com.github.mytv.music.data.SettingsBackup
+import com.github.mytv.music.data.SettingsBackupException
+import com.github.mytv.music.data.BackupGroup
+import com.github.mytv.music.data.BackupPreview
+import com.github.mytv.music.ui.components.DeviceKind
 import com.github.mytv.music.data.transfer.TransferReader
 import com.github.mytv.music.data.local.DownloadCover
 import com.github.mytv.music.data.local.LocalUploadRules
@@ -11242,6 +11246,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setLyricText(transform: (LyricTextPrefs) -> LyricTextPrefs) = viewModelScope.launch { app.settings.lyricText(transform) }
     suspend fun lyricMemory(songKey: String): LyricMemoryEntry? = app.settings.lyricMemory(songKey)
 
+    fun setLyricOffset(songKey: String, offset: Long) {
+        app.appScope.launch { app.settings.setLyricOffset(songKey, offset) }
+    }
+
     /** 记下这首歌随机到的模式或测到的速度；离开播放页也要写完，所以挂在应用作用域上。 */
     fun rememberLyric(songKey: String, update: (LyricMemoryEntry) -> LyricMemoryEntry) {
         app.appScope.launch { app.settings.rememberLyric(songKey, update) }
@@ -11431,49 +11439,40 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setCacheLimit(mb: Int) = viewModelScope.launch { app.settings.cacheLimitMb(mb) }
     fun setSaveWhileListening(value: Boolean) = viewModelScope.launch { app.settings.saveWhileListening(value) }
 
-    /** 设置备份导出到系统文件选择器选好的文件。 */
-    fun exportSettingsBackup(uri: Uri) = viewModelScope.launch {
+    fun exportSettingsBackup(uri: Uri?, groups: Set<BackupGroup>, device: DeviceKind) = viewModelScope.launch {
         val context = getApplication<Application>()
-        val result = runCatching {
-            SettingsBackup.writeTo(context, uri, app.settings.exportBackup())
-        }
-        result.onSuccess { message("已导出设置备份") }
-            .onFailure { error ->
-                if (error is CancellationException) throw error
-                message("导出设置失败：${error.message.orEmpty()}", error = true)
-            }
-    }
-
-    /** 没有系统文件选择器（电视盒子）时的导出：直接写到 Download/myMusic，照听歌统计导出的做法。 */
-    fun exportSettingsBackupToDownload() = viewModelScope.launch {
-        val context = getApplication<Application>()
-        val result = runCatching {
-            withContext(Dispatchers.IO) {
+        try {
+            val raw = app.settings.exportBackup(groups, device)
+            if (uri != null) {
+                SettingsBackup.writeTo(context, uri, raw)
+                message("已导出设置备份")
+            } else {
+                // 电视盒子没有系统文件选择器时沿用公共下载目录。
                 val name = SettingsBackup.fileName()
-                DownloadExport.exportText(context, name, SettingsBackup.MIME, app.settings.exportBackup())
-                name
+                withContext(Dispatchers.IO) { DownloadExport.exportText(context, name, SettingsBackup.MIME, raw) }
+                message("已导出设置到 Download/${DownloadExport.FOLDER}/$name")
             }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            message((error as? SettingsBackupException)?.message ?: "导出设置失败，请检查文件写入权限", error = true)
         }
-        result.onSuccess { name -> message("已导出设置到 Download/${DownloadExport.FOLDER}/$name") }
-            .onFailure { error ->
-                if (error is CancellationException) throw error
-                message("导出设置失败：${error.message.orEmpty()}", error = true)
-            }
     }
 
-    /** 从备份文件恢复设置：整份覆盖当前设置，歌单、收藏、下载不动。 */
-    fun importSettingsBackup(uri: Uri) = viewModelScope.launch {
-        val context = getApplication<Application>()
-        val result = runCatching {
-            app.settings.importBackup(SettingsBackup.readFrom(context, uri))
+    suspend fun previewSettingsBackup(uri: Uri, device: DeviceKind) =
+        app.settings.previewBackup(SettingsBackup.readFrom(getApplication(), uri), device)
+
+    fun restoreSettingsBackup(preview: BackupPreview, selected: Set<String>) = viewModelScope.launch {
+        try {
+            app.settings.restoreBackup(preview, selected)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            message((error as? SettingsBackupException)?.message ?: "恢复失败，原设置未更改", error = true)
+            return@launch
         }
-        result.onSuccess { count ->
-            onSettingsImported()
-            message("已导入设置备份（$count 项）")
-        }.onFailure { error ->
-            if (error is CancellationException) throw error
-            message(error.message?.takeIf { it.isNotBlank() } ?: "导入设置失败", error = true)
-        }
+        onSettingsImported()
+        message("已恢复 ${selected.size} 项设置")
     }
 
     /** 导入备份后，把内存里缓存的设置快照重新对齐（音质偏好、听歌来源权重）；其余部分跟着设置流自动更新。 */

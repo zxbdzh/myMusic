@@ -319,12 +319,12 @@ fun PlayerScreen(
                     val stored = actions.lyricMemory(key)?.offsetMs ?: 0L
                     val next = (stored + delta).coerceIn(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS)
                     if (song.key == key) lyricOffsetState.value = next
-                    actions.rememberLyric(key) { it.copy(offsetMs = next) }
+                    actions.setLyricOffset(key, next)
                 }
             } else {
                 val next = (current + delta).coerceIn(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS)
                 lyricOffsetState.value = next
-                actions.rememberLyric(key) { it.copy(offsetMs = next) }
+                actions.setLyricOffset(key, next)
             }
         }
     }

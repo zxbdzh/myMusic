@@ -1,6 +1,9 @@
 package com.github.mytv.music.ui
 
 import android.net.Uri
+import com.github.mytv.music.data.BackupGroup
+import com.github.mytv.music.data.BackupPreview
+import com.github.mytv.music.ui.components.DeviceKind
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.widthIn
@@ -447,6 +450,7 @@ class MusicActions(internal val model: MusicViewModel) {
     fun setLyricText(transform: (com.github.mytv.music.data.LyricTextPrefs) -> com.github.mytv.music.data.LyricTextPrefs) =
         model.setLyricText(transform)
     suspend fun lyricMemory(songKey: String) = model.lyricMemory(songKey)
+    fun setLyricOffset(songKey: String, offset: Long) = model.setLyricOffset(songKey, offset)
     fun rememberLyric(songKey: String, update: (com.github.mytv.music.data.LyricMemoryEntry) -> com.github.mytv.music.data.LyricMemoryEntry) =
         model.rememberLyric(songKey, update)
     suspend fun lyricMemoryModeCount() = model.lyricMemoryModeCount()
@@ -488,9 +492,10 @@ class MusicActions(internal val model: MusicViewModel) {
     fun clearMediaCache() = model.clearMediaCache()
     fun setCacheLimit(mb: Int) = model.setCacheLimit(mb)
     fun setSaveWhileListening(value: Boolean) = model.setSaveWhileListening(value)
-    fun exportSettingsBackup(uri: Uri) = model.exportSettingsBackup(uri)
-    fun exportSettingsBackupToDownload() = model.exportSettingsBackupToDownload()
-    fun importSettingsBackup(uri: Uri) = model.importSettingsBackup(uri)
+    fun exportSettingsBackup(uri: Uri?, groups: Set<BackupGroup>, device: DeviceKind) =
+        model.exportSettingsBackup(uri, groups, device)
+    suspend fun previewSettingsBackup(uri: Uri, device: DeviceKind) = model.previewSettingsBackup(uri, device)
+    fun restoreSettingsBackup(preview: BackupPreview, selected: Set<String>) = model.restoreSettingsBackup(preview, selected)
     fun startLogin(providerId: String, type: String = "qq") = model.startLogin(providerId, type)
     fun saveCookie(providerId: String, cookie: String) = model.saveCookie(providerId, cookie)
     fun loginWithPassword(providerId: String, username: String, password: String) =

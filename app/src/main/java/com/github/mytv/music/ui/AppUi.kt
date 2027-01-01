@@ -1,6 +1,9 @@
 package com.github.mytv.music.ui
 
 import android.net.Uri
+import com.github.mytv.music.data.BackupGroup
+import com.github.mytv.music.data.BackupPreview
+import com.github.mytv.music.ui.components.DeviceKind
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.layout.widthIn
@@ -247,11 +250,12 @@ class MusicActions(internal val model: MusicViewModel) {
     fun moveQueueItemNext(index: Int, songKey: String) = model.moveQueueItemNext(index, songKey)
     /** 手机点歌的上移 / 下移：同 Player.moveMediaItem，挪不成返回 false。 */
     fun moveQueueItem(from: Int, to: Int, songKey: String): Boolean = model.moveQueueItem(from, to, songKey)
-    fun playSongNext(song: Song) = model.playSongNext(song)
-    fun playSongsNext(songs: List<Song>) = model.playSongsNext(songs)
+    fun playSongNext(song: Song) = playSongsNext(listOf(song))
+    fun playSongsNext(songs: List<Song>) = model.enqueueSongs(songs, next = true)
     fun singNow(song: Song) = model.singNow(song)
     fun ensurePlaying() = model.ensurePlaying()
-    fun playTracksNext(tracks: List<CanonicalTrack>) = model.playTracksNext(tracks)
+    fun playTracksNext(tracks: List<CanonicalTrack>) = model.requestQueue(tracks, next = true)
+    fun addTrackToQueue(track: CanonicalTrack) = model.requestQueue(listOf(track))
     /** 一首接到队列末尾（滑动的「加到播放队列」）。 */
     fun addToQueue(song: Song) = model.addToQueue(song)
     /** 播放队列移出一首；正在放的不能移，返回 null。返回值交给 [restoreQueueItem] 撤销。 */
@@ -446,6 +450,7 @@ class MusicActions(internal val model: MusicViewModel) {
     fun setLyricText(transform: (com.github.mytv.music.data.LyricTextPrefs) -> com.github.mytv.music.data.LyricTextPrefs) =
         model.setLyricText(transform)
     suspend fun lyricMemory(songKey: String) = model.lyricMemory(songKey)
+    fun setLyricOffset(songKey: String, offset: Long) = model.setLyricOffset(songKey, offset)
     fun rememberLyric(songKey: String, update: (com.github.mytv.music.data.LyricMemoryEntry) -> com.github.mytv.music.data.LyricMemoryEntry) =
         model.rememberLyric(songKey, update)
     suspend fun lyricMemoryModeCount() = model.lyricMemoryModeCount()
@@ -487,9 +492,10 @@ class MusicActions(internal val model: MusicViewModel) {
     fun clearMediaCache() = model.clearMediaCache()
     fun setCacheLimit(mb: Int) = model.setCacheLimit(mb)
     fun setSaveWhileListening(value: Boolean) = model.setSaveWhileListening(value)
-    fun exportSettingsBackup(uri: Uri) = model.exportSettingsBackup(uri)
-    fun exportSettingsBackupToDownload() = model.exportSettingsBackupToDownload()
-    fun importSettingsBackup(uri: Uri) = model.importSettingsBackup(uri)
+    fun exportSettingsBackup(uri: Uri?, groups: Set<BackupGroup>, device: DeviceKind) =
+        model.exportSettingsBackup(uri, groups, device)
+    suspend fun previewSettingsBackup(uri: Uri, device: DeviceKind) = model.previewSettingsBackup(uri, device)
+    fun restoreSettingsBackup(preview: BackupPreview, selected: Set<String>) = model.restoreSettingsBackup(preview, selected)
     fun startLogin(providerId: String, type: String = "qq") = model.startLogin(providerId, type)
     fun saveCookie(providerId: String, cookie: String) = model.saveCookie(providerId, cookie)
     fun loginWithPassword(providerId: String, username: String, password: String) =
@@ -892,6 +898,7 @@ fun TrackActionsSheet(
     playlists: List<LocalPlaylistSummary>,
     onToggleFavorite: () -> Unit,
     onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
     onDownload: () -> Unit,
     onAddToPlaylist: (String) -> Unit,
     onOpenSource: (() -> Unit)?,
@@ -961,7 +968,11 @@ fun TrackActionsSheet(
                 val singRow = com.github.mytv.music.ui.karaoke.KaraokeUi.singSong?.takeIf { !song.isLive }?.let { sing ->
                     SheetRow(Icons.Filled.Mic, "K 歌", false, action = { sing(song) })
                 }
-                val rows = listOfNotNull(SheetRow(Icons.Filled.QueuePlayNext, "下一首播放", false, onPlayNext), singRow) + artistRows + listOfNotNull(
+                val rows = listOfNotNull(
+                    SheetRow(Icons.Filled.QueuePlayNext, "下一首播放", false, onPlayNext),
+                    SheetRow(Icons.AutoMirrored.Filled.QueueMusic, "加入播放队列", false, onAddToQueue),
+                    singRow,
+                ) + artistRows + listOfNotNull(
                     albumRow,
                     onCollect?.let { SheetRow(Icons.Filled.FavoriteBorder, "收藏到账号", false, it) },
                     onRematch?.let { SheetRow(Icons.Filled.FindReplace, "换一个匹配", false, it) },

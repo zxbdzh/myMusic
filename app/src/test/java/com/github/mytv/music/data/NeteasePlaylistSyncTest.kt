@@ -14,6 +14,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import com.github.mytv.music.data.native.NativeResponse
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -29,7 +32,25 @@ class NeteasePlaylistSyncTest {
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
     private val dao = db.library()
     private val queue = QueueStore(context)
-    private val provider = NetEaseProvider()
+    private suspend fun readSongs(
+        raw: String, limit: Int, fetch: (List<String>) -> List<Song>,
+    ): List<Song> {
+        val provider = object : NetEaseProvider() {
+            override suspend fun weapiPost(
+                url: String, body: JsonObject, cookie: String, sendCookie: Boolean,
+                randomIp: Boolean, throwOnError: Boolean,
+            ): NativeResponse {
+                if (url.endsWith("/playlist/detail")) return NativeResponse(raw, emptyMap(), 200)
+                check(url.endsWith("/song/detail"))
+                val batch = Json.decodeFromString<List<String>>(body.getValue("ids").jsonPrimitive.content)
+                val songs = fetch(batch).joinToString { """{"id":${it.id},"name":"${it.name}"}""" }
+                return NativeResponse("""{"code":200,"songs":[$songs]}""", emptyMap(), 200)
+            }
+        }
+        val result = if (limit > 0) provider.playlistSamples("", "123", limit)
+            else provider.boundPlaylistSongs("", "123")
+        return result.map { Song(id = it.id, name = it.name, source = it.source) }
+    }
     private val playlist = PlaylistEntity("local", "测试", 1, 1, dirty = false,
         linkProvider = "netease", linkId = "123", linkSyncedAt = 10)
     private val ids = (1..1200).map { it.toString() }
@@ -85,7 +106,7 @@ class NeteasePlaylistSyncTest {
         calls.clear()
 
         suspend fun sync(failing: Boolean): BoundDiff? {
-            val songs = provider.readPlaylistDetail(detail(ids), 0) { fetch(it, failing) }.second
+            val songs = readSongs(detail(ids), 0) { fetch(it, failing) }
             return db.applyBoundRefresh(playlist, songs, if (failing) 20 else 30, ::entry) { true }?.second
         }
         val failure = runCatching { sync(true) }
@@ -110,10 +131,10 @@ class NeteasePlaylistSyncTest {
     @Test fun onlyMissingIdsAreRetriedAndOrderComesFromPlaylist() = runBlocking {
         val tracks = listOf("4", "1", "3", "2")
         val calls = mutableListOf<List<String>>()
-        val songs = provider.readPlaylistDetail(detail(tracks), 0) { batch ->
+        val songs = readSongs(detail(tracks), 0) { batch ->
             calls.add(batch)
             if (calls.size == 1) listOf("2", "4", "4", "99").map(::song) else batch.reversed().map(::song)
-        }.second
+        }
         assertEquals(listOf(tracks, listOf("1", "3")), calls)
         assertEquals(tracks.map(::song), songs)
     }
@@ -121,14 +142,15 @@ class NeteasePlaylistSyncTest {
     @Test fun incompleteIndexCannotRemoveSongsButConfirmedRemovalStillApplies() = runBlocking {
         val remaining = listOf("1", "3")
         for (incomplete in listOf(detail(remaining, 3), detail(listOf("1", "3", "3")), detail(remaining, 0))) {
-            val partial = runCatching { provider.readPlaylistDetail(incomplete, 0) { it.map(::song) } }
+            val partial = runCatching { readSongs(incomplete, 0) { it.map(::song) } }
             assertTrue(partial.exceptionOrNull() is IllegalStateException)
         }
-        val sample = provider.readPlaylistDetail(detail(remaining, 3), 1) { it.map(::song) }
-        assertEquals(listOf(song("1")), sample.second)
+        val sample = readSongs(detail(remaining), 1) { it.map(::song) }
+        assertEquals(listOf(song("1")), sample)
+        assertTrue(runCatching { readSongs(detail(remaining, 3), 1) { it.map(::song) } }.isFailure)
         dao.putPlaylist(playlist)
         dao.replaceEntries(playlist.id, ids.take(3).mapIndexed { i, id -> entry(playlist.id, i, song(id)) })
-        val complete = provider.readPlaylistDetail(detail(remaining), 0) { it.map(::song) }.second
+        val complete = readSongs(detail(remaining), 0) { it.map(::song) }
         val result = db.applyBoundRefresh(playlist, complete, 20, ::entry) { true }
         assertEquals(BoundDiff(0, 1), result?.second)
         assertEquals(remaining.map { song(it).key }, dao.entriesOnce(playlist.id).map { it.songKey })
@@ -138,7 +160,7 @@ class NeteasePlaylistSyncTest {
     @Test fun cancellationStopsFurtherBatches() = runBlocking {
         var requests = 0
         val result = runCatching {
-            provider.readPlaylistDetail(detail(ids), 0) {
+            readSongs(detail(ids), 0) {
                 if (++requests == 2) throw CancellationException()
                 it.map(::song)
             }

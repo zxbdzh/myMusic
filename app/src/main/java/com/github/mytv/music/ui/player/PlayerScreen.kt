@@ -21,6 +21,8 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.focusGroup
@@ -317,12 +319,12 @@ fun PlayerScreen(
                     val stored = actions.lyricMemory(key)?.offsetMs ?: 0L
                     val next = (stored + delta).coerceIn(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS)
                     if (song.key == key) lyricOffsetState.value = next
-                    actions.rememberLyric(key) { it.copy(offsetMs = next) }
+                    actions.setLyricOffset(key, next)
                 }
             } else {
                 val next = (current + delta).coerceIn(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS)
                 lyricOffsetState.value = next
-                actions.rememberLyric(key) { it.copy(offsetMs = next) }
+                actions.setLyricOffset(key, next)
             }
         }
     }
@@ -981,21 +983,21 @@ internal val LocalFloatingLyricsLocked = androidx.compose.runtime.staticComposit
 
 /**
  * 播放速度：几档常用值横排，选中立即生效（对话框不关，方便边听边换），点「完成」收起。
- * 设置页里同一组档位；这里改的和设置页是同一个持久化值。
+ * 听书与音乐各自使用对应的档位和存储。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit) {
+internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, listening: Boolean = false, onDismiss: () -> Unit) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("播放速度") },
+        title = { Text(if (listening) "听书倍速" else "播放速度") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PlaybackSpeed.OPTIONS.forEach { speed ->
+                    PlaybackSpeed.options(listening).forEach { speed ->
                         MusicChip(
                             PlaybackSpeed.label(speed),
                             entry.speed == speed,
@@ -1004,7 +1006,8 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, onDismiss: () -> Unit)
                     }
                 }
                 Text(
-                    "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
+                    if (listening) "当前账号会记住听书倍速，切回音乐时恢复音乐原来的速度。"
+                    else "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -2,6 +2,7 @@ package com.github.mytv.music.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
 
 const val APPLE_CARD_KEY = "apple-card"
@@ -48,6 +49,8 @@ data class ProviderInfo(
     @SerialName("Note") val note: String = "",
 )
 
+data class ArtistCredit(val name: String, val id: String = "")
+
 @Serializable
 data class Song(
     val id: String = "",
@@ -66,6 +69,8 @@ data class Song(
     val extra: Map<String, String> = emptyMap(),
     @SerialName("is_invalid") val isInvalid: Boolean = false,
     @SerialName("is_vip") val isVip: Boolean = false,
+    // 只用于已加载的歌曲，保留平台署名边界。null 表示只有文本，空列表表示没有明确署名。
+    @Transient val artistCredits: List<ArtistCredit>? = null,
 ) {
     val key get() = "$source:$id"
 

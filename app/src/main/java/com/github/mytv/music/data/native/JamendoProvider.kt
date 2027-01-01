@@ -53,8 +53,10 @@ private val JAMENDO_INFO = ProviderInfo(
     unstable = "playlist-search",
 )
 
-class JamendoProvider : BaseNativeProvider(JAMENDO_INFO) {
+open class JamendoProvider : BaseNativeProvider(JAMENDO_INFO) {
     private val json = NativeHttp.json
+    // Jamendo 的资料中还带有播放地址，短时复用。
+    private val playlistSongsCache = PlaylistSongCache(ttlMs = 10 * 60_000L)
     private val availableQualityCache = ConcurrentHashMap<String, List<AudioQualityOption>>()
 
     override suspend fun searchSongs(cookie: String, keyword: String): List<Song> {
@@ -171,10 +173,8 @@ class JamendoProvider : BaseNativeProvider(JAMENDO_INFO) {
         }
     }
 
-    override suspend fun playlistSongs(cookie: String, id: String): List<Song> {
-        val playlistItem = getPlaylistByID(cookie, id)
-        return fetchPlaylistTracks(cookie, playlistItem)
-    }
+    override suspend fun playlistSongs(cookie: String, id: String): List<Song> =
+        fetchPlaylistDetail(cookie, id).songs
 
     override suspend fun parsePlaylist(cookie: String, link: String): CollectionResult {
         val match = PLAYLIST_LINK.find(link)
@@ -254,8 +254,17 @@ class JamendoProvider : BaseNativeProvider(JAMENDO_INFO) {
         if (playlistId.isEmpty()) throw IllegalArgumentException("playlist id is empty")
 
         val playlistItem = getPlaylistByID(cookie, playlistId)
-        // The Go provider fetches the playlist once more inside GetPlaylistSongs.
-        val songs = fetchPlaylistTracks(cookie, getPlaylistByID(cookie, playlistId))
+        // 没有独立的歌曲总数，重读核对完整顺序，避免用半份列表替换原歌单。
+        val confirmed = getPlaylistByID(cookie, playlistId)
+        check(playlistItem.id.toString() == playlistId && confirmed.id == playlistItem.id &&
+            playlistItem.tracks.isNotEmpty() && playlistItem.tracks.all { it.id > 0 } &&
+            playlistItem.tracks == confirmed.tracks) {
+            "歌单曲目列表不完整，请重试"
+        }
+        val ids = playlistItem.tracks.map { it.id.toString() }.distinct()
+        val songs = playlistSongsCache.resolve(cookie, ids) { missing ->
+            fetchTracks(cookie, missing, JamendoTrackMeta(), "playlist has no playable tracks", requireAll = true)
+        }
 
         val playlist = Playlist(
             id = playlistItem.id.toString(),
@@ -287,43 +296,32 @@ class JamendoProvider : BaseNativeProvider(JAMENDO_INFO) {
         )
         return fetchTracks(
             cookie = cookie,
-            trackIds = albumItem.tracks.map { it.id },
+            trackIds = albumItem.tracks.map { it.id.toString() },
             meta = meta,
             emptyMessage = "album has no playable tracks",
         )
     }
 
-    private suspend fun fetchPlaylistTracks(
-        cookie: String,
-        playlistItem: JamendoPlaylistItem,
-    ): List<Song> {
-        if (playlistItem.tracks.isEmpty()) throw IllegalStateException("playlist is empty or invalid")
-        return fetchTracks(
-            cookie = cookie,
-            trackIds = playlistItem.tracks.map { it.id },
-            meta = JamendoTrackMeta(),
-            emptyMessage = "playlist has no playable tracks",
-        )
-    }
-
     private suspend fun fetchTracks(
         cookie: String,
-        trackIds: List<Int>,
+        trackIds: List<String>,
         meta: JamendoTrackMeta,
         emptyMessage: String,
+        requireAll: Boolean = false,
     ): List<Song> = coroutineScope {
         val semaphore = Semaphore(4)
         val outcomes = trackIds.map { trackId ->
-            if (trackId == 0) {
+            if (trackId == "0") {
                 null
             } else {
                 async {
                     semaphore.withPermit {
                         try {
-                            TrackOutcome(song = getTrackByID(cookie, trackId.toString(), meta))
+                            TrackOutcome(song = getTrackByID(cookie, trackId, meta))
                         } catch (cancellation: CancellationException) {
                             throw cancellation
                         } catch (error: Exception) {
+                            if (requireAll) throw error
                             TrackOutcome(error = error)
                         }
                     }
@@ -429,7 +427,7 @@ class JamendoProvider : BaseNativeProvider(JAMENDO_INFO) {
         return apiGet(cookie, "$SEARCH_API?$query", SEARCH_API_PATH)
     }
 
-    private suspend fun apiGet(cookie: String, url: String, path: String): String =
+    internal open suspend fun apiGet(cookie: String, url: String, path: String): String =
         NativeHttp.get(
             url,
             headers = mapOf(

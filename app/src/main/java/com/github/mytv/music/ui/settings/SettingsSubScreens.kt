@@ -158,6 +158,10 @@ import com.github.mytv.music.aggregate.MatchStrictness
 import com.github.mytv.music.aggregate.PlaybackMode
 import com.github.mytv.music.data.CrossfadeAnimation
 import com.github.mytv.music.data.SettingsBackup
+import com.github.mytv.music.data.SettingsBackupException
+import com.github.mytv.music.data.BackupGroup
+import com.github.mytv.music.data.BackupPreview
+import kotlinx.coroutines.CancellationException
 import com.github.mytv.music.data.CrossfadeMode
 import com.github.mytv.music.data.HapticStrength
 import com.github.mytv.music.data.INTERFACE_SCALE_RANGE
@@ -172,6 +176,7 @@ import com.github.mytv.music.data.lx.LxSources
 import com.github.mytv.music.data.playreport.PlayReportHub
 import com.github.mytv.music.playback.AutomixPlanner
 import com.github.mytv.music.playback.PlaybackSpeed
+import com.github.mytv.music.listening.isChapter
 import com.github.mytv.music.playback.PlayerVolumeState
 import com.github.mytv.music.overlay.PlaybackIslandService
 import com.github.mytv.music.overlay.PlaybackIslandSupport
@@ -859,12 +864,13 @@ internal fun PlaybackSettingsScreen(
         }
         item(key = "speedHead", contentType = "sectionHeader") { SectionLabel("播放速度") }
         item(key = "speed", contentType = "toggleGroup") {
+            val listening = state.current?.isChapter == true
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    PlaybackSpeed.OPTIONS.forEach { speed ->
+                    PlaybackSpeed.options(listening).forEach { speed ->
                         MusicChip(
                             PlaybackSpeed.label(speed),
                             state.playbackSpeed == speed,
@@ -872,7 +878,8 @@ internal fun PlaybackSettingsScreen(
                         ) { actions.setPlaybackSpeed(speed) }
                     }
                 }
-                SettingsNote("所有歌曲都按这个速度播放，声音不变调；切歌后保持。播放页的更多菜单和电视控制条也能直接改。")
+                SettingsNote(if (listening) "当前账号会记住听书倍速，切回音乐时恢复音乐原来的速度。"
+                    else "所有歌曲都按这个速度播放，声音不变调；切歌后保持。播放页的更多菜单和电视控制条也能直接改。")
             }
         }
         item(key = "audioOutHead", contentType = "sectionHeader") { SectionLabel("音频输出") }
@@ -1907,7 +1914,7 @@ private fun AccountRow(
                         }
                         AppDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, restoreFocus = triggerFocus) {
                             DropdownMenuItem(
-                                text = { Text("导入我的歌单…") },
+                                text = { Text("查看或导入我的歌单…") },
                                 onClick = {
                                     menuOpen = false
                                     onImport()
@@ -2410,25 +2417,46 @@ fun StorageSettingsScreen(
     embedded: Boolean = false,
 ) {
     val context = LocalContext.current
+    val device = LocalAppWindow.current.kind
+    var exportOpen by remember { mutableStateOf(false) }
+    var groups by rememberSaveable { mutableStateOf(BackupGroup.entries.toList()) }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
+    var preview by remember(device) { mutableStateOf<BackupPreview?>(null) }
     var pickerError by remember { mutableStateOf<String?>(null) }
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(SettingsBackup.MIME)) { uri ->
-        if (uri != null) actions.exportSettingsBackup(uri)
+        if (uri != null) actions.exportSettingsBackup(uri, groups.toSet(), device)
     }
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) pendingImport = uri
+        pendingImport = uri
     }
-    val exportSettings: () -> Unit = {
-        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).setType(SettingsBackup.MIME)
-        if (hasRealActivity(context, intent)) {
+    pendingImport?.let { uri ->
+        LaunchedEffect(uri, device) {
             try {
-                exportPicker.launch(SettingsBackup.fileName())
-            } catch (_: ActivityNotFoundException) {
-                actions.exportSettingsBackupToDownload()
+                preview = actions.previewSettingsBackup(uri, device)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                pickerError = (error as? SettingsBackupException)?.message ?: "无法读取备份，请检查文件和访问权限。原设置未更改。"
             }
-        } else {
-            // 电视盒子多半没有文件选择器：直接写到公共 Download/myMusic，和听歌统计导出一致
-            actions.exportSettingsBackupToDownload()
+            pendingImport = null
+        }
+        AppAlertDialog(
+            onDismissRequest = { pendingImport = null },
+            text = { Text("正在检查备份…") },
+            confirmButton = { TextButton(onClick = { pendingImport = null }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") } },
+        )
+    }
+    if (exportOpen) {
+        BackupExportDialog(device, onDismiss = { exportOpen = false }) { selected ->
+            groups = selected.toList()
+            exportOpen = false
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).setType(SettingsBackup.MIME)
+            try {
+                if (hasRealActivity(context, intent)) exportPicker.launch(SettingsBackup.fileName())
+                else actions.exportSettingsBackup(null, selected, device)
+            } catch (_: ActivityNotFoundException) {
+                actions.exportSettingsBackup(null, selected, device)
+            }
         }
     }
     val importSettings: () -> Unit = {
@@ -2513,10 +2541,10 @@ fun StorageSettingsScreen(
                     title = "导出设置",
                     index = 0,
                     count = 2,
-                    onClick = exportSettings,
+                    onClick = { exportOpen = true },
                     icon = Icons.Filled.FileUpload,
                     iconTone = IconTone.Tertiary,
-                    summary = "把外观、播放、歌词、音源和账号登录状态等设置存成备份文件",
+                    summary = "选择使用偏好、设备布局或单曲设置",
                     value = "导出",
                 )
                 ListRow(
@@ -2526,41 +2554,25 @@ fun StorageSettingsScreen(
                     onClick = importSettings,
                     icon = Icons.Filled.FileDownload,
                     iconTone = IconTone.Tertiary,
-                    summary = "用之前导出的备份覆盖当前设置，歌单、收藏和下载不受影响",
+                    summary = "先预览差异，再选择要恢复的内容",
                     value = "导入",
                 )
             }
         }
         item(key = "backupNote", contentType = "note") {
-            SettingsNote("备份包含平台登录状态（Cookie），请像保管账号一样保管备份文件。同步令牌、WebDAV 密码和 AI 搜索密钥等加密凭据不在备份里。")
+            SettingsNote("不备份账号、登录信息或设备路径。导入旧备份时也会跳过这些内容。")
         }
     }
-    pendingImport?.let { uri ->
-        AppAlertDialog(
-            onDismissRequest = { pendingImport = null },
-            title = {
-                DialogAvoidsFold()
-                Text("导入设置备份")
-            },
-            text = { Text("当前设置会被备份文件整份覆盖，歌单、收藏、下载文件和本地音乐不受影响。确定导入吗？") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingImport = null
-                        actions.importSettingsBackup(uri)
-                    },
-                    modifier = Modifier.tvFocusRing(CircleShape),
-                ) { Text("导入") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingImport = null }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("取消") }
-            },
-        )
+    preview?.let { plan ->
+        BackupRestoreDialog(plan, onDismiss = { preview = null }) { selected ->
+            preview = null
+            actions.restoreSettingsBackup(plan, selected)
+        }
     }
     pickerError?.let { text ->
         AppAlertDialog(
             onDismissRequest = { pickerError = null },
-            title = { Text("无法选择文件") },
+            title = { Text("无法导入设置") },
             text = { Text(text) },
             confirmButton = {
                 TextButton(onClick = { pickerError = null }, modifier = Modifier.tvFocusRing(CircleShape)) { Text("知道了") }

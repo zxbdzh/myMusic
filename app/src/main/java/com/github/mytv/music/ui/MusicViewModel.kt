@@ -3286,23 +3286,63 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         enqueueSongs(songs)
     }
 
-    /** 一批歌接到播放队列末尾；队列为空时直接播放。已在队列里的不重复添加。 */
-    private fun enqueueSongs(songs: List<Song>) {
+    private val _queueRequest = MutableStateFlow<QueueRequest?>(null)
+    internal val queueRequest = _queueRequest.asStateFlow()
+
+    internal fun dismissQueueRequest() { _queueRequest.value = null }
+
+    internal fun enqueueSongs(songs: List<Song>, next: Boolean = false) =
+        requestQueue(songs.map(::canonicalForSong), next, originForQueue(songs))
+
+    /** 用户操作先检查重复。查看位置不能装载休眠队列，否则会重新生成随机顺序。 */
+    internal fun requestQueue(tracks: List<CanonicalTrack>, next: Boolean = false, origin: PlaybackOrigin? = null) {
+        if (tracks.isEmpty()) return
         if (base.value.current?.isChapter == true) return message("请先切回音乐队列")
-        val player = controller
-        if (player == null || base.value.queue.isEmpty()) {
-            play(songs.first(), songs)
+        val state = base.value
+        if (state.queue.size != state.canonicalQueue.size) return message("播放队列正在更新，请稍后再试")
+        val picks = playNextPicks(tracks, state.queue, state.canonicalQueue)
+        if (picks.any { it.queueIndex != null }) {
+            _queueRequest.value = QueueRequest(tracks, state.queueId, next)
             return
         }
+        val fresh = picks.map { it.track }
+        when {
+            next -> playTracksNext(fresh, origin)
+            state.queue.isEmpty() -> playTrack(fresh.first(), fresh, playbackOrigin = origin)
+            else -> appendTracks(fresh)
+        }
+    }
+
+    /** 面板打开期间可能切歌、换源或移除，执行前按曲目身份重新定位。 */
+    internal fun confirmQueue(request: QueueRequest, target: CanonicalTrack? = null, next: Boolean = false) {
+        if (!_queueRequest.compareAndSet(request, null)) return
+        val state = base.value
+        if (state.queueId != request.queueId || state.queue.isEmpty() || state.current?.isChapter == true ||
+            state.canonicalQueue.size != state.queue.size
+        ) return message("播放队列已变化，请重新选择")
+        val picks = playNextPicks(target?.let { listOf(it) } ?: request.tracks, state.queue, state.canonicalQueue)
+        if (target != null) {
+            val index = picks.singleOrNull()?.queueIndex ?: return message("歌曲已移出播放队列")
+            val song = state.queue[index]
+            when {
+                next -> moveQueueItemNext(index, song.key)
+                song.key == state.current?.key -> ensurePlaying()
+                else -> playQueueIndex(index)
+            }
+        } else if (next) {
+            playTracksNext(picks.map { it.track })
+        } else {
+            val fresh = picks.filter { it.queueIndex == null }.map { it.track }
+            if (fresh.isEmpty()) return message("这些歌已经在播放队列里")
+            if (request.next) playTracksNext(fresh) else appendTracks(fresh)
+        }
+    }
+
+    private fun appendTracks(tracks: List<CanonicalTrack>) {
+        val player = controller ?: return message("播放器尚未就绪")
+        if (!player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return message("播放器尚未就绪，请稍后再试")
         materializeDormant(player)
-        val known = base.value.canonicalQueue.map { it.id }.toSet()
-        val alreadyQueued = base.value.queue.mapTo(mutableSetOf()) { it.key }
-        base.value.canonicalQueue.forEach { track -> track.sources.forEach { alreadyQueued += it.song.key } }
-        val tracks = songs.filterNot { it.key in alreadyQueued }.map(::canonicalForSong).distinctBy { it.id }.filter { it.id !in known }
-        if (tracks.isEmpty()) {
-            message("这些歌已经在播放队列里")
-            return
-        }
+        if (player.mediaItemCount != base.value.queue.size) return message("播放队列正在更新，请稍后再试")
         val queued = tracks.map { preferredSong(it) }
         player.addMediaItems(queued.map(::mediaItem))
         base.value = base.value.copy(
@@ -7695,7 +7735,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    /** 一首接到播放队列末尾（滑动的「加到播放队列」）；队列空着就直接放，已经在队列里只提示。 */
+    /** 滑动的「加到播放队列」和歌单共用重复检查。 */
     fun addToQueue(song: Song) = enqueueSongs(listOf(song))
 
     /** 电视点歌台的搜索：聚合搜索跑完拿最终分组，不动搜索页的状态。 */

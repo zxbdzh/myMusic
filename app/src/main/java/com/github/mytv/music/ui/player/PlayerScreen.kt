@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
@@ -155,6 +156,7 @@ import com.github.mytv.music.playback.PlaybackSpeed
 import com.github.mytv.music.playback.SleepTimerState
 import com.github.mytv.music.data.LyricTextPrefs
 import com.github.mytv.music.ui.LyricPipeline
+import com.github.mytv.music.playback.loopLines
 import com.github.mytv.music.ui.withSubline
 import com.github.mytv.music.ui.player.stage.AnimationSheet
 import com.github.mytv.music.ui.player.stage.LocalStageBackdrop
@@ -252,6 +254,7 @@ fun PlayerScreen(
     val download = actions.model.lyricDownload(song)
     val recording = song.lyricRecording(download)
     var changeLyricsOpen by remember(recording) { mutableStateOf(false) }
+    var loopOpen by remember(recording, state.lyrics) { mutableStateOf(false) }
     val changeLyrics: (() -> Unit)? = if (!song.isLive && song.source.isNotBlank() && song.id.isNotBlank()) {
         { changeLyricsOpen = true }
     } else null
@@ -264,7 +267,7 @@ fun PlayerScreen(
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
     var lyricOffsetOpen by remember(recording) { mutableStateOf(false) }
-    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen || lyricOffsetOpen || changeLyricsOpen
+    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen || loopOpen || lyricOffsetOpen || changeLyricsOpen
     val idle = rememberIdleState(
         holdAwake = overlayOpen || tabletop,
         forceIdle = animationOpen && window.isTv,
@@ -302,11 +305,18 @@ fun PlayerScreen(
     val lyricsReady = state.lyricsKey == song.key && state.lyricsDownload == download
     // 解析放在后台；状态不随原文重建，换歌词文字设置时先保留上一份结果，等新原文解析完成再替换。
     val lyricsState = rememberParsedLyrics(if (lyricsReady) state.lyrics else "", state.lyricText)
+    val controller = actions.lyricLoop
+    val loopLyrics by rememberUpdatedState(lyricsState.lyrics.takeIf {
+        lyricsReady && !lyricsState.loading && it.raw == state.lyrics
+    })
     // 同一曲目的在线与下载录音分别校准，重听使用相同的录音键。
     var timing by remember(recording) { mutableStateOf<LyricTiming?>(null) }
     LaunchedEffect(recording) {
         if (song.source.isNotBlank() && song.id.isNotBlank()) {
-            timing = LyricTiming(actions.lyricMemory(recording)?.offsetMs ?: 0L) { offset ->
+            var previous = actions.lyricMemory(recording)?.offsetMs ?: 0L
+            timing = LyricTiming(previous) { offset ->
+                controller.adjustOffset(song, loopLyrics, previous, offset)
+                previous = offset
                 actions.setLyricOffset(recording, offset)
             }
         }
@@ -317,6 +327,12 @@ fun PlayerScreen(
     // 经典列表、两行预览只认 translation：按“歌词下面那一行”换成罗马音或两行都要；动画舞台自己按设置取
     val lyrics = remember(stageLyrics, state.lyricStage.subline) { stageLyrics.withSubline(state.lyricStage.subline) }
     val lyricsLoading = lyricsState.loading || !lyricsReady
+    val looping by controller.state.collectAsState()
+    val loop = looping?.takeIf { it.key == song.key }
+    val lines = remember(recording, song.isLive, stageLyrics, loopLyrics, timing) {
+        if (loopLyrics == null || timing == null) emptyList() else loopLines(song, stageLyrics)
+    }
+    val openLoop: (() -> Unit)? = { loopOpen = true }.takeIf { lines.isNotEmpty() }
     val director = rememberLyricDirector(song, state.lyricStage, stageLyrics, lyricsLoading, position, state.playing, actions)
     // 正在显示的模式（舞台不预览草稿时就画它）
     val shownMode = director.mode(state.lyricStage)
@@ -521,6 +537,7 @@ fun PlayerScreen(
                 add(TvDockItem(Icons.Filled.HighQuality, "当前歌曲音质", it.open, action = TvDockAction.Quality))
             }
             add(TvDockItem(Icons.Filled.Timer, "歌词延迟", openLyricOffset, action = TvDockAction.LyricOffset))
+            if (openLoop != null) add(TvDockItem(Icons.Filled.Repeat, "歌词循环", openLoop, on = loop != null, action = TvDockAction.LyricLoop))
             if (changeLyrics != null) {
                 add(TvDockItem(Icons.Filled.Lyrics, "更换歌词", changeLyrics, action = TvDockAction.LyricChoice))
             }
@@ -640,7 +657,8 @@ fun PlayerScreen(
         // 盖着的这层读屏也不该再读到
         val stageAlpha = animateFloatAsState(if (share != null) 0.2f else 1f, shareFade, label = "shareStageAlpha")
         val stageCover = if (share != null) Modifier.clearAndSetSemantics {} else Modifier
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
+        Column(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
+            LocalLyricLoopRequest provides openLoop,
             LocalPlayerQuality provides qualityEntry,
             LocalPlayerComments provides commentsEntry,
             LocalPlayerLyricOffset provides openLyricOffset,
@@ -652,7 +670,8 @@ fun PlayerScreen(
             LocalStageBackdrop provides stageBackdrop,
             LocalStageLatent provides latentReport,
         ) {
-            when {
+            if (loop != null) LyricLoopBar(loop, openLoop, controller::stop)
+            Box(Modifier.fillMaxSize()) { when {
                 window.isTv -> TvPlayer(
                     song = song,
                     playing = state.playing,
@@ -754,6 +773,8 @@ fun PlayerScreen(
                 )
                 else -> PhonePlayer(
                     song = song,
+                    // 循环条占去一行，小屏沿用横排封面，避免歌词压到进度条上。
+                    short = window.short || (loop != null && window.heightDp < 752),
                     playing = state.playing,
                     duration = state.duration,
                     position = position,
@@ -786,7 +807,7 @@ fun PlayerScreen(
                     addedToPlaylist = addedToPlaylist,
                     onAddToPlaylist = onAddToPlaylist,
                 )
-            }
+            } }
         } }
         HeartBurst(burst, heartBurstPlacement(window.fold, book, tabletop))
         // 记住最后一个会话，淡出时还画它
@@ -842,6 +863,9 @@ fun PlayerScreen(
         if (state.rhythmDebug && rhythmDebugAvailable()) {
             RhythmDebugOverlay(pulse, state.rhythmOffsetMs, Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp))
         }
+    }
+    if (loopOpen && lines.isNotEmpty()) {
+        LyricLoopDialog(song.key, lines, state.duration, position.value, loop, controller::start) { loopOpen = false }
     }
     if (changeLyricsOpen) {
         LyricChoiceSheet(song, state.lyricVersion.takeIf { lyricsReady }, actions.model) { changeLyricsOpen = false }
@@ -992,6 +1016,7 @@ internal fun MoreMenu(
     val quality = LocalPlayerQuality.current
     val comments = LocalPlayerComments.current
     val lyricOffset = LocalPlayerLyricOffset.current
+    val openLoop = LocalLyricLoopRequest.current
     val changeLyrics = LocalChangeLyrics.current
     val speedEntry = LocalPlayerSpeed.current
     // 开桌面歌词要先有悬浮窗权限：没有就跳系统授权页，回来再开
@@ -1016,6 +1041,14 @@ internal fun MoreMenu(
         val itemModifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp))
         AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) }, modifier = itemModifier)
+            if (openLoop != null) {
+                DropdownMenuItem(
+                    text = { Text("歌词循环") },
+                    leadingIcon = { Icon(Icons.Filled.Repeat, null) },
+                    onClick = { open = false; openLoop() },
+                    modifier = itemModifier,
+                )
+            }
             if (showHarness && harnessState.connected) {
                 DropdownMenuItem(
                     text = { Text("myHarness") },

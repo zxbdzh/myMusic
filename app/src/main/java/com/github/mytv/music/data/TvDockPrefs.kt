@@ -23,6 +23,7 @@ enum class TvDockAction(val id: String, val label: String) {
     Harness("harness", "myHarness"),
     // 新动作接在末尾，已有动作的默认顺序和数字快捷键编号不变
     LyricChoice("lyric_choice", "更换歌词"),
+    LyricLoop("lyric_loop", "歌词循环"),
     ;
 
     companion object {

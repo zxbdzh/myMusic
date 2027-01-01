@@ -246,6 +246,7 @@ class MusicActions(internal val model: MusicViewModel) {
     fun startRecognition() = model.startRecognition()
     fun dismissRecognition() = model.dismissRecognition()
     fun seek(position: Long) = model.seek(position)
+    internal val lyricLoop get() = model.lyricLoop
     fun openPlayer() = model.openPlayer(true)
     fun closePlayer() = model.openPlayer(false)
     fun openPosterWall() = model.openPosterWall()

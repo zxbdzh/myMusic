@@ -126,6 +126,7 @@ class TvDockPrefsCodecTest {
                 "timer", "speed", "favorite", "add_to_playlist", "queue", "poster_wall",
                 "source", "karaoke", "quality", "lyric_offset", "artist", "share_lyrics", "animation", "harness",
                 "lyric_choice",
+                "lyric_loop",
             ),
             TvDockAction.entries.map { it.id },
         )

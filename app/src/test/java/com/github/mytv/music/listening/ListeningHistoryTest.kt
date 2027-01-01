@@ -15,6 +15,24 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [31], manifest = Config.NONE, application = Application::class)
 class ListeningHistoryTest {
+    @Test fun speedSurvivesReopeningAndIsSeparateForEachProfile() {
+        val history = ListeningHistory(context)
+        history.speed = 1.75f
+        history.switch("test-a", "A")
+        assertEquals(1f, history.speed, 0f)
+        history.speed = 2.5f
+        history.switch("test-b", "B")
+        assertEquals(1f, history.speed, 0f)
+        history.speed = 3f
+
+        val reopened = ListeningHistory(context)
+        assertEquals(3f, reopened.speed, 0f)
+        reopened.switch("test-a", "A")
+        assertEquals(2.5f, reopened.speed, 0f)
+        reopened.switch("", "")
+        assertEquals(1.75f, reopened.speed, 0f)
+    }
+
     private val context get() = RuntimeEnvironment.getApplication()
     private val song = Song(source = FANQIE, id = "7143038691944959011-1", name = "第 1 章",
         albumId = "7143038691944959011", url = "file:///private.m4a", extra = mapOf("profile" to "guest", "tone" to "4"))

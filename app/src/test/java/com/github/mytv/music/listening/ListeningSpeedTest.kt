@@ -174,15 +174,33 @@ class ListeningSpeedTest {
         assertEquals(2, dav.requests.count { it.method == "PUT" && it.url.encodedPath.endsWith(".speed.json") })
     }
 
+    @Test fun listeningOnlySpeedsSyncWithoutProgressOverwritingThem() = scenario { phone, tv ->
+        for (value in listOf(1.75f, 2.5f, 3f)) {
+            phone.sync.selectSpeed(value)
+            phone.refresh()
+            tv.refresh()
+            assertEquals(value, tv.history.speed)
+            assertEquals(value, tv.applied.last())
+        }
+        val file = dav.fileNames().single()
+        val choice = dav.file(file)
+        tv.history.save(song, 5000, 10000)
+        tv.refresh()
+        phone.refresh()
+        assertEquals(3f, phone.history.speed)
+        assertEquals(choice, dav.file(file))
+        assertEquals(1, dav.fileNames().count { it.endsWith(".speed.json") })
+    }
+
     @Test fun desktopTieAndUnsupportedSpeedNeverEchoTheRoundedValue() = scenario { phone, tv ->
         val time = System.currentTimeMillis() + 10000
         val other = "a".repeat(32)
-        val desktop = """{"value":3,"updated":$time,"device":"$pc"}"""
+        val desktop = """{"value":2.9,"updated":$time,"device":"$pc"}"""
         dav.putFromElsewhere("$path$pc.speed.json", desktop)
         dav.putFromElsewhere("$path$other.speed.json", """{"value":1.25,"updated":$time,"device":"$other"}""")
         phone.refresh()
         tv.refresh()
-        assertEquals(2f, phone.history.speed)
+        assertEquals(3f, phone.history.speed)
         assertEquals(phone.history.speed, tv.history.speed)
         phone.history.save(song, 5000, 10000)
         phone.refresh()

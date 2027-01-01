@@ -97,7 +97,7 @@ internal class ListeningSync(
     }
 
     fun selectSpeed(value: Float) {
-        if (value !in PlaybackSpeed.OPTIONS) return
+        if (value !in PlaybackSpeed.LISTENING_OPTIONS) return
         history.speed = value
         applySpeed(value)
         if (!current()) return
@@ -115,7 +115,7 @@ internal class ListeningSync(
         // 等待网络时可能又手调过。保留原始档位和来源，只在播放时适配本机。
         if (remote.newerThan(speed)) rememberSpeed(remote)
         if (remote != speed) return
-        val value = PlaybackSpeed.normalize(remote.value.toFloat())
+        val value = PlaybackSpeed.normalize(remote.value.toFloat(), listening = true)
         if (history.speed != value) {
             history.speed = value
             applySpeed(value)

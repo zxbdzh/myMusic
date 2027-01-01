@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.StrictMode
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -21,6 +22,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,7 +36,9 @@ import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
@@ -282,43 +287,24 @@ class UpdateRepository(
             }
             return@withContext false
         }
+        downloadCancelled = false
         _state.update {
             it.copy(
                 phase = UpdatePhase.Downloading,
                 progress = 0f,
                 phaseLabel = "正在下载",
+                message = "",
                 error = "",
                 file = null,
                 permissionRequired = false,
             )
         }
-        downloadCancelled = false
         try {
-            var lastError: Exception? = null
-            var downloaded = false
-            for (route in downloadMirrorOrder(info.url)) {
-                if (downloadCancelled) break
-                _state.update { it.copy(phase = UpdatePhase.Downloading, phaseLabel = "正在下载", progress = 0f) }
-                try {
-                    val url = route.urlFor(info.url) ?: throw IOException("不支持此下载地址")
-                    downloadFrom(url, target, info)
-                    _state.update { it.copy(phase = UpdatePhase.Verifying, phaseLabel = "正在校验 SHA-256", progress = 1f) }
-                    verifyApk(target, info)
-                    failedDownloads.remove(route.id)
-                    downloadProbeOrder = listOf(route) + downloadProbeOrder.orEmpty().filterNot { it.id == route.id }
-                    downloadProbeExpiry = System.currentTimeMillis() + PROBE_TTL_MS
-                    downloaded = true
-                    break
-                } catch (error: Exception) {
-                    activeCall = null
-                    target.delete()
-                    if (downloadCancelled || error is kotlinx.coroutines.CancellationException) throw error
-                    failedDownloads[route.id] = System.currentTimeMillis() + 30_000L
-                    Log.w(TAG, "更新包下载失败（${route.label}）", error)
-                    lastError = IOException("线路 ${route.label}：${error.message ?: "下载失败"}", error)
-                }
-            }
-            if (!downloaded) throw lastError ?: IOException("下载已取消")
+            val route = ApkDownload(target, info).run()
+            ensureDownloading()
+            failedDownloads.remove(route.id)
+            downloadProbeOrder = listOf(route) + downloadProbeOrder.orEmpty().filterNot { it.id == route.id }
+            downloadProbeExpiry = System.currentTimeMillis() + PROBE_TTL_MS
             installFallbackTried = false
             installFallbackPending = false
             _state.update {
@@ -339,10 +325,11 @@ class UpdateRepository(
                 it.copy(
                     phase = UpdatePhase.Error,
                     phaseLabel = "",
-                    error = error.message ?: "更新包下载失败",
+                    error = if (downloadCancelled) "下载已取消" else error.message ?: "更新包下载失败",
                     file = null,
                 )
             }
+            if (error is kotlinx.coroutines.CancellationException) throw error
             false
         }
     }
@@ -354,57 +341,140 @@ class UpdateRepository(
         activeCall = null
     }
 
-    /** 从单个线路下载更新包；大小或摘要对不上会抛异常，由调用方换下一条线路。 */
-    private fun downloadFrom(url: String, target: File, info: UpdateInfo) {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .build()
-        val call = http.newCall(request)
-        activeCall = call
-        call.execute().use { response ->
-            if (!response.isSuccessful) throw IOException("下载失败（HTTP ${response.code}）")
-            val body = response.body
-            val total = info.size.takeIf { it > 0 } ?: body.contentLength()
-            val digest = MessageDigest.getInstance("SHA-256")
-            var copied = 0L
-            val progressGate = DownloadProgressGate()
-            // 速度门槛：小于门槛的小文件要求 5 秒内下完，大文件要求 5 秒内过门槛。
-            val gateBytes = minOf(
-                GithubMirrors.SPEED_GATE_MIN_BYTES,
-                if (total > 0) total else GithubMirrors.SPEED_GATE_MIN_BYTES,
-            )
-            val gateDeadline = System.currentTimeMillis() + GithubMirrors.SPEED_GATE_MS
-            val buffer = ByteArray(64 * 1024)
-            target.outputStream().use { output ->
-                body.byteStream().use { input ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        copied += read
-                        if (total > 0 && progressGate.shouldEmit(System.nanoTime(), complete = copied >= total)) {
-                            _state.update { it.copy(progress = (copied.toFloat() / total).coerceIn(0f, 1f)) }
+    private suspend fun ensureDownloading() {
+        currentCoroutineContext().ensureActive()
+        if (downloadCancelled) throw IOException("下载已取消")
+    }
+
+    /** 只续接本次成功写入的字节，不复用同名旧包。 */
+    private inner class ApkDownload(val target: File, val info: UpdateInfo) {
+        private var offset = 0L
+        private var etag: String? = null
+
+        suspend fun run(): MirrorRoute {
+            var lastError = IOException("没有可用的下载线路")
+            // 首轮沿用测速缓存，全部失败后只重新探测一次，包括暂时冷却的线路。
+            for (round in 0..1) {
+                ensureDownloading()
+                for (route in downloadMirrorOrder(info.url, refresh = round == 1)) {
+                    ensureDownloading()
+                    val url = route.urlFor(info.url) ?: continue
+                    try {
+                        if (!downloadFrom(url)) {
+                            // 区间不符或拼接后校验失败，本线路只补一次完整请求。
+                            offset = 0L
+                            etag = null
+                            if (!downloadFrom(url)) throw IOException("更新包下载范围不匹配")
                         }
-                        if (copied < gateBytes && System.currentTimeMillis() > gateDeadline) {
-                            throw IOException(
-                                "前 ${GithubMirrors.SPEED_GATE_MS / 1000} 秒只下载了 " +
-                                    "${copied / 1024} KB，低于速度门槛",
-                            )
-                        }
+                        return route
+                    } catch (error: IOException) {
+                        ensureDownloading()
+                        if (offset >= info.size) offset = 0L
+                        failedDownloads[route.id] = System.currentTimeMillis() + 30_000L
+                        Log.w(TAG, "更新包下载失败（${route.label}）", error)
+                        lastError = IOException("线路 ${route.label}：${error.message ?: "下载失败"}", error)
                     }
                 }
             }
-            if (info.size > 0 && copied != info.size) {
-                throw IOException("下载大小与更新清单不一致")
-            }
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actual.equals(info.sha256, ignoreCase = true)) {
-                throw IOException("更新包 SHA-256 校验失败")
+            throw lastError
+        }
+
+        /** false 表示需要重新请求完整文件，网络异常则保留断点换线。 */
+        private suspend fun downloadFrom(url: String): Boolean {
+            ensureDownloading()
+            if (target.length() != offset) offset = 0L
+            reportProgress()
+            val request = Request.Builder().url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept-Encoding", "identity")
+                .apply {
+                    if (offset > 0) {
+                        header("Range", "bytes=$offset-")
+                        etag?.let { header("If-Range", it) }
+                    }
+                }.build()
+            val call = http.newCall(request)
+            activeCall = call
+            try {
+                ensureDownloading()
+                call.execute().use { response ->
+                    ensureDownloading()
+                    val tag = response.header("ETag")?.takeIf { it.startsWith('"') }
+                    val length = response.body.contentLength()
+                    when (response.code) {
+                        200 -> {
+                            // 忽略 Range 的服务器已经返回完整正文，直接覆盖。
+                            offset = 0L
+                            etag = tag
+                            if (length >= 0 && length != info.size) throw IOException("下载大小与更新清单不一致")
+                            reportProgress()
+                        }
+                        206 -> {
+                            val expected = "bytes $offset-${info.size - 1}/${info.size}"
+                            if (!expected.equals(response.header("Content-Range"), ignoreCase = true) ||
+                                (etag != null && tag != null && etag != tag) ||
+                                (length >= 0 && length != info.size - offset)
+                            ) {
+                                if (offset == 0L) throw IOException("更新包下载范围不匹配")
+                                return false
+                            }
+                        }
+                        416 -> if (offset > 0L) return false else throw IOException("下载范围无效")
+                        else -> throw IOException("下载失败（HTTP ${response.code}）")
+                    }
+                    val resumed = offset > 0L
+                    copyBody(response.body.byteStream())
+                    ensureDownloading()
+                    _state.update { it.copy(phase = UpdatePhase.Verifying, phaseLabel = "正在校验 SHA-256", progress = 1f) }
+                    try {
+                        verifyApk(target, info)
+                    } catch (error: IOException) {
+                        if (resumed) return false
+                        throw error
+                    }
+                    return true
+                }
+            } finally {
+                activeCall = null
             }
         }
-        activeCall = null
+
+        private fun reportProgress() {
+            _state.update {
+                it.copy(phase = UpdatePhase.Downloading, phaseLabel = "正在下载", progress = offset.toFloat() / info.size)
+            }
+        }
+
+        private suspend fun copyBody(input: InputStream) {
+            val progressGate = DownloadProgressGate()
+            // 每条线路单独计速，已下载的前缀不计入新线路的速度。
+            var windowStart = SystemClock.elapsedRealtime()
+            var windowOffset = offset
+            val buffer = ByteArray(64 * 1024)
+            FileOutputStream(target, offset > 0).use { output ->
+                while (true) {
+                    ensureDownloading()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read > info.size - offset) {
+                        offset = 0L
+                        throw IOException("下载大小超过更新清单")
+                    }
+                    output.write(buffer, 0, read)
+                    offset += read
+                    if (progressGate.shouldEmit(System.nanoTime(), complete = offset == info.size)) reportProgress()
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - windowStart >= GithubMirrors.SPEED_GATE_MS) {
+                        if (offset < info.size && offset - windowOffset < GithubMirrors.SPEED_GATE_MIN_BYTES) {
+                            throw IOException("下载速度过慢")
+                        }
+                        windowOffset = offset
+                        windowStart = now
+                    }
+                }
+            }
+            if (offset != info.size) throw IOException("更新包下载中断")
+        }
     }
 
     /**
@@ -417,6 +487,7 @@ class UpdateRepository(
     private suspend fun probeMirrors(target: String, routes: List<MirrorRoute>): List<MirrorRoute> = coroutineScope {
         val results = mutableListOf<Pair<MirrorRoute, Long>>()
         for (batch in routes.chunked(2)) {
+            ensureDownloading()
             if (results.count { it.second != Long.MAX_VALUE } >= 2) break
             results += batch.map { route ->
                 async {
@@ -460,18 +531,18 @@ class UpdateRepository(
         return "暂时无法确认是否有新版本：GitHub 直连不可用，镜像返回的仍是构建 ${result.highestVersionCode}$where"
     }
 
-    private suspend fun downloadMirrorOrder(target: String): List<MirrorRoute> {
+    private suspend fun downloadMirrorOrder(target: String, refresh: Boolean): List<MirrorRoute> {
         val now = System.currentTimeMillis()
         val selected = settings.state.first().githubMirror
         downloadProbeOrder
-            ?.takeIf { now < downloadProbeExpiry && downloadProbeMirror == selected }
+            ?.takeIf { !refresh && now < downloadProbeExpiry && downloadProbeMirror == selected }
             ?.let { return it.readyForDownload(failedDownloads, now) }
         val routes = GithubMirrors.candidates(context, target, selected)
         return probeMirrors(target, routes).let { order ->
             downloadProbeOrder = order
             downloadProbeMirror = selected
             downloadProbeExpiry = now + PROBE_TTL_MS
-            order.readyForDownload(failedDownloads, now)
+            if (refresh) order else order.readyForDownload(failedDownloads, now)
         }
     }
 

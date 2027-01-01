@@ -14,6 +14,7 @@ import com.github.mytv.music.data.ProviderInfo
 import com.github.mytv.music.data.QRCheckResult
 import com.github.mytv.music.data.QRCreateResult
 import com.github.mytv.music.data.QRSession
+import com.github.mytv.music.data.ArtistCredit
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.data.TopList
 import com.github.mytv.music.data.playreport.PlayReportHub
@@ -3709,6 +3710,7 @@ class SodaProvider : BaseNativeProvider(SODA_INFO) {
             id = track.id,
             name = track.name,
             artist = artist,
+            artistCredits = track.artists.map { ArtistCredit(it.name, it.id) },
             album = track.album.name,
             albumId = albumId,
             duration = duration,

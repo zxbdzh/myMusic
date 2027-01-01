@@ -54,6 +54,8 @@ import com.github.mytv.music.aggregate.MatchJob
 import com.github.mytv.music.aggregate.MatchStrictness
 import com.github.mytv.music.aggregate.PlaybackMethod
 import com.github.mytv.music.data.playlist.OwnPlaylist
+import com.github.mytv.music.data.playlist.OnlinePlaylistCache
+import com.github.mytv.music.data.playlist.hasCompleteTracks
 import com.github.mytv.music.data.playlist.PlaylistSongHit
 import com.github.mytv.music.data.playlist.searchOwnPlaylists
 import com.github.mytv.music.data.transfer.PlaylistTransfer
@@ -468,7 +470,7 @@ data class MusicUiState(
     val volumeNormalization: Boolean = false,
     /** 播放器音量（0..100），独立于系统音量；100 等于不改动，见 [setPlayerVolume]。 */
     val playerVolume: Int = 100,
-    /** 播放倍速（0.5–2，1 是原速），见 [setPlaybackSpeed]。 */
+    /** 当前队列的倍速，音乐和听书分别保存，见 [setPlaybackSpeed]。 */
     val playbackSpeed: Float = PlaybackSpeed.DEFAULT,
     /** 独占播放：是否申请系统音频焦点，见 [AppSettings.exclusivePlayback]。 */
     val exclusivePlayback: Boolean = true,
@@ -1233,7 +1235,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            var previous = settingsState.value.cookies
             settingsState.map { it.cookies }.distinctUntilChanged().collect { cookies ->
+                (previous.keys + cookies.keys).filter { previous[it].orEmpty() != cookies[it].orEmpty() }
+                    .forEach { invalidateAccountPlaylists(it) }
+                previous = cookies
                 cookies.forEach { (id, cookie) ->
                     if (cookie.isBlank()) {
                         accountInfoJobs.remove(id)?.cancel()
@@ -2718,6 +2724,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _collectionPages = MutableStateFlow<Map<String, CollectionUiState>>(emptyMap())
     val collectionPages: StateFlow<Map<String, CollectionUiState>> = _collectionPages
     private val collectionJobs = HashMap<String, Job>()
+    private val onlinePlaylists by lazy { OnlinePlaylistCache(File(app.noBackupFilesDir, "online-playlists")) }
+
+    // 路由只含平台和歌单 id，切号时返回栈里的旧页和在途结果都不能复用。
+    private fun invalidateAccountPlaylists(provider: String) {
+        if (_platformImport.value.provider == provider) dismissPlatformImport()
+        _collectionPages.value.values.filter {
+            it.kind == CollectionKind.Playlist && it.source.catalogProviderId() == provider
+        }.forEach { page ->
+            collectionJobs.remove(page.key)?.cancel()
+            updateCollection(page.key) {
+                CollectionUiState(key = page.key, source = page.source, sourceName = page.sourceName,
+                    id = page.id, title = "歌单", error = "账号已切换，请重新加载")
+            }
+        }
+    }
 
     /** 新开一页详情：放进缓存、设为当前页、通知界面跳转。 */
     private fun showCollection(state: CollectionUiState) {
@@ -3019,6 +3040,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
+            if (current.kind == CollectionKind.Playlist && cookie.isNotBlank()) {
+                val account = onlinePlaylists.account(source, cookie)
+                val item = account.playlists().find { it.id == current.id }
+                if (item != null) {
+                    loadAccountPlaylist(current, cookie, account, item)
+                    return@launch
+                }
+            }
             val result = runCatching {
                 when (current.kind) {
                     CollectionKind.Chart -> app.repository.topListSongs(source, cookie, current.id)
@@ -3027,6 +3056,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            currentCoroutineContext().ensureActive()
             updateCollection(key) {
                 it.copy(
                     songs = result.getOrDefault(emptyList()),
@@ -3034,6 +3064,35 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     error = result.exceptionOrNull()?.message.orEmpty(),
                 )
             }
+        }
+    }
+
+    private suspend fun loadAccountPlaylist(
+        page: CollectionUiState, cookie: String, account: OnlinePlaylistCache.Account, item: Playlist,
+    ) {
+        val previous = page.songs.ifEmpty { account.songs(item.id).orEmpty() }
+        if (cookieFor(page.source) != cookie) return
+        updateCollection(page.key) { it.copy(title = item.name, songs = previous, subtitle = "") }
+        val fresh = try {
+            app.repository.playlistSongs(page.source, cookie, item.id).takeIf { item.hasCompleteTracks(it, previous.size) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (cookieFor(page.source) != cookie) return
+        if (fresh != null) account.saveSongs(item.id, fresh)
+        updateCollection(page.key) {
+            it.copy(
+                loading = false,
+                songs = fresh ?: previous,
+                error = when {
+                    fresh != null -> ""
+                    previous.isEmpty() -> "本机还没有这张歌单的歌曲，请联网后重试"
+                    else -> "更新失败，已保留上次的歌曲"
+                },
+            )
         }
     }
 
@@ -3292,23 +3351,63 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         enqueueSongs(songs)
     }
 
-    /** 一批歌接到播放队列末尾；队列为空时直接播放。已在队列里的不重复添加。 */
-    private fun enqueueSongs(songs: List<Song>) {
+    private val _queueRequest = MutableStateFlow<QueueRequest?>(null)
+    internal val queueRequest = _queueRequest.asStateFlow()
+
+    internal fun dismissQueueRequest() { _queueRequest.value = null }
+
+    internal fun enqueueSongs(songs: List<Song>, next: Boolean = false) =
+        requestQueue(songs.map(::canonicalForSong), next, originForQueue(songs))
+
+    /** 用户操作先检查重复。查看位置不能装载休眠队列，否则会重新生成随机顺序。 */
+    internal fun requestQueue(tracks: List<CanonicalTrack>, next: Boolean = false, origin: PlaybackOrigin? = null) {
+        if (tracks.isEmpty()) return
         if (base.value.current?.isChapter == true) return message("请先切回音乐队列")
-        val player = controller
-        if (player == null || base.value.queue.isEmpty()) {
-            play(songs.first(), songs)
+        val state = base.value
+        if (state.queue.size != state.canonicalQueue.size) return message("播放队列正在更新，请稍后再试")
+        val picks = playNextPicks(tracks, state.queue, state.canonicalQueue)
+        if (picks.any { it.queueIndex != null }) {
+            _queueRequest.value = QueueRequest(tracks, state.queueId, next)
             return
         }
+        val fresh = picks.map { it.track }
+        when {
+            next -> playTracksNext(fresh, origin)
+            state.queue.isEmpty() -> playTrack(fresh.first(), fresh, playbackOrigin = origin)
+            else -> appendTracks(fresh)
+        }
+    }
+
+    /** 面板打开期间可能切歌、换源或移除，执行前按曲目身份重新定位。 */
+    internal fun confirmQueue(request: QueueRequest, target: CanonicalTrack? = null, next: Boolean = false) {
+        if (!_queueRequest.compareAndSet(request, null)) return
+        val state = base.value
+        if (state.queueId != request.queueId || state.queue.isEmpty() || state.current?.isChapter == true ||
+            state.canonicalQueue.size != state.queue.size
+        ) return message("播放队列已变化，请重新选择")
+        val picks = playNextPicks(target?.let { listOf(it) } ?: request.tracks, state.queue, state.canonicalQueue)
+        if (target != null) {
+            val index = picks.singleOrNull()?.queueIndex ?: return message("歌曲已移出播放队列")
+            val song = state.queue[index]
+            when {
+                next -> moveQueueItemNext(index, song.key)
+                song.key == state.current?.key -> ensurePlaying()
+                else -> playQueueIndex(index)
+            }
+        } else if (next) {
+            playTracksNext(picks.map { it.track })
+        } else {
+            val fresh = picks.filter { it.queueIndex == null }.map { it.track }
+            if (fresh.isEmpty()) return message("这些歌已经在播放队列里")
+            if (request.next) playTracksNext(fresh) else appendTracks(fresh)
+        }
+    }
+
+    private fun appendTracks(tracks: List<CanonicalTrack>) {
+        val player = controller ?: return message("播放器尚未就绪")
+        if (!player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return message("播放器尚未就绪，请稍后再试")
         materializeDormant(player)
-        val known = base.value.canonicalQueue.map { it.id }.toSet()
-        val alreadyQueued = base.value.queue.mapTo(mutableSetOf()) { it.key }
-        base.value.canonicalQueue.forEach { track -> track.sources.forEach { alreadyQueued += it.song.key } }
-        val tracks = songs.filterNot { it.key in alreadyQueued }.map(::canonicalForSong).distinctBy { it.id }.filter { it.id !in known }
-        if (tracks.isEmpty()) {
-            message("这些歌已经在播放队列里")
-            return
-        }
+        if (player.mediaItemCount != base.value.queue.size) return message("播放队列正在更新，请稍后再试")
         val queued = tracks.map { preferredSong(it) }
         player.addMediaItems(queued.map(::mediaItem))
         base.value = base.value.copy(
@@ -5131,13 +5230,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (previousCookie.isNotBlank() || cookie.isBlank()) return
         if (promptPlatformImportEnabled[providerId] == false) return
         viewModelScope.launch {
-            val playlists = runCatching { app.repository.userPlaylists(providerId, cookie, 1, 100) }
+            val playlists = runCatching { fetchAccountPlaylists(providerId, cookie) }
                 .getOrElse { error ->
                     if (error is CancellationException) throw error
                     return@launch
                 }
-                .filter { it.id.isNotBlank() && it.name.isNotBlank() }
             val marks = platformImportMarks(providerId, playlists, libraryDao.allPlaylistsOnce())
+            if (cookieFor(providerId) != cookie || _platformImport.value.open) return@launch
             // 没有歌单，或者全都绑过了（退出再登、绑定从别的设备同步过来）：没有可导入的，不打扰
             if (!marks.hasImportable(playlists)) return@launch
             _platformImport.value = PlatformImportUi(
@@ -5150,34 +5249,49 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 平台账号页的「导入歌单…」：随时能再打开，不看「已问过」。 */
+    private var platformListJob: Job? = null
+
+    private suspend fun fetchAccountPlaylists(provider: String, cookie: String): List<Playlist> {
+        val items = app.repository.userPlaylists(provider, cookie, 1, 100)
+            .filter { it.id.isNotBlank() && it.name.isNotBlank() }
+        currentCoroutineContext().ensureActive()
+        if (items.isNotEmpty()) onlinePlaylists.account(provider, cookie).savePlaylists(items)
+        return items
+    }
+
+    /** 平台账号页的「查看或导入我的歌单…」：随时能再打开，不看「已问过」。 */
     fun openPlatformImport(providerId: String) {
         val cookie = cookieFor(providerId)
         if (cookie.isBlank()) {
             message("先登录${providerName(providerId)}")
             return
         }
+        platformListJob?.cancel()
         _platformImport.value = PlatformImportUi(
             provider = providerId,
             providerName = providerName(providerId),
             loading = true,
         )
-        viewModelScope.launch {
-            val playlists = runCatching { app.repository.userPlaylists(providerId, cookie, 1, 100) }
-                .getOrElse { error ->
-                    if (error is CancellationException) throw error
-                    _platformImport.update { it.copy(loading = false, error = error.message ?: "平台没有响应") }
-                    return@launch
+        platformListJob = viewModelScope.launch {
+            val local = libraryDao.allPlaylistsOnce()
+            fun show(items: List<Playlist>, loading: Boolean, error: String = "") {
+                if (cookieFor(providerId) != cookie) return
+                val marks = platformImportMarks(providerId, items, local)
+                _platformImport.update {
+                    it.copy(loading = loading, error = error, playlists = items,
+                        boundIds = marks.boundIds, mergeableNames = marks.mergeableIds)
                 }
-                .filter { it.id.isNotBlank() && it.name.isNotBlank() }
-            val marks = platformImportMarks(providerId, playlists, libraryDao.allPlaylistsOnce())
-            _platformImport.update {
-                it.copy(
-                    loading = false,
-                    playlists = playlists,
-                    boundIds = marks.boundIds,
-                    mergeableNames = marks.mergeableIds,
-                )
+            }
+            val cached = onlinePlaylists.account(providerId, cookie).playlists()
+            if (cached.isNotEmpty()) show(cached, loading = true)
+            val result = runCatching { fetchAccountPlaylists(providerId, cookie) }
+            currentCoroutineContext().ensureActive()
+            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            val fresh = result.getOrNull()
+            if (fresh == null || (fresh.isEmpty() && cached.isNotEmpty())) {
+                show(cached, loading = false, error = "歌单目录更新失败，请重试")
+            } else {
+                show(fresh, loading = false)
             }
         }
     }
@@ -5186,6 +5300,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 关面板。导入中关掉＝取消剩下的，已经写进去的照留（面板里先问过一句）。 */
     fun dismissPlatformImport(forever: Boolean = false) {
         val current = _platformImport.value
+        platformListJob?.cancel()
         platformImportJob?.cancel()
         platformImportJob = null
         _platformImport.value = PlatformImportUi()
@@ -5201,7 +5316,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 把勾中的平台歌单导入成绑定歌单；每首按平台返回的顺序。 */
     fun applyPlatformImport(ids: List<String>) {
         val current = _platformImport.value
-        if (current.provider.isBlank() || ids.isEmpty() || current.applying != null) return
+        if (current.provider.isBlank() || ids.isEmpty() || current.applying != null || current.loading || current.error.isNotBlank()) return
         val selected = current.playlists.filter { it.id in ids }
         if (selected.isEmpty()) return
         _platformImport.update { it.copy(applying = 0 to selected.size) }
@@ -5218,7 +5333,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             if (error is CancellationException) throw error
                             emptyList()
                         }
-                    if (content.isNotEmpty()) {
+                    currentCoroutineContext().ensureActive()
+                    if (cookieFor(provider) != cookie || cookie.isBlank()) return@launch
+                    if (playlist.hasCompleteTracks(content)) {
+                        onlinePlaylists.account(provider, cookie).saveSongs(playlist.id, content)
                         playlistMutex.withLock {
                             bindPlatformPlaylistNow(
                                 name = playlist.name.ifBlank { "未命名歌单" },
@@ -6498,7 +6616,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             player.repeatMode = if (isBook) Player.REPEAT_MODE_OFF else savedMode?.repeatMode?.toPlayerRepeatMode() ?: Player.REPEAT_MODE_OFF
         }
         player.setMediaItems(queueSongs.map(::mediaItem), startIndex, offset)
-        if (wasBook || isBook) player.setPlaybackSpeed(if (isBook) listeningHistory.speed else settingsState.value.playbackSpeed)
+        val speed = speedFor(resolvedSong)
+        // 换账号会先清空队列，此时上一章的倍速仍可能留在播放器上。
+        if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
         player.prepare()
         if (shouldPlay) player.play() else player.pause()
         val requestId = base.value.queueId + 1
@@ -6508,7 +6628,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             queueId = requestId,
             playbackOrigin = origin,
             current = resolvedSong,
-            playbackSpeed = if (isBook) listeningHistory.speed else settingsState.value.playbackSpeed,
+            playbackSpeed = speed,
             shuffle = player.shuffleModeEnabled,
             repeat = player.repeatMode.toRepeatMode(),
             currentTrack = playableTrack,
@@ -7699,7 +7819,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    /** 一首接到播放队列末尾（滑动的「加到播放队列」）；队列空着就直接放，已经在队列里只提示。 */
+    /** 滑动的「加到播放队列」和歌单共用重复检查。 */
     fun addToQueue(song: Song) = enqueueSongs(listOf(song))
 
     /** 电视点歌台的搜索：聚合搜索跑完拿最终分组，不动搜索页的状态。 */
@@ -9903,7 +10023,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 duration = saved.cursor.durationMs.takeIf { duration -> duration > 0 } ?: current.duration * 1000L,
                 playing = false,
                 shuffle = saved.cursor.shuffle,
-                playbackSpeed = if (current.isChapter) listeningHistory.speed else settingsState.value.playbackSpeed,
+                playbackSpeed = speedFor(current),
                 repeat = saved.cursor.repeatMode,
             )
         }
@@ -10048,7 +10168,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ?: return false
         if (player.mediaItemCount > 0) return true
         player.setMediaItems(items.mediaItems, items.startIndex, items.startPositionMs)
-        if (saved.current.isChapter) player.setPlaybackSpeed(listeningHistory.speed)
+        player.setPlaybackSpeed(speedFor(saved.current))
         // 休眠期间用户可能翻过随机 / 循环：以界面状态为准，装好队列后应用
         player.shuffleModeEnabled = base.value.shuffle
         player.repeatMode = base.value.repeat.toPlayerRepeatMode()
@@ -10466,9 +10586,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun setPlayerVolume(value: Int) =
         viewModelScope.launch { app.settings.playerVolume(value) }
-    /**
-     * 播放倍速：写进 DataStore 后由播放服务的收集任务写回播放器，改完马上生效，切歌后保持。
-     */
+    private fun speedFor(song: Song) = if (song.isChapter) listeningHistory.speed else settingsState.value.playbackSpeed
+
+    /** 听书按账号保存，音乐由播放服务监听全局设置。 */
     fun setPlaybackSpeed(value: Float) =
         viewModelScope.launch {
             if (base.value.current?.isChapter == true) {

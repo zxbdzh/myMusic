@@ -3051,13 +3051,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             currentCoroutineContext().ensureActive()
-            updateCollection(key) {
-                it.copy(
-                    songs = result.getOrDefault(emptyList()),
-                    loading = false,
-                    error = result.exceptionOrNull()?.message.orEmpty(),
-                )
-            }
+            updateCollection(key) { it.withSongResult(result) }
         }
     }
 
@@ -12845,6 +12839,12 @@ private const val UPDATE_RECHECK_INTERVAL_MS = 30L * 60 * 1000
 
 /** 扫码登录的轮询窗口：要盖住二维码自己的有效期（实测 3～5 分钟），否则后到的扫码没人接。 */
 private const val QR_POLL_WINDOW_MS = 310_000L
+
+internal fun CollectionUiState.withSongResult(result: Result<List<Song>>) = copy(
+    songs = result.getOrDefault(if (kind == CollectionKind.Playlist) songs else emptyList()),
+    loading = false,
+    error = result.exceptionOrNull()?.message.orEmpty(),
+)
 
 private fun RepeatMode.toPlayerRepeatMode(): Int = when (this) {
     RepeatMode.Off -> Player.REPEAT_MODE_OFF

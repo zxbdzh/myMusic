@@ -210,6 +210,8 @@ import com.github.mytv.music.data.native.KugouRewardResult
 import com.github.mytv.music.data.native.KugouWelfare
 import com.github.mytv.music.data.native.KugouWelfareInfo
 import com.github.mytv.music.data.native.NativeProviders
+import com.github.mytv.music.data.native.QQProvider
+import com.github.mytv.music.data.native.playlistKey
 import com.github.mytv.music.data.native.NetEaseProvider
 import com.github.mytv.music.data.native.PlaylistWriteException
 import com.github.mytv.music.data.native.PlaylistWriteFailure
@@ -4160,7 +4162,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         for (song in candidates) {
             val target = resolveForPlaylistWrite(song, provider, cookie) ?: continue
             // 写进去的是平台版本，key 和正在放的这首不一样；记下来，面板的勾和按钮的“已加入”才认得出
-            if (target.key != song.key) rememberPlaylistAlias(song.key, target.key)
+            if (target.playlistKey != song.playlistKey) rememberPlaylistAlias(song.playlistKey, target.playlistKey)
             if (entries.any { it.songKey == target.key } || resolved.any { it.key == target.key }) {
                 present++
                 continue
@@ -4421,40 +4423,118 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         (siblings + song.key).toSet()
     }
 
-    /** 这首（含同一首的其他平台版本）在哪些自建歌单里：播放页「加到歌单」按钮的图标和面板的勾都看它。 */
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun playlistsContaining(song: Song): Flow<Set<String>> = kotlinx.coroutines.flow.flow {
-        val base = sameSongKeys(song)
-        emitAll(
-            playlistAliases
-                .map { aliases -> base + aliases[song.key].orEmpty() }
-                .distinctUntilChanged()
-                .flatMapLatest { keys -> libraryDao.playlistsWithSongs(keys.toList()) }
-                .map { it.toSet() },
-        )
-    }.distinctUntilChanged()
+    internal val playlistAccounts = settingsState.map { it.cookies }.distinctUntilChanged()
 
-    /**
-     * 面板里点一下加入这一首。规则和 [addSongsToPlaylist] 一样（绑定且平台可写的写回平台，平台没有写接口的改了就解绑），
-     * 只是提示不走外壳的 Snackbar——面板是单独的窗口，盖着它，看不见也点不到撤销——而是作为结果交回面板显示。
-     * 在 viewModelScope 里跑：面板关了，写平台也照样做完，不会写一半。
-     */
-    fun addSongToPlaylistQuietly(playlistId: String, song: Song): Deferred<PlaylistEditResult> = viewModelScope.async {
-        playlistMutex.withLock {
-            val sink = EditSink()
-            sink.result(addSongsLocked(playlistId, listOf(song), sink))
-        }
+    internal fun playlistSongKeys(song: Song): Flow<Set<String>> = kotlinx.coroutines.flow.flow {
+        // MHub 的旧索引没有底层平台，不拿同号曲目的聚合关系推断收录。
+        val base = if (song.source == "mhub") setOf(song.playlistKey) else sameSongKeys(song).filterNot { it.startsWith("mhub:") }.toSet()
+        emitAll(playlistAliases.map { base + it[song.playlistKey].orEmpty() }.distinctUntilChanged())
     }
 
-    /** 面板里点一下移出这一首（同一首的其他平台版本也算），结果带上原条目，撤销时按原位置插回。 */
-    fun removeSongFromPlaylistQuietly(playlistId: String, song: Song): Deferred<PlaylistEditResult> = viewModelScope.async {
-        val keys = sameSongKeys(song) + playlistAliases.value[song.key].orEmpty()
+    /** 播放页按钮只观察本地索引，不在后台逐张访问平台。 */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun playlistsContaining(song: Song): Flow<Set<String>> = playlistSongKeys(song).flatMapLatest { keys ->
+        val plain = libraryDao.playlistsWithSongs(keys.filterNot { it.startsWith("mhub:") }).map { it.toSet() }
+        val mhub = keys.filter { it.startsWith("mhub:") }
+        if (mhub.isEmpty()) plain else {
+            val matches = mhub.map { key ->
+                libraryDao.playlistEntriesForKey("mhub:" + key.substringAfter(":").substringAfter(":"))
+                    .map { entries -> entries.filter { decodeEntrySong(it)?.playlistKey == key }.map { it.playlistId }.toSet() }
+            }
+            combine(matches + plain) { sets -> sets.flatMapTo(mutableSetOf()) { it } }
+        }
+    }.distinctUntilChanged()
+
+    private fun PlaylistEntryEntity.membershipKey() = if (songKey.startsWith("mhub:")) decodeEntrySong(this)?.playlistKey else songKey
+
+    // QQ 的 profile: 编号不是全局歌单 ID。旧绑定没有归属凭据，只能查看。
+    private val profileOwners by lazy { app.getSharedPreferences("playlist_profile_owners", 0) }
+    private fun ownsBinding(row: LocalPlaylistSummary, cookie: String): Boolean {
+        if (row.linkProvider != "qq" || !row.linkId.startsWith("profile:")) return true
+        val owner = (NativeProviders.get("qq") as? QQProvider)?.normalizeQqUin(cookie).orEmpty()
+        return owner.isNotBlank() && profileOwners.getString(row.id, null) == favoriteCredentialFingerprint(row.linkId + ":" + owner)
+    }
+
+    internal suspend fun checkMembership(row: LocalPlaylistSummary, keys: Set<String>, cookie: String): Membership {
+        val platform = checkNotNull(NativeProviders.get(row.linkProvider))
+        val present = checkNotNull(platform.playlistContains(cookie, row.linkId, keys))
+        val writable = when {
+            !platform.info.playlistWrite -> true
+            cookie.isBlank() || !ownsBinding(row, cookie) -> false
+            else -> platform.playlistWritable(cookie, row.linkId)
+        }
+        check(cookieFor(row.linkProvider) == cookie && row.matches(libraryDao.playlistOnce(row.id)))
+        return Membership(present, writable)
+    }
+
+    /** 按用户看到的方向执行，绝不根据稍后到达的结果反转操作。 */
+    internal fun editMembership(
+        row: LocalPlaylistSummary,
+        song: Song,
+        cookie: String,
+        removing: Boolean,
+        undo: PlaylistEditResult? = null,
+        recommendation: PlaylistRecommendation? = null,
+        stillOpen: () -> Boolean,
+    ): Deferred<PlaylistEditResult> = viewModelScope.async {
         playlistMutex.withLock {
-            val doomed = libraryDao.entriesOnce(playlistId).filter { it.songKey in keys }
-            if (doomed.isEmpty()) return@withLock PlaylistEditResult(changed = false)
-            val sink = EditSink()
-            val changed = removeEntriesLocked(playlistId, doomed.mapTo(HashSet()) { it.position }, sink)
-            sink.result(changed, removed = if (changed) doomed else emptyList())
+            val id = row.id
+            val provider = row.linkProvider
+            val stale = PlaylistEditResult(false, "歌曲、账号或歌单已变化，请重新核对", true)
+            suspend fun current(): Boolean {
+                val live = libraryDao.playlistOnce(id)
+                val account = !row.bound || app.settings.cookieSnapshot().cookies[provider.catalogProviderId()].orEmpty() == cookie
+                return account && row.matches(live) && stillOpen() && ownsBinding(row, cookie) &&
+                    (undo == null || row.matches(undo.edited)) && (recommendation == null || recommendation.matches(live, cookie))
+            }
+            if (!current() || reorderJobs.containsKey(id)) return@withLock stale
+            val keys = playlistSongKeys(song).first()
+            val platform = if (row.bound) NativeProviders.get(provider) ?: return@withLock stale else null
+            if (platform == null || !platform.info.playlistWrite) {
+                // 同步服务也能改绑定和曲序，必须在同一事务中按歌曲键定位和写入。
+                return@withLock app.database.withTransaction {
+                    if (!current()) return@withTransaction stale
+                    val entries = libraryDao.entriesOnce(id)
+                    val found = entries.filter { it.membershipKey() in keys }
+                    if (found.isNotEmpty() != removing) return@withTransaction stale
+                    val sink = EditSink()
+                    if (removing) {
+                        removeEntriesLocally(id, found.mapTo(hashSetOf()) { it.position }, sink)
+                    } else if (undo != null && undo.removed.isNotEmpty()) {
+                        undo.removed.forEach { insertEntryLocally(id, it.position, it.songKey, it.payload) }
+                    } else {
+                        if (entries.any { it.songKey == song.key }) return@withTransaction stale
+                        if (!addSongsToLocalPlaylist(libraryDao.playlistOnce(id) ?: return@withTransaction stale, listOf(song), sink)) {
+                            return@withTransaction sink.result(false)
+                        }
+                    }
+                    sink.result(true, found).copy(edited = libraryDao.playlistOnce(id))
+                }
+            }
+            val targets = try {
+                platform.editCheckedTracks(
+                    row.linkId, cookie, keys, removing, undo?.platformSongs,
+                    resolve = { resolveForPlaylistWrite(song, provider, cookie) }, current = ::current,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock PlaylistEditResult(false, "平台结果未知，正在重新核对", true)
+            }
+            if (targets.isEmpty()) return@withLock stale
+            app.database.withTransaction {
+                if (!row.matches(libraryDao.playlistOnce(id)) || app.settings.cookieSnapshot().cookies[provider.catalogProviderId()] != cookie) return@withTransaction stale
+                val entries = libraryDao.entriesOnce(id)
+                val targetKeys = targets.mapTo(hashSetOf()) { it.playlistKey }
+                val updated = entries.filterNot { it.membershipKey() in targetKeys }.toMutableList()
+                if (!removing) targets.forEach { target ->
+                    if (song.playlistKey != target.playlistKey) rememberPlaylistAlias(song.playlistKey, target.playlistKey)
+                    updated.add(entryOf(id, updated.size, target))
+                }
+                writeEntries(id, updated.mapIndexed { index, entry -> entry.copy(position = index) })
+                commitBoundWrite(id)
+                PlaylistEditResult(true, edited = libraryDao.playlistOnce(id), platformSongs = targets)
+            }
         }
     }
 
@@ -4695,6 +4775,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (song.source == providerId) return song
         runCatching {
             val canonical = app.database.aggregate().source(song.key) ?: return@runCatching null
+            if (song.source == "mhub" && !song.samePlaylistRecording(json.decodeFromString<Song>(canonical.payload))) {
+                return@runCatching null
+            }
             app.database.aggregate().sources(canonical.canonicalId)
                 .firstOrNull { it.providerId == providerId }
                 ?.let { json.decodeFromString<Song>(it.payload) }
@@ -5051,7 +5134,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun bindPlatformPlaylist(name: String, provider: String, remoteId: String, cover: String, songs: List<Song>) {
         if (songs.isEmpty() || remoteId.isBlank()) return
-        launchPlaylistEdit { bindPlatformPlaylistNow(name, provider, remoteId, cover, songs) }
+        val cookie = cookieFor(provider)
+        launchPlaylistEdit { bindPlatformPlaylistNow(name, provider, remoteId, cover, songs, cookie) }
     }
 
     /** [bindPlatformPlaylist] 的实现；批量导入时在同一个锁里连着调用，免得交错。 */
@@ -5061,12 +5145,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         remoteId: String,
         cover: String,
         songs: List<Song>,
+        cookie: String,
     ) {
+        if (cookieFor(provider) != cookie) return
         val now = System.currentTimeMillis()
         val trimmed = name.trim().ifBlank { "未命名歌单" }
         val target = bindingTarget(libraryDao.allPlaylistsOnce(), provider, remoteId, trimmed)
+        val id = target?.id ?: UUID.randomUUID().toString()
+        if (provider == "qq" && remoteId.startsWith("profile:")) {
+            val owner = (NativeProviders.get(provider) as? QQProvider)?.normalizeQqUin(cookie).orEmpty()
+            if (owner.isBlank()) return
+            profileOwners.edit().putString(id, favoriteCredentialFingerprint(remoteId + ":" + owner)).apply()
+        }
         if (target == null) {
-            val id = UUID.randomUUID().toString()
             libraryDao.putPlaylist(
                 PlaylistEntity(
                     id = id,
@@ -5220,6 +5311,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                                 remoteId = playlist.id,
                                 cover = playlist.cover,
                                 songs = content,
+                                cookie = cookie,
                             )
                         }
                         imported++

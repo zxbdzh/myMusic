@@ -3616,7 +3616,7 @@ class KugouProvider : BaseNativeProvider(KUGOU_INFO) {
                         "list_create_listid" to item.listCreateListId.numericString(),
                         "list_create_gid" to item.listCreateGid,
                         "update_time" to item.updateTime.numericString(),
-                    ),
+                    ) + if (item.count.numericString() == "0" && trackCount == 0) mapOf("confirmed_empty" to "1") else emptyMap(),
                 )
                 continue
             }

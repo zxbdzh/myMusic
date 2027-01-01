@@ -2272,6 +2272,9 @@ interface LibraryDao {
             "WHERE p.deleted_at IS NULL AND e.song_key IN (:keys)"
     )
     fun playlistsWithSongs(keys: List<String>): Flow<List<String>>
+    // MHub 的底层平台只存在 payload 中，同一个 song_key 还需核对平台。
+    @Query("SELECT e.* FROM playlist_entries e JOIN playlists p ON p.id = e.playlist_id WHERE p.deleted_at IS NULL AND e.song_key = :key")
+    fun playlistEntriesForKey(key: String): Flow<List<PlaylistEntryEntity>>
     // 必须 upsert 不能 INSERT OR REPLACE：REPLACE 先删旧行再插入，playlist_entries 的
     // ON DELETE CASCADE 会把整份曲目连带删掉（刷新绑定歌单、解除绑定都会把歌曲清空）
     @Upsert suspend fun putPlaylist(playlist: PlaylistEntity)

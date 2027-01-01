@@ -522,6 +522,7 @@ internal object SubsonicMapper {
             source = source,
             extra = buildMap {
                 put("type", kindName)
+                if (item.string("songCount").toIntOrNull() == 0) put("confirmed_empty", "1")
                 if (coverId.isNotBlank()) put("subsonic_cover", coverId)
                 if (item.bool("readonly")) put("readonly", "1")
                 item.string("owner").takeIf { it.isNotBlank() }?.let { put("owner", it) }

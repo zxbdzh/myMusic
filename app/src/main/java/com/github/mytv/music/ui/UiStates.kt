@@ -252,6 +252,9 @@ data class PlaylistEditResult(
     val text: String = "",
     val error: Boolean = false,
     val removed: List<PlaylistEntryEntity> = emptyList(),
+    /** 撤销只反转这次实际写入的版本，且只允许在操作后的歌单上执行。 */
+    val edited: PlaylistEntity? = null,
+    val platformSongs: List<Song> = emptyList(),
 )
 
 /** 播放队列移出的一首：撤销时按原位置（队列变短了放末尾）插回。[track] 是聚合曲目，旧数据对不上时为 null。 */

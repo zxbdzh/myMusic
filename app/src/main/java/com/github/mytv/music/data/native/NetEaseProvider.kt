@@ -376,6 +376,15 @@ class NetEaseProvider internal constructor(
     override suspend fun playlistSongs(cookie: String, id: String): List<Song> =
         fetchPlaylistDetailLimited(cookie, id, 0).second
 
+    // 只核对曲目 ID，避免为一个勾选状态逐批下载数千首歌曲的详情。
+    override suspend fun playlistContains(cookie: String, id: String, keys: Set<String>): Boolean? {
+        val detail = playlistDetail(cookie, id)
+        if (detail.id.toString() != id) return null
+        val ids = detail.trackIds?.map { it.id }?.filter { it > 0 }?.toSet() ?: return null
+        if (ids.any { "netease:$it" in keys }) return true
+        return if (ids.size == detail.trackCount) false else null
+    }
+
     override suspend fun playlistSamples(cookie: String, id: String, limit: Int): List<Song> {
         if (limit <= 0) return emptyList()
         return fetchPlaylistDetailLimited(cookie, id, maxSongs = limit.coerceAtLeast(1)).second
@@ -490,7 +499,13 @@ class NetEaseProvider internal constructor(
     override suspend fun removePlaylistTracks(cookie: String, playlistId: String, songs: List<Song>) =
         manipulateTracks(cookie, playlistId, "del", songs)
 
-    private suspend fun manipulateTracks(cookie: String, playlistId: String, op: String, songs: List<Song>) {
+    override suspend fun addCheckedTracks(cookie: String, playlistId: String, songs: List<Song>): Boolean {
+        var changed = true
+        manipulateTracks(cookie, playlistId, "add", songs) { changed = false }
+        return changed
+    }
+
+    private suspend fun manipulateTracks(cookie: String, playlistId: String, op: String, songs: List<Song>, duplicate: () -> Unit = {}) {
         if (cookie.isBlank()) {
             throw PlaylistWriteException("netease playlist write requires login", PlaylistWriteFailure.NotLoggedIn)
         }
@@ -510,7 +525,7 @@ class NetEaseProvider internal constructor(
                 ?: throw PlaylistWriteException("netease playlist $op response is not json")
             val code = root.int("code")
             // 512 = 歌曲已经在歌单里；重复添加按成功处理
-            if (op == "add" && code == 512) return@forEach
+            if (op == "add" && code == 512) { duplicate(); return@forEach }
             if (code != 200) {
                 throw PlaylistWriteException("netease playlist $op error code: $code (${root.string("message")})")
             }
@@ -1345,14 +1360,14 @@ class NetEaseProvider internal constructor(
             id = detail.id.toString(),
             name = detail.name,
             cover = detail.coverImgUrl,
-            trackCount = detail.trackCount,
+            trackCount = detail.trackCount ?: 0,
             playCount = detail.playCount,
             creator = detail.creator.nickname,
             description = detail.description,
             source = "netease",
             link = "https://music.163.com/#/playlist?id=${detail.id}",
         )
-        var ids = detail.trackIds.map { it.id.toString() }
+        var ids = detail.trackIds.orEmpty().map { it.id.toString() }
         if (maxSongs > 0 && ids.size > maxSongs) ids = ids.take(maxSongs)
         val songs = mutableListOf<Song>()
         ids.chunked(500).forEach { batch ->
@@ -2098,9 +2113,9 @@ private data class NeteasePlaylistDetail(
     val coverImgUrl: String = "",
     val description: String = "",
     val playCount: Long = 0,
-    val trackCount: Int = 0,
+    val trackCount: Int? = null,
     val creator: NeteaseCreator = NeteaseCreator(),
-    val trackIds: List<NeteaseTrackId> = emptyList(),
+    val trackIds: List<NeteaseTrackId>? = null,
     /** 5 = 我喜欢的音乐等特殊歌单，不能按普通歌单加删。 */
     val specialType: Int = 0,
 )

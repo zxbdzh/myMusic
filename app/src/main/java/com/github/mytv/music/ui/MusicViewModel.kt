@@ -54,6 +54,8 @@ import com.github.mytv.music.aggregate.MatchJob
 import com.github.mytv.music.aggregate.MatchStrictness
 import com.github.mytv.music.aggregate.PlaybackMethod
 import com.github.mytv.music.data.playlist.OwnPlaylist
+import com.github.mytv.music.data.playlist.OnlinePlaylistCache
+import com.github.mytv.music.data.playlist.hasCompleteTracks
 import com.github.mytv.music.data.playlist.PlaylistSongHit
 import com.github.mytv.music.data.playlist.searchOwnPlaylists
 import com.github.mytv.music.data.transfer.PlaylistTransfer
@@ -1227,7 +1229,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            var previous = settingsState.value.cookies
             settingsState.map { it.cookies }.distinctUntilChanged().collect { cookies ->
+                (previous.keys + cookies.keys).filter { previous[it].orEmpty() != cookies[it].orEmpty() }
+                    .forEach { invalidateAccountPlaylists(it) }
+                previous = cookies
                 cookies.forEach { (id, cookie) ->
                     if (cookie.isBlank()) {
                         accountInfoJobs.remove(id)?.cancel()
@@ -2712,6 +2718,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _collectionPages = MutableStateFlow<Map<String, CollectionUiState>>(emptyMap())
     val collectionPages: StateFlow<Map<String, CollectionUiState>> = _collectionPages
     private val collectionJobs = HashMap<String, Job>()
+    private val onlinePlaylists by lazy { OnlinePlaylistCache(File(app.noBackupFilesDir, "online-playlists")) }
+
+    // 路由只含平台和歌单 id，切号时返回栈里的旧页和在途结果都不能复用。
+    private fun invalidateAccountPlaylists(provider: String) {
+        if (_platformImport.value.provider == provider) dismissPlatformImport()
+        _collectionPages.value.values.filter {
+            it.kind == CollectionKind.Playlist && it.source.catalogProviderId() == provider
+        }.forEach { page ->
+            collectionJobs.remove(page.key)?.cancel()
+            updateCollection(page.key) {
+                CollectionUiState(key = page.key, source = page.source, sourceName = page.sourceName,
+                    id = page.id, title = "歌单", error = "账号已切换，请重新加载")
+            }
+        }
+    }
 
     /** 新开一页详情：放进缓存、设为当前页、通知界面跳转。 */
     private fun showCollection(state: CollectionUiState) {
@@ -3013,6 +3034,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
+            if (current.kind == CollectionKind.Playlist && cookie.isNotBlank()) {
+                val account = onlinePlaylists.account(source, cookie)
+                val item = account.playlists().find { it.id == current.id }
+                if (item != null) {
+                    loadAccountPlaylist(current, cookie, account, item)
+                    return@launch
+                }
+            }
             val result = runCatching {
                 when (current.kind) {
                     CollectionKind.Chart -> app.repository.topListSongs(source, cookie, current.id)
@@ -3021,6 +3050,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            currentCoroutineContext().ensureActive()
             updateCollection(key) {
                 it.copy(
                     songs = result.getOrDefault(emptyList()),
@@ -3028,6 +3058,35 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     error = result.exceptionOrNull()?.message.orEmpty(),
                 )
             }
+        }
+    }
+
+    private suspend fun loadAccountPlaylist(
+        page: CollectionUiState, cookie: String, account: OnlinePlaylistCache.Account, item: Playlist,
+    ) {
+        val previous = page.songs.ifEmpty { account.songs(item.id).orEmpty() }
+        if (cookieFor(page.source) != cookie) return
+        updateCollection(page.key) { it.copy(title = item.name, songs = previous, subtitle = "") }
+        val fresh = try {
+            app.repository.playlistSongs(page.source, cookie, item.id).takeIf { item.hasCompleteTracks(it, previous.size) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        if (cookieFor(page.source) != cookie) return
+        if (fresh != null) account.saveSongs(item.id, fresh)
+        updateCollection(page.key) {
+            it.copy(
+                loading = false,
+                songs = fresh ?: previous,
+                error = when {
+                    fresh != null -> ""
+                    previous.isEmpty() -> "本机还没有这张歌单的歌曲，请联网后重试"
+                    else -> "更新失败，已保留上次的歌曲"
+                },
+            )
         }
     }
 
@@ -5165,13 +5224,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (previousCookie.isNotBlank() || cookie.isBlank()) return
         if (promptPlatformImportEnabled[providerId] == false) return
         viewModelScope.launch {
-            val playlists = runCatching { app.repository.userPlaylists(providerId, cookie, 1, 100) }
+            val playlists = runCatching { fetchAccountPlaylists(providerId, cookie) }
                 .getOrElse { error ->
                     if (error is CancellationException) throw error
                     return@launch
                 }
-                .filter { it.id.isNotBlank() && it.name.isNotBlank() }
             val marks = platformImportMarks(providerId, playlists, libraryDao.allPlaylistsOnce())
+            if (cookieFor(providerId) != cookie || _platformImport.value.open) return@launch
             // 没有歌单，或者全都绑过了（退出再登、绑定从别的设备同步过来）：没有可导入的，不打扰
             if (!marks.hasImportable(playlists)) return@launch
             _platformImport.value = PlatformImportUi(
@@ -5184,34 +5243,49 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 平台账号页的「导入歌单…」：随时能再打开，不看「已问过」。 */
+    private var platformListJob: Job? = null
+
+    private suspend fun fetchAccountPlaylists(provider: String, cookie: String): List<Playlist> {
+        val items = app.repository.userPlaylists(provider, cookie, 1, 100)
+            .filter { it.id.isNotBlank() && it.name.isNotBlank() }
+        currentCoroutineContext().ensureActive()
+        if (items.isNotEmpty()) onlinePlaylists.account(provider, cookie).savePlaylists(items)
+        return items
+    }
+
+    /** 平台账号页的「查看或导入我的歌单…」：随时能再打开，不看「已问过」。 */
     fun openPlatformImport(providerId: String) {
         val cookie = cookieFor(providerId)
         if (cookie.isBlank()) {
             message("先登录${providerName(providerId)}")
             return
         }
+        platformListJob?.cancel()
         _platformImport.value = PlatformImportUi(
             provider = providerId,
             providerName = providerName(providerId),
             loading = true,
         )
-        viewModelScope.launch {
-            val playlists = runCatching { app.repository.userPlaylists(providerId, cookie, 1, 100) }
-                .getOrElse { error ->
-                    if (error is CancellationException) throw error
-                    _platformImport.update { it.copy(loading = false, error = error.message ?: "平台没有响应") }
-                    return@launch
+        platformListJob = viewModelScope.launch {
+            val local = libraryDao.allPlaylistsOnce()
+            fun show(items: List<Playlist>, loading: Boolean, error: String = "") {
+                if (cookieFor(providerId) != cookie) return
+                val marks = platformImportMarks(providerId, items, local)
+                _platformImport.update {
+                    it.copy(loading = loading, error = error, playlists = items,
+                        boundIds = marks.boundIds, mergeableNames = marks.mergeableIds)
                 }
-                .filter { it.id.isNotBlank() && it.name.isNotBlank() }
-            val marks = platformImportMarks(providerId, playlists, libraryDao.allPlaylistsOnce())
-            _platformImport.update {
-                it.copy(
-                    loading = false,
-                    playlists = playlists,
-                    boundIds = marks.boundIds,
-                    mergeableNames = marks.mergeableIds,
-                )
+            }
+            val cached = onlinePlaylists.account(providerId, cookie).playlists()
+            if (cached.isNotEmpty()) show(cached, loading = true)
+            val result = runCatching { fetchAccountPlaylists(providerId, cookie) }
+            currentCoroutineContext().ensureActive()
+            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            val fresh = result.getOrNull()
+            if (fresh == null || (fresh.isEmpty() && cached.isNotEmpty())) {
+                show(cached, loading = false, error = "歌单目录更新失败，请重试")
+            } else {
+                show(fresh, loading = false)
             }
         }
     }
@@ -5220,6 +5294,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 关面板。导入中关掉＝取消剩下的，已经写进去的照留（面板里先问过一句）。 */
     fun dismissPlatformImport(forever: Boolean = false) {
         val current = _platformImport.value
+        platformListJob?.cancel()
         platformImportJob?.cancel()
         platformImportJob = null
         _platformImport.value = PlatformImportUi()
@@ -5235,7 +5310,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 把勾中的平台歌单导入成绑定歌单；每首按平台返回的顺序。 */
     fun applyPlatformImport(ids: List<String>) {
         val current = _platformImport.value
-        if (current.provider.isBlank() || ids.isEmpty() || current.applying != null) return
+        if (current.provider.isBlank() || ids.isEmpty() || current.applying != null || current.loading || current.error.isNotBlank()) return
         val selected = current.playlists.filter { it.id in ids }
         if (selected.isEmpty()) return
         _platformImport.update { it.copy(applying = 0 to selected.size) }
@@ -5252,7 +5327,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             if (error is CancellationException) throw error
                             emptyList()
                         }
-                    if (content.isNotEmpty()) {
+                    currentCoroutineContext().ensureActive()
+                    if (cookieFor(provider) != cookie || cookie.isBlank()) return@launch
+                    if (playlist.hasCompleteTracks(content)) {
+                        onlinePlaylists.account(provider, cookie).saveSongs(playlist.id, content)
                         playlistMutex.withLock {
                             bindPlatformPlaylistNow(
                                 name = playlist.name.ifBlank { "未命名歌单" },

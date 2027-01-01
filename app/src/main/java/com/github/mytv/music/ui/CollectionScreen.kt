@@ -263,7 +263,10 @@ fun CollectionScreen(
         if (state.locateSongKey.isNotBlank() && poster) actions.setCollectionView(CollectionView.List)
     }
     when {
-        poster ->
+        poster -> Column(Modifier.fillMaxSize()) {
+            if (collection.error.isNotBlank() && allSongs.isNotEmpty()) {
+                ErrorBlock(collection.error, actions::retryCollection)
+            }
             CollectionPoster(
                 state = state,
                 collection = shownCollection,
@@ -277,6 +280,7 @@ fun CollectionScreen(
                 onSettingsOpenChange = { posterSettingsOpen = it },
                 onOpenHarness = onOpenHarness,
             )
+        }
         LocalAppWindow.current.twoPane ->
             TwoPaneCollection(shownCollection, state, tint, ops, saved, actions, playingKey, onBack, onMore, selection, selectionOps, showPoster, albumSpinning, searchOpen, searchQuery, { searchOpen = it; if (!it) searchQuery = "" }, { searchQuery = it }, onOpenHarness)
         else ->
@@ -912,6 +916,7 @@ private fun CollectionTitle(collection: CollectionUiState, large: Boolean) {
     }
     Text(
         when {
+            collection.loading && collection.songs.isNotEmpty() -> "${collection.songs.size} 首 · 正在更新…"
             collection.songs.isNotEmpty() -> "${collection.songs.size} 首 · 按聚合策略播放"
             collection.loading -> "正在读取歌曲…"
             else -> "按聚合策略播放"

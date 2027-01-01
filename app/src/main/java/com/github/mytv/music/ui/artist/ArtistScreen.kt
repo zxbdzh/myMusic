@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PlayArrow
@@ -90,8 +91,10 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import coil3.compose.AsyncImage
 import com.github.mytv.music.data.SavedSong
+import com.github.mytv.music.data.Playlist
 import com.github.mytv.music.data.Song
 import com.github.mytv.music.ui.AppNav
+import com.github.mytv.music.ui.CoverBox
 import com.github.mytv.music.ui.EmptyState
 import com.github.mytv.music.ui.ErrorBlock
 import com.github.mytv.music.ui.LocalPlaylistSummary
@@ -108,6 +111,8 @@ import com.github.mytv.music.ui.charts.SongActionsSheet
 import com.github.mytv.music.ui.charts.TvDefaultFocus
 import com.github.mytv.music.ui.charts.rememberCoverTint
 import com.github.mytv.music.ui.components.AppLoading
+import com.github.mytv.music.ui.components.AdaptiveSheet
+import com.github.mytv.music.ui.components.ListRow
 import com.github.mytv.music.ui.components.Button
 import com.github.mytv.music.ui.components.ConnectedToggleGroup
 import com.github.mytv.music.ui.components.FilledTonalIconButton
@@ -150,7 +155,7 @@ fun artistRoutes(graph: NavGraphBuilder, app: AppNav) {
     }
 }
 
-internal enum class ArtistTab { Songs, Albums, About }
+internal enum class ArtistTab { Songs, Albums, Collaborations, About }
 
 /** 歌手页的主操作，两种布局共用。 */
 private class ArtistOps(
@@ -165,7 +170,7 @@ private class ArtistOps(
 
 /**
  * 歌手页。手机：整张歌手照片铺满头部、向下渐隐到页面底色，名字压在照片底部；下面是数字、播放按钮和
- * 吸顶的“热门歌曲 / 专辑 / 简介”切换。平板（≥840dp）和电视：左栏圆形头像、名字和操作不随列表滚动，右栏是三个分页。
+ * 吸顶的分页切换。平板（≥840dp）和电视：左栏圆形头像、名字和操作不随列表滚动，右栏是分页内容。
  * 头部配色取头像的主色（和详情页一样），资料、歌曲、专辑各自加载，谁先回来先画谁。
  */
 @Composable
@@ -195,10 +200,30 @@ internal fun ArtistScreen(
         )
     }
     val playingKey = state.current?.key
+    val songKeys = remember(songs) { distinctKeys(songs) { it.key } }
+    val collaborations = if (tab == ArtistTab.Collaborations) {
+        remember(artist.source, artist.id, artist.displayName, songs, artist.hotSongs) { artist.collaborations() }
+    } else null
+    var selected by rememberSaveable(key) { mutableStateOf<String?>(null) }
+    val person = collaborations?.people?.firstOrNull { it.key == selected }
+    val defaultFocus = remember { FocusRequester() }
+    val content: LazyListScope.(Int, Dp) -> Unit = { columns, horizontal ->
+        when {
+            artist.resolving || artist.resolveError.isNotBlank() -> artistResolution(artist, ops, horizontal)
+            tab == ArtistTab.Albums -> artistAlbums(artist, ops, columns, horizontal)
+            tab == ArtistTab.About -> artistAbout(artist, horizontal)
+            collaborations != null && (songs.isNotEmpty() || !artist.songsLoading && artist.songsError.isBlank()) ->
+                artistCollaborators(collaborations, horizontal, person?.key, defaultFocus) { selected = it }
+            else -> artistSongs(artist, ops, actions, playingKey, songKeys, onMore, horizontal)
+        }
+    }
     if (LocalAppWindow.current.twoPane) {
-        TwoPaneArtist(artist, tab, { tab = it }, tint, ops, actions, playingKey, onMore, onBack)
+        TwoPaneArtist(artist, tab, { tab = it }, tint, ops, defaultFocus, person == null, onBack, content)
     } else {
-        PhoneArtist(artist, tab, { tab = it }, tint, ops, actions, playingKey, onMore, onBack)
+        PhoneArtist(artist, tab, { tab = it }, tint, ops, onBack, content)
+    }
+    if (person != null) {
+        SharedWorks(artist, person, playingKey, actions, onDismiss = { selected = null })
     }
     target?.let {
         SongActionsSheet(
@@ -222,10 +247,8 @@ private fun PhoneArtist(
     onTab: (ArtistTab) -> Unit,
     tint: State<Color>,
     ops: ArtistOps,
-    actions: MusicActions,
-    playingKey: String?,
-    onMore: (Song) -> Unit,
     onBack: () -> Unit,
+    content: LazyListScope.(Int, Dp) -> Unit,
 ) {
     val gutter = LocalAppWindow.current.gutter
     val overlay = LocalOverlayPadding.current.calculateBottomPadding()
@@ -264,7 +287,6 @@ private fun PhoneArtist(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = barColor),
             )
-            val songKeys = remember(artist.visibleSongs) { distinctKeys(artist.visibleSongs) { it.key } }
             BoxWithConstraints(Modifier.weight(1f)) {
                 val columns = albumColumns(maxWidth - gutter * 2)
                 LazyColumn(
@@ -307,7 +329,7 @@ private fun PhoneArtist(
                                 .padding(horizontal = gutter, vertical = 8.dp),
                         )
                     }
-                    artistTabContent(artist, tab, ops, actions, playingKey, songKeys, onMore, columns, gutter)
+                    content(columns, gutter)
                 }
             }
         }
@@ -400,18 +422,16 @@ private fun TwoPaneArtist(
     onTab: (ArtistTab) -> Unit,
     tint: State<Color>,
     ops: ArtistOps,
-    actions: MusicActions,
-    playingKey: String?,
-    onMore: (Song) -> Unit,
+    defaultFocus: FocusRequester,
+    focusPlay: Boolean,
     onBack: () -> Unit,
+    content: LazyListScope.(Int, Dp) -> Unit,
 ) {
     val window = LocalAppWindow.current
     val tv = window.isTv
     val overlay = LocalOverlayPadding.current.calculateBottomPadding()
     val surface = MaterialTheme.colorScheme.surface
-    val playFocus = remember { FocusRequester() }
-    TvDefaultFocus(playFocus)
-    val songKeys = remember(artist.visibleSongs) { distinctKeys(artist.visibleSongs) { it.key } }
+    TvDefaultFocus(defaultFocus)
     Box(
         Modifier
             .fillMaxSize()
@@ -473,7 +493,8 @@ private fun TwoPaneArtist(
                             // 电视不用下拉菜单：播放 + 随机 + 加入队列平铺，焦点默认在“播放热门”
                             Button(
                                 onClick = ops.play,
-                                modifier = Modifier.focusRequester(playFocus).heightIn(min = 48.dp).tvFocusRing(CircleShape),
+                                modifier = (if (focusPlay) Modifier.focusRequester(defaultFocus) else Modifier)
+                                    .heightIn(min = 48.dp).tvFocusRing(CircleShape),
                             ) {
                                 Icon(Icons.Filled.PlayArrow, null)
                                 Spacer(Modifier.width(8.dp))
@@ -510,7 +531,7 @@ private fun TwoPaneArtist(
                             Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = overlay + 48.dp),
                         ) {
-                            artistTabContent(artist, tab, ops, actions, playingKey, songKeys, onMore, columns, 0.dp)
+                            content(columns, 0.dp)
                         }
                     }
                 }
@@ -605,7 +626,7 @@ private fun ArtistStats(artist: ArtistUiState) {
     }
 }
 
-/** 三个分页的切换：连接式按钮组，专辑数直接写在按钮上。 */
+/** 窄屏给四个分页留出文字空间。 */
 @Composable
 private fun ArtistTabs(artist: ArtistUiState, tab: ArtistTab, onTab: (ArtistTab) -> Unit, modifier: Modifier = Modifier) {
     ConnectedToggleGroup(
@@ -614,18 +635,13 @@ private fun ArtistTabs(artist: ArtistUiState, tab: ArtistTab, onTab: (ArtistTab)
         onSelect = onTab,
         label = {
             when (it) {
-                ArtistTab.Songs -> "热门歌曲"
+                ArtistTab.Songs -> "热门"
                 ArtistTab.Albums -> if (artist.albumCount > 0) "专辑 ${artist.albumCount}" else "专辑"
+                ArtistTab.Collaborations -> "合作"
                 ArtistTab.About -> "简介"
             }
         },
-        icon = {
-            when (it) {
-                ArtistTab.Songs -> Icons.Filled.MusicNote
-                ArtistTab.Albums -> Icons.Filled.Album
-                ArtistTab.About -> null
-            }
-        },
+        compact = true,
         modifier = modifier,
     )
 }
@@ -638,16 +654,9 @@ private fun albumColumns(width: Dp): Int {
     return ((width + gap) / (min + gap)).toInt().coerceIn(2, 6)
 }
 
-/** 当前分页的内容：热门歌曲是分段列表，专辑是网格（到底自动加载下一页），简介是正文 + 基本资料。 */
-private fun LazyListScope.artistTabContent(
+private fun LazyListScope.artistResolution(
     artist: ArtistUiState,
-    tab: ArtistTab,
     ops: ArtistOps,
-    actions: MusicActions,
-    playingKey: String?,
-    songKeys: List<String>,
-    onMore: (Song) -> Unit,
-    columns: Int,
     horizontal: Dp,
 ) {
     if (artist.resolving) {
@@ -667,12 +676,99 @@ private fun LazyListScope.artistTabContent(
                 onRetry = ops.retry,
             )
         }
+    }
+}
+
+private fun LazyListScope.artistCollaborators(
+    result: Collaborations,
+    horizontal: Dp,
+    selected: String?,
+    defaultFocus: FocusRequester,
+    onSelect: (String) -> Unit,
+) {
+    val people = result.people
+    if (people.isEmpty()) {
+        item("noCollaborators") {
+            EmptyState(
+                icon = Icons.Filled.People,
+                title = if (result.hasCredits) "暂无合作作品" else "缺少明确署名",
+                message = if (result.hasCredits) "当前音源已加载的歌曲中，没有找到其他署名音乐人。"
+                    else "已加载的歌曲中没有可确认的歌手署名，暂时无法判断合作关系。",
+            )
+        }
         return
     }
-    when (tab) {
-        ArtistTab.Songs -> artistSongs(artist, ops, actions, playingKey, songKeys, onMore, horizontal)
-        ArtistTab.Albums -> artistAlbums(artist, ops, columns, horizontal)
-        ArtistTab.About -> artistAbout(artist, horizontal)
+    item("collaborationScope") {
+        Text(
+            "合作音乐人 · 仅统计当前音源已加载的歌曲",
+            Modifier.padding(horizontal = horizontal, vertical = 12.dp),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    itemsIndexed(people, key = { _, person -> person.key }) { index, person ->
+        val credit = person.credit
+        ListRow(
+            title = credit.name,
+            summary = (if (credit.id.isBlank()) "身份未确认 · " else "") + person.songs.first().title,
+            value = "${person.songs.size} 首",
+            singleLine = true,
+            leading = { CoverBox("", credit.name, Modifier.size(44.dp), CircleShape, 18f) },
+            index = index,
+            count = people.size,
+            modifier = Modifier.padding(horizontal = horizontal).padding(bottom = SegmentGap)
+                .then(if (person.key == selected) Modifier.focusRequester(defaultFocus) else Modifier),
+            onClick = { onSelect(person.key) },
+        )
+    }
+}
+
+@Composable
+private fun SharedWorks(
+    artist: ArtistUiState,
+    person: Collaborator,
+    playingKey: String?,
+    actions: MusicActions,
+    onDismiss: () -> Unit,
+) {
+    val credit = person.credit
+    val songs = person.songs
+    // 面板使用独立窗口，列表位置要由歌手页的返回栈保存。
+    val listState = rememberLazyListState()
+    AdaptiveSheet(
+        onDismiss = onDismiss,
+        title = "${artist.displayName} × ${credit.name}",
+        subtitle = "共同作品 · ${songs.size} 首",
+    ) {
+        val focus = remember { FocusRequester() }
+        TvDefaultFocus(focus)
+        if (credit.id.isNotBlank()) {
+            Button(
+                onClick = { actions.openArtist(Playlist(id = credit.id, name = credit.name, source = artist.source)) },
+                modifier = Modifier.padding(horizontal = 20.dp).focusRequester(focus).tvFocusRing(CircleShape),
+            ) {
+                Text("查看歌手页")
+            }
+        } else {
+            Text("音源未提供歌手 ID，仅展示这首歌的署名。", Modifier.padding(horizontal = 20.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), modifier = Modifier.weight(1f, fill = false)) {
+            itemsIndexed(songs, key = { _, song -> song.key }) { index, song ->
+                SongRow(
+                    title = song.title,
+                    subtitle = song.artist,
+                    cover = song.cover,
+                    index = index,
+                    count = songs.size,
+                    playing = playingKey == song.key,
+                    onClick = { actions.play(song, songs, openPlayer = false) },
+                    modifier = Modifier.padding(bottom = SegmentGap)
+                        .then(if (index == 0 && credit.id.isBlank()) Modifier.focusRequester(focus) else Modifier),
+                    trailing = { Icon(Icons.Filled.PlayArrow, "播放") },
+                )
+            }
+        }
     }
 }
 

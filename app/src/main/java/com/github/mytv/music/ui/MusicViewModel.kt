@@ -217,6 +217,8 @@ import com.github.mytv.music.data.native.KugouRewardResult
 import com.github.mytv.music.data.native.KugouWelfare
 import com.github.mytv.music.data.native.KugouWelfareInfo
 import com.github.mytv.music.data.native.NativeProviders
+import com.github.mytv.music.data.native.QQProvider
+import com.github.mytv.music.data.native.playlistKey
 import com.github.mytv.music.data.native.NetEaseProvider
 import com.github.mytv.music.data.native.PlaylistWriteException
 import com.github.mytv.music.data.native.PlaylistWriteFailure
@@ -519,6 +521,8 @@ data class MusicUiState(
     val lyrics: String = "",
     /** [lyrics] 是哪首歌（Song.key）的；切歌后新歌词取回来之前还是上一首的，和 current 对不上就是还在取。 */
     val lyricsKey: String = "",
+    val lyricsDownload: String? = null,
+    val lyricVersion: String = "",
     val playerOpen: Boolean = false,
     /** 队列海报墙开着；播放页可以盖在它上面，关掉播放页回到墙。 */
     val posterOpen: Boolean = false,
@@ -615,7 +619,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val http = OkHttpClient()
     private val base = MutableStateFlow(MusicUiState())
-    internal val listeningSync = ListeningSync(app, viewModelScope, listeningHistory, app.sync.webDavAccounts) { book, mark ->
+    internal val listeningSync = ListeningSync(app, viewModelScope, listeningHistory, app.sync.webDavAccounts, { speed ->
+        val current = base.value.current
+        if (current?.isChapter == true && current.extra["profile"] == listeningHistory.account.value) {
+            base.update { it.copy(playbackSpeed = speed) }
+            controller?.setPlaybackSpeed(speed)
+        }
+    }) { book, mark ->
         followListening(book, mark)
     }
     private var openingBook: String? = null
@@ -810,6 +820,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 从单平台切到全音源前记住的页签；返回单平台时恢复。 */
     private var singleSourcePlaylistMode: PlaylistMode? = null
     private var playbackStartGeneration = 0L
+    private var lyricReplay: Pair<Int, String>? = null
+    internal val savedLyrics = SavedLyrics(app.database, app.settings, app.sync.webDavAccounts.info)
 
     private data class QualitySwitch(
         val player: MediaController,
@@ -906,6 +918,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), updateState.value.copy(progress = 0f))
     val equalizerState = app.equalizer.state
     val sleepTimer = app.sleepTimer.state
+    internal val lyricLoop get() = app.lyricLoop
 
     /** 「天天听歌」的本机听歌计时，只给汽水的任务进度当个参考。 */
     val listenTaskState: StateFlow<ListenTaskState> = app.listenTasks.state
@@ -4258,7 +4271,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         for (song in candidates) {
             val target = resolveForPlaylistWrite(song, provider, cookie) ?: continue
             // 写进去的是平台版本，key 和正在放的这首不一样；记下来，面板的勾和按钮的“已加入”才认得出
-            if (target.key != song.key) rememberPlaylistAlias(song.key, target.key)
+            if (target.playlistKey != song.playlistKey) rememberPlaylistAlias(song.playlistKey, target.playlistKey)
             if (entries.any { it.songKey == target.key } || resolved.any { it.key == target.key }) {
                 present++
                 continue
@@ -4519,40 +4532,118 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         (siblings + song.key).toSet()
     }
 
-    /** 这首（含同一首的其他平台版本）在哪些自建歌单里：播放页「加到歌单」按钮的图标和面板的勾都看它。 */
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun playlistsContaining(song: Song): Flow<Set<String>> = kotlinx.coroutines.flow.flow {
-        val base = sameSongKeys(song)
-        emitAll(
-            playlistAliases
-                .map { aliases -> base + aliases[song.key].orEmpty() }
-                .distinctUntilChanged()
-                .flatMapLatest { keys -> libraryDao.playlistsWithSongs(keys.toList()) }
-                .map { it.toSet() },
-        )
-    }.distinctUntilChanged()
+    internal val playlistAccounts = settingsState.map { it.cookies }.distinctUntilChanged()
 
-    /**
-     * 面板里点一下加入这一首。规则和 [addSongsToPlaylist] 一样（绑定且平台可写的写回平台，平台没有写接口的改了就解绑），
-     * 只是提示不走外壳的 Snackbar——面板是单独的窗口，盖着它，看不见也点不到撤销——而是作为结果交回面板显示。
-     * 在 viewModelScope 里跑：面板关了，写平台也照样做完，不会写一半。
-     */
-    fun addSongToPlaylistQuietly(playlistId: String, song: Song): Deferred<PlaylistEditResult> = viewModelScope.async {
-        playlistMutex.withLock {
-            val sink = EditSink()
-            sink.result(addSongsLocked(playlistId, listOf(song), sink))
-        }
+    internal fun playlistSongKeys(song: Song): Flow<Set<String>> = kotlinx.coroutines.flow.flow {
+        // MHub 的旧索引没有底层平台，不拿同号曲目的聚合关系推断收录。
+        val base = if (song.source == "mhub") setOf(song.playlistKey) else sameSongKeys(song).filterNot { it.startsWith("mhub:") }.toSet()
+        emitAll(playlistAliases.map { base + it[song.playlistKey].orEmpty() }.distinctUntilChanged())
     }
 
-    /** 面板里点一下移出这一首（同一首的其他平台版本也算），结果带上原条目，撤销时按原位置插回。 */
-    fun removeSongFromPlaylistQuietly(playlistId: String, song: Song): Deferred<PlaylistEditResult> = viewModelScope.async {
-        val keys = sameSongKeys(song) + playlistAliases.value[song.key].orEmpty()
+    /** 播放页按钮只观察本地索引，不在后台逐张访问平台。 */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun playlistsContaining(song: Song): Flow<Set<String>> = playlistSongKeys(song).flatMapLatest { keys ->
+        val plain = libraryDao.playlistsWithSongs(keys.filterNot { it.startsWith("mhub:") }).map { it.toSet() }
+        val mhub = keys.filter { it.startsWith("mhub:") }
+        if (mhub.isEmpty()) plain else {
+            val matches = mhub.map { key ->
+                libraryDao.playlistEntriesForKey("mhub:" + key.substringAfter(":").substringAfter(":"))
+                    .map { entries -> entries.filter { decodeEntrySong(it)?.playlistKey == key }.map { it.playlistId }.toSet() }
+            }
+            combine(matches + plain) { sets -> sets.flatMapTo(mutableSetOf()) { it } }
+        }
+    }.distinctUntilChanged()
+
+    private fun PlaylistEntryEntity.membershipKey() = if (songKey.startsWith("mhub:")) decodeEntrySong(this)?.playlistKey else songKey
+
+    // QQ 的 profile: 编号不是全局歌单 ID。旧绑定没有归属凭据，只能查看。
+    private val profileOwners by lazy { app.getSharedPreferences("playlist_profile_owners", 0) }
+    private fun ownsBinding(row: LocalPlaylistSummary, cookie: String): Boolean {
+        if (row.linkProvider != "qq" || !row.linkId.startsWith("profile:")) return true
+        val owner = (NativeProviders.get("qq") as? QQProvider)?.normalizeQqUin(cookie).orEmpty()
+        return owner.isNotBlank() && profileOwners.getString(row.id, null) == favoriteCredentialFingerprint(row.linkId + ":" + owner)
+    }
+
+    internal suspend fun checkMembership(row: LocalPlaylistSummary, keys: Set<String>, cookie: String): Membership {
+        val platform = checkNotNull(NativeProviders.get(row.linkProvider))
+        val present = checkNotNull(platform.playlistContains(cookie, row.linkId, keys))
+        val writable = when {
+            !platform.info.playlistWrite -> true
+            cookie.isBlank() || !ownsBinding(row, cookie) -> false
+            else -> platform.playlistWritable(cookie, row.linkId)
+        }
+        check(cookieFor(row.linkProvider) == cookie && row.matches(libraryDao.playlistOnce(row.id)))
+        return Membership(present, writable)
+    }
+
+    /** 按用户看到的方向执行，绝不根据稍后到达的结果反转操作。 */
+    internal fun editMembership(
+        row: LocalPlaylistSummary,
+        song: Song,
+        cookie: String,
+        removing: Boolean,
+        undo: PlaylistEditResult? = null,
+        recommendation: PlaylistRecommendation? = null,
+        stillOpen: () -> Boolean,
+    ): Deferred<PlaylistEditResult> = viewModelScope.async {
         playlistMutex.withLock {
-            val doomed = libraryDao.entriesOnce(playlistId).filter { it.songKey in keys }
-            if (doomed.isEmpty()) return@withLock PlaylistEditResult(changed = false)
-            val sink = EditSink()
-            val changed = removeEntriesLocked(playlistId, doomed.mapTo(HashSet()) { it.position }, sink)
-            sink.result(changed, removed = if (changed) doomed else emptyList())
+            val id = row.id
+            val provider = row.linkProvider
+            val stale = PlaylistEditResult(false, "歌曲、账号或歌单已变化，请重新核对", true)
+            suspend fun current(): Boolean {
+                val live = libraryDao.playlistOnce(id)
+                val account = !row.bound || app.settings.cookieSnapshot().cookies[provider.catalogProviderId()].orEmpty() == cookie
+                return account && row.matches(live) && stillOpen() && ownsBinding(row, cookie) &&
+                    (undo == null || row.matches(undo.edited)) && (recommendation == null || recommendation.matches(live, cookie))
+            }
+            if (!current() || reorderJobs.containsKey(id)) return@withLock stale
+            val keys = playlistSongKeys(song).first()
+            val platform = if (row.bound) NativeProviders.get(provider) ?: return@withLock stale else null
+            if (platform == null || !platform.info.playlistWrite) {
+                // 同步服务也能改绑定和曲序，必须在同一事务中按歌曲键定位和写入。
+                return@withLock app.database.withTransaction {
+                    if (!current()) return@withTransaction stale
+                    val entries = libraryDao.entriesOnce(id)
+                    val found = entries.filter { it.membershipKey() in keys }
+                    if (found.isNotEmpty() != removing) return@withTransaction stale
+                    val sink = EditSink()
+                    if (removing) {
+                        removeEntriesLocally(id, found.mapTo(hashSetOf()) { it.position }, sink)
+                    } else if (undo != null && undo.removed.isNotEmpty()) {
+                        undo.removed.forEach { insertEntryLocally(id, it.position, it.songKey, it.payload) }
+                    } else {
+                        if (entries.any { it.songKey == song.key }) return@withTransaction stale
+                        if (!addSongsToLocalPlaylist(libraryDao.playlistOnce(id) ?: return@withTransaction stale, listOf(song), sink)) {
+                            return@withTransaction sink.result(false)
+                        }
+                    }
+                    sink.result(true, found).copy(edited = libraryDao.playlistOnce(id))
+                }
+            }
+            val targets = try {
+                platform.editCheckedTracks(
+                    row.linkId, cookie, keys, removing, undo?.platformSongs,
+                    resolve = { resolveForPlaylistWrite(song, provider, cookie) }, current = ::current,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withLock PlaylistEditResult(false, "平台结果未知，正在重新核对", true)
+            }
+            if (targets.isEmpty()) return@withLock stale
+            app.database.withTransaction {
+                if (!row.matches(libraryDao.playlistOnce(id)) || app.settings.cookieSnapshot().cookies[provider.catalogProviderId()] != cookie) return@withTransaction stale
+                val entries = libraryDao.entriesOnce(id)
+                val targetKeys = targets.mapTo(hashSetOf()) { it.playlistKey }
+                val updated = entries.filterNot { it.membershipKey() in targetKeys }.toMutableList()
+                if (!removing) targets.forEach { target ->
+                    if (song.playlistKey != target.playlistKey) rememberPlaylistAlias(song.playlistKey, target.playlistKey)
+                    updated.add(entryOf(id, updated.size, target))
+                }
+                writeEntries(id, updated.mapIndexed { index, entry -> entry.copy(position = index) })
+                commitBoundWrite(id)
+                PlaylistEditResult(true, edited = libraryDao.playlistOnce(id), platformSongs = targets)
+            }
         }
     }
 
@@ -4793,6 +4884,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (song.source == providerId) return song
         runCatching {
             val canonical = app.database.aggregate().source(song.key) ?: return@runCatching null
+            if (song.source == "mhub" && !song.samePlaylistRecording(json.decodeFromString<Song>(canonical.payload))) {
+                return@runCatching null
+            }
             app.database.aggregate().sources(canonical.canonicalId)
                 .firstOrNull { it.providerId == providerId }
                 ?.let { json.decodeFromString<Song>(it.payload) }
@@ -5149,7 +5243,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun bindPlatformPlaylist(name: String, provider: String, remoteId: String, cover: String, songs: List<Song>) {
         if (songs.isEmpty() || remoteId.isBlank()) return
-        launchPlaylistEdit { bindPlatformPlaylistNow(name, provider, remoteId, cover, songs) }
+        val cookie = cookieFor(provider)
+        launchPlaylistEdit { bindPlatformPlaylistNow(name, provider, remoteId, cover, songs, cookie) }
     }
 
     /** [bindPlatformPlaylist] 的实现；批量导入时在同一个锁里连着调用，免得交错。 */
@@ -5159,12 +5254,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         remoteId: String,
         cover: String,
         songs: List<Song>,
+        cookie: String,
     ) {
+        if (cookieFor(provider) != cookie) return
         val now = System.currentTimeMillis()
         val trimmed = name.trim().ifBlank { "未命名歌单" }
         val target = bindingTarget(libraryDao.allPlaylistsOnce(), provider, remoteId, trimmed)
+        val id = target?.id ?: UUID.randomUUID().toString()
+        if (provider == "qq" && remoteId.startsWith("profile:")) {
+            val owner = (NativeProviders.get(provider) as? QQProvider)?.normalizeQqUin(cookie).orEmpty()
+            if (owner.isBlank()) return
+            profileOwners.edit().putString(id, favoriteCredentialFingerprint(remoteId + ":" + owner)).apply()
+        }
         if (target == null) {
-            val id = UUID.randomUUID().toString()
             libraryDao.putPlaylist(
                 PlaylistEntity(
                     id = id,
@@ -5337,6 +5439,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                                 remoteId = playlist.id,
                                 cover = playlist.cover,
                                 songs = content,
+                                cookie = cookie,
                             )
                         }
                         imported++
@@ -6448,6 +6551,28 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { startTrack(track, queue, pinnedProvider, openPlayer, playbackOrigin, generation = generation) }
     }
 
+    internal fun lyricDownload(song: Song): String? {
+        val path = downloadFilePath(song) ?: return null
+        val records = downloads.value
+        if (records.none { it.path == path.path }) return null
+        return records.lyricDownload(song, path.path).orEmpty()
+    }
+
+    internal fun replayLyric(line: SavedLyric) {
+        val generation = beginPlaybackStart()
+        viewModelScope.launch {
+            try {
+                if (!savedLyrics.owns(line)) return@launch message("账号已变化，请重新选择")
+                val track = canonicalForSong(line.song)
+                startTrack(track, listOf(track), null, true, generation = generation, lyric = line)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (generation == playbackStartGeneration) message("无法重听这句歌词，请重试")
+            }
+        }
+    }
+
     /** 解析 [track] 并把整份队列装进播放器开播；装上了返回 true。 */
     private suspend fun startTrack(
         track: CanonicalTrack,
@@ -6462,6 +6587,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         positionMs: Long = 0,
         savedMode: SavedCursor? = null,
         changingTone: Boolean = false,
+        lyric: SavedLyric? = null,
     ): Boolean {
         val player = awaitController()
         restoreJob?.await()
@@ -6483,7 +6609,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         var startIndex = ordered.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         // 实际起播的那首：点中的这首全源失败时往后顺延，见下面的循环
         var target = track
-        var local = localFileFor(target)
+        var local = if (lyric == null || lyric.song.source == LOCAL_SOURCE || lyric.download != null) localFileFor(target) else null
+        if (lyric?.download != null && (local == null || lyricDownload(lyric.song.copy(url = local.second)) != lyric.download)) {
+            message("原下载录音已更换或移除，无法重听")
+            return false
+        }
         var playableTrack = target
         var ready: Resolution.Ready? = null
         var notice = ""
@@ -6492,7 +6622,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         var firstFailure: Pair<String, String>? = null
         while (local == null) {
             // 用户点名的平台只对点中的这首有效，顺延到后面的歌按正常换源规则走
-            val result = resolvePlayable(target, pinnedProvider.takeIf { target.id == track.id })
+            // 收藏句只对原录音有效，不能按歌名自动补配其他版本。
+            val result = if (lyric != null) {
+                if (lyric.song.source == LOCAL_SOURCE) {
+                    message("原录音不在本机，请先恢复文件")
+                    return false
+                }
+                AutoResolution(target, resolver.resolve(target, lyric.song.source, rejectPreview = true))
+            } else resolvePlayable(target, pinnedProvider.takeIf { target.id == track.id })
             // 不让解析较慢的旧点播覆盖后来选中的队列，或清空后重新起播。
             currentCoroutineContext().ensureActive()
             if (!canStart() || !player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) return false
@@ -6500,6 +6637,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ready = result.resolution as? Resolution.Ready
             if (ready != null) break
             val reason = noSourceMessage(playableTrack, result.resolution)
+            if (lyric != null) {
+                message("原录音不可用：$reason")
+                return false
+            }
             val (firstReason, firstLink) = firstFailure
                 ?: (reason to (result.resolution as? Resolution.None)?.deepLink.orEmpty()).also { firstFailure = it }
             skipped++
@@ -6571,6 +6712,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             persistCursor()?.join()
             if (!canStart()) return false
         }
+        if (lyric != null) {
+            val at = lyric.position(lyricMemory(lyric.song.lyricRecording(lyric.download))?.offsetMs ?: 0L)
+            val owned = savedLyrics.owns(lyric)
+            if (!canStart()) return false
+            if (!owned || resolvedSong.key != lyric.song.key || at == null) {
+                message("账号、录音或句首位置已变化，无法重听")
+                return false
+            }
+            offset = at
+        }
         if (aggregate == null) stopAggregateListen()
         aggregateActiveFeed = aggregate
         aggregate?.let {
@@ -6604,6 +6755,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         player.prepare()
         if (shouldPlay) player.play() else player.pause()
         val requestId = base.value.queueId + 1
+        lyricReplay = lyric?.let { requestId to it.song.key }
         base.value = base.value.copy(
             queue = queueSongs,
             canonicalQueue = canonicalQueue,
@@ -6627,7 +6779,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             listeningSync.refresh(again = true)
         }
-        verifyQueueApplied(player, requestId)
+        verifyQueueApplied(player, requestId, lyricStart = offset.takeIf { lyric != null })
         rememberCanonical(playableTrack)
         // 起播的取流限时只约束播放器准备，历史写盘随后独立完成。
         if (aggregate == null) remember("history", historySong(resolvedSong))
@@ -6635,7 +6787,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (origin?.kind == "local") viewModelScope.launch { app.settings.libraryPlaylistPlayed(origin.key) }
         if (toneLyrics == null) loadLyrics(resolvedSong) else {
             lyricsJob?.cancel()
-            base.update { it.copy(lyricsKey = resolvedSong.key, lyrics = toneLyrics) }
+            base.update { it.copy(lyricsKey = resolvedSong.key, lyrics = toneLyrics, lyricVersion = "") }
         }
         return true
     }
@@ -6644,7 +6796,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * MediaController 的命令要经会话转给播放器，会话正好在换播放器（交叉淡化换主）或刚重连时会被顶掉：
      * 界面已经换了歌，播放器却还是上一份队列，听感就是「点了没切」。装上以后核对一次，对不上补装一遍。
      */
-    private fun verifyQueueApplied(player: MediaController, requestId: Int, retried: Boolean = false) {
+    private fun verifyQueueApplied(player: MediaController, requestId: Int, retried: Boolean = false, lyricStart: Long? = null) {
         viewModelScope.launch {
             fun stillCurrent() = controller === player && base.value.queueId == requestId
             fun applied(): Boolean {
@@ -6665,7 +6817,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (retried) return@launch
             val index = queue.indexOfFirst { it.key == currentKey }.coerceAtLeast(0)
-            player.setMediaItems(queue.map(::mediaItem), index, if (queue[index].isChapter) _position.value else 0)
+            player.setMediaItems(queue.map(::mediaItem), index, lyricStart ?: if (queue[index].isChapter) _position.value else 0)
             player.prepare()
             if (!queue[index].isChapter) player.play()
             verifyQueueApplied(player, requestId, retried = true)
@@ -7566,6 +7718,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             listeningHistory.save(it, position, base.value.duration, advance = true)
             listeningSync.refresh(again = true)
         }
+        lyricLoop.state.value?.let { if (position !in it) lyricLoop.stop() }
         controller?.seekTo(position)
         progressJumpAllowed = true
         _position.value = position.coerceAtLeast(0)
@@ -7989,7 +8142,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         base.value = base.value.copy(
             current = null, currentTrack = null, currentSource = null, duration = 0,
             queue = emptyList(), canonicalQueue = emptyList(), queueId = base.value.queueId + 1,
-            playbackOrigin = null, playbackNotice = "", lyrics = "", lyricsKey = "",
+            playbackOrigin = null, playbackNotice = "", lyrics = "", lyricsKey = "", lyricVersion = "",
             playerOpen = false, posterOpen = false,
         )
     }
@@ -8083,23 +8236,56 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsJob: Job? = null
 
     /** 取回来的一首歌词，和顺手补到的封面（公共兜底给的；没有就是空串）。 */
-    private class FetchedLyrics(val lyrics: String, val cover: String)
+    private class FetchedLyrics(val lyrics: String, val cover: String = "", val version: String = "")
+
+    internal fun lyricSources() = enabledProviders().filter { it.lyrics }.bySourceOrder()
+
+    internal suspend fun findLyrics(source: String, field: LyricField, query: String, group: Playlist?) =
+        requireNotNull(NativeProviders.get(source)).findLyrics(cookieFor(source), field, query, group)
+
+    internal suspend fun previewLyrics(source: String, candidate: Song) =
+        requireNotNull(NativeProviders.get(source)).previewLyrics(cookieFor(source), candidate, settingsState.value.lyricText)
+
+    internal suspend fun changeLyrics(song: Song, choice: LyricChoice?, clearWithoutLyrics: Boolean = false): Boolean {
+        check(base.value.current?.key == song.key && !song.isChapter)
+        val parsed = confirmedLyrics(choice, clearWithoutLyrics) { defaultLyrics(song, restoring = true).lyrics }
+            ?: return false
+        val span = withContext(Dispatchers.Default) { LyricPipeline.sungSpan(parsed.lines) }
+        check(base.value.current?.key == song.key)
+        // 落盘后即使面板已关闭，也要淘汰旧预取。切歌后不能把结果写到新曲上。
+        withContext(NonCancellable) {
+            app.database.dao().saveLyricChoice(song, choice)
+            if (lyricsPrefetch?.first == song.lyricRecording(lyricDownload(song))) {
+                lyricsPrefetch?.second?.cancel()
+                lyricsPrefetch = null
+            }
+            CrossfadeLyrics.put(song.key, span)
+            if (base.value.current?.key == song.key) {
+                lyricsJob?.cancel()
+                if (base.value.lyrics != parsed.raw) lyricLoop.stop()
+                base.update { it.copy(lyricsKey = song.key, lyricsDownload = lyricDownload(song), lyrics = parsed.raw, lyricVersion = choice?.label.orEmpty()) }
+            }
+        }
+        return true
+    }
 
     private fun loadLyrics(song: Song) {
         // 快速切歌时上一首的请求可能比新歌晚返回，只保留最新一次
         lyricsJob?.cancel()
         // 自动接歌预载下一首时已经取过：换页点上直接有，第一句不会已经过去。
         // 预取那次没取到（多半是网络一时不通）就当没有，现取一次
-        val prefetched = lyricsPrefetch?.takeIf { it.first == song.key }?.second
+        val download = lyricDownload(song)
+        val prefetched = lyricsPrefetch?.takeIf { it.first == song.lyricRecording(download) }?.second
         lyricsJob = viewModelScope.launch {
-            val fetched = prefetched?.let { awaitPrefetched(it) }?.takeIf { it.lyrics.isNotBlank() } ?: fetchLyrics(song)
+            val fetched = prefetched?.let { awaitPrefetched(it) }
+                ?.takeIf { it.lyrics.isNotBlank() || it.version.isNotEmpty() } ?: fetchLyrics(song)
             // 预取命中时上面不挂起：让出一下，等这次换歌的 onEvents 把 current 换成这首再读
             yield()
             if (!isActive) return@launch
             // 请求完成后再读 base：先取 base.value 再挂起会把请求期间更新的当前歌曲、播放状态写回旧值
             val state = base.value
             val currentSong = state.current ?: return@launch
-            if (currentSong.key != song.key) return@launch
+            if (currentSong.key != song.key || lyricDownload(currentSong) != download) return@launch
             val finalLyrics = fetched.lyrics
             val cover = fetched.cover
             val current = if (cover.isNotBlank()) currentSong.copy(cover = cover) else currentSong
@@ -8116,6 +8302,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 queue = if (cover.isBlank()) state.queue else state.queue.map { if (it.key == song.key) it.copy(cover = cover) else it },
                 lyrics = finalLyrics,
                 lyricsKey = song.key,
+                lyricsDownload = download,
+                lyricVersion = fetched.version,
             )
         }
     }
@@ -8135,8 +8323,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * 唱词时间也随之登记给播放服务，换页点按两首的歌词挑。
      */
     private fun prefetchLyrics(song: Song) {
-        if (song.key.isBlank() || lyricsPrefetch?.first == song.key) return
-        lyricsPrefetch = song.key to viewModelScope.async { fetchLyrics(song) }
+        val recording = song.lyricRecording(lyricDownload(song))
+        if (song.key.isBlank() || lyricsPrefetch?.first == recording) return
+        lyricsPrefetch = recording to viewModelScope.async { fetchLyrics(song) }
     }
 
     /**
@@ -8145,6 +8334,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun fetchLyrics(song: Song): FetchedLyrics {
         if (song.isChapter) return FetchedLyrics(ignoreFailure { fanqie.lyrics("", song) }.orEmpty(), "")
+        val choice = ignoreFailure { app.database.dao().lyricChoice(song) }
+        val result = if (choice != null) FetchedLyrics(choice.raw, version = choice.label) else defaultLyrics(song)
+        val span = withContext(Dispatchers.Default) { LyricPipeline.sungSpan(LyricsParser.parse(result.lyrics).lines) }
+        CrossfadeLyrics.put(song.key, span)
+        return result
+    }
+
+    private suspend fun defaultLyrics(song: Song, restoring: Boolean = false): FetchedLyrics {
         // 下载的歌把歌词存成了同名 .lrc：先从本机读，断网也能出词
         val downloadFile = if (song.source == LOCAL_SOURCE) null else downloadFilePath(song)
         val savedLyrics = downloadFile?.let { withContext(Dispatchers.IO) { LocalLrc.readSidecar(it) } }
@@ -8160,7 +8357,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             ""
         }
-        val needCover = song.cover.isBlank()
+        val needCover = !restoring && song.cover.isBlank()
         val fallback = if (settingsState.value.metadataFallback && (nativeLyrics.isBlank() || needCover)) {
             CommunityMetadata.fetch(song, needLyrics = nativeLyrics.isBlank(), needCover = needCover)
         } else {
@@ -8168,11 +8365,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         val finalLyrics = nativeLyrics.ifBlank { fallback?.lyrics.orEmpty() }
         // 在线播这首下载歌时顺手把歌词补存下来，老下载不用重下也能离线看词
-        if (downloadFile != null && savedLyrics == null && finalLyrics.isNotBlank()) {
-            withContext(Dispatchers.IO) { LocalLrc.writeSidecar(downloadFile, finalLyrics) }
+        if (!restoring && downloadFile != null && savedLyrics == null && finalLyrics.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                // 读不出的原文件或请求期间新放入的歌词也不能覆盖。
+                val siblings = downloadFile.parentFile?.list() ?: return@withContext
+                if (LocalLrc.findSidecar(downloadFile.name, siblings.toList()) == null) {
+                    LocalLrc.writeSidecar(downloadFile, finalLyrics)
+                }
+            }
         }
-        val span = withContext(Dispatchers.Default) { LyricPipeline.sungSpan(LyricsParser.parse(finalLyrics).lines) }
-        CrossfadeLyrics.put(song.key, span)
         return FetchedLyrics(finalLyrics, fallback?.cover.orEmpty())
     }
 
@@ -9155,7 +9356,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
          * 就暂停只留提示。用户已经切走时只提示，不再动播放器。
          */
         private fun skipUnplayable(index: Int, title: String, message: String) {
-            if (base.value.queue.getOrNull(index)?.isChapter == true) {
+            if (base.value.queue.getOrNull(index)?.isChapter == true || lyricLoop.state.value != null) {
                 controller?.pause()
                 base.update { it.copy(playbackNotice = message) }
                 return
@@ -9205,6 +9406,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     "${error.message?.take(160)} ← ${error.cause?.javaClass?.simpleName}: ${error.cause?.message?.take(120)}",
             )
             if (handleQualityPlaybackError()) return
+            if (lyricReplay == (base.value.queueId to base.value.queue.getOrNull(errorIndex)?.key)) {
+                controller?.pause()
+                base.update { it.copy(playbackNotice = "原录音播放中断，请重试") }
+                return
+            }
             if (failoverInProgress) return
             resetQualitySession()
             val index = controller?.currentMediaItemIndex ?: return
@@ -9520,7 +9726,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun maybePrefetchNextForCrossfade(player: Player, position: Long, duration: Long) {
         if (base.value.current?.isChapter == true) return
-        if (!settingsState.value.crossfadeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE) return
+        if (!settingsState.value.crossfadeEnabled || player.repeatMode == Player.REPEAT_MODE_ONE || lyricLoop.state.value != null) return
         if (duration == C.TIME_UNSET || duration <= 0) return
         if (duration - position <= 0) return
         val queue = base.value.queue
@@ -9797,6 +10003,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private var progressClock = ProgressClock()
     private var lastProgressRaw = -1L
+
+    /** 点选歌词时取这一刻的进度，切歌途中不把新录音的时间记给旧录音。 */
+    internal fun lyricAlignmentPosition(key: String): Long? {
+        if (base.value.current?.key != key) return null
+        val player = controller
+        if (player == null || player.mediaItemCount == 0) {
+            return dormant?.takeIf { it.current.key == key }?.cursor?.positionMs
+        }
+        if (player.currentMediaItem?.mediaId != key) return null
+        val clock = progressClock
+        val now = if (player.isPlaying && !progressJumpAllowed && clock.key == key) {
+            clock.positionAt(SystemClock.elapsedRealtime())
+        } else player.currentPosition
+        return now.coerceAtLeast(0L).coerceAtMost(player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    }
 
     /** 跳转、切歌、播放/缓冲状态变化时允许进度倒退一次。 */
     private var progressJumpAllowed = true
@@ -10271,7 +10492,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         rememberCanonical(found.track)
         remember("history", historySong(resumedSong))
-        if (base.value.lyricsKey != resumedSong.key) loadLyrics(resumedSong)
+        if (base.value.lyricsKey != resumedSong.key || base.value.lyricsDownload != lyricDownload(resumedSong)) loadLyrics(resumedSong)
         return MediaSession.MediaItemsWithStartPosition(
             queue.map(::mediaItem),
             found.index,
@@ -10574,10 +10795,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setPlaybackSpeed(value: Float) =
         viewModelScope.launch {
             if (base.value.current?.isChapter == true) {
-                listeningHistory.speed = value
-                val speed = listeningHistory.speed
-                base.update { it.copy(playbackSpeed = speed) }
-                controller?.setPlaybackSpeed(speed)
+                if (base.value.current?.extra?.get("profile") == listeningHistory.account.value) {
+                    listeningSync.selectSpeed(value)
+                }
             } else app.settings.playbackSpeed(value)
         }
     fun setExclusivePlayback(value: Boolean) =

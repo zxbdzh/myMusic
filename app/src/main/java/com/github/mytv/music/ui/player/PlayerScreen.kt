@@ -77,6 +77,7 @@ import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.LocalSeedColor
 import com.github.mytv.music.ui.theme.isTelevision
 import com.github.mytv.music.ui.AddToPlaylistSheet
+import com.github.mytv.music.data.native.playlistKey
 import com.github.mytv.music.ui.defaultPlaylistGroup
 import com.github.mytv.music.ui.harness.rememberHarnessRuntime
 import androidx.compose.material.icons.filled.Download
@@ -88,6 +89,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
@@ -107,7 +109,6 @@ import com.github.mytv.music.ui.components.FocusSurface
 import com.github.mytv.music.ui.components.IconButton
 import com.github.mytv.music.ui.components.IconToggleButton
 import com.github.mytv.music.ui.components.LocalAppWindow
-import com.github.mytv.music.ui.components.OutlinedButton
 import com.github.mytv.music.ui.components.Posture
 import com.github.mytv.music.ui.components.ProviderIcon
 import com.github.mytv.music.ui.components.RequestKeepScreenOn
@@ -129,7 +130,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -156,6 +156,7 @@ import com.github.mytv.music.playback.PlaybackSpeed
 import com.github.mytv.music.playback.SleepTimerState
 import com.github.mytv.music.data.LyricTextPrefs
 import com.github.mytv.music.ui.LyricPipeline
+import com.github.mytv.music.playback.loopLines
 import com.github.mytv.music.ui.withSubline
 import com.github.mytv.music.ui.player.stage.AnimationSheet
 import com.github.mytv.music.ui.player.stage.LocalStageBackdrop
@@ -175,6 +176,8 @@ import com.github.mytv.music.ui.player.stage.pin
 import com.github.mytv.music.ui.player.stage.rememberAnimationDraft
 import com.github.mytv.music.ui.player.stage.rememberLyricDirector
 import com.github.mytv.music.ui.LyricsParser
+import com.github.mytv.music.ui.lyricSelection
+import com.github.mytv.music.ui.lyricRecording
 import com.github.mytv.music.ui.offsetBy
 import com.github.mytv.music.ui.MusicActions
 import com.github.mytv.music.ui.MusicChip
@@ -185,8 +188,6 @@ import com.github.mytv.music.ui.adaptive.modeLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import java.util.Locale
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -205,6 +206,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * 避免把同一条信令一层层穿过三套播放器布局。
  */
 internal val LocalShareLyricsRequest = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+private val LocalChangeLyrics = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 fun PlayerScreen(
@@ -249,15 +251,23 @@ fun PlayerScreen(
     var speedOpen by remember { mutableStateOf(false) }
     // 歌曲评论：更多菜单和遥控器长按左键共用，切歌后自动关掉上一首的面板
     var commentsOpen by remember(song.key) { mutableStateOf(false) }
-    // 「加到歌单」面板：打开那一刻的这首。面板开着时切了歌，勾的还是打开时那首，不会悄悄改到下一首上
-    var playlistSong by remember { mutableStateOf<Song?>(null) }
+    val download = actions.model.lyricDownload(song)
+    val recording = song.lyricRecording(download)
+    var changeLyricsOpen by remember(recording) { mutableStateOf(false) }
+    var loopOpen by remember(recording, state.lyrics) { mutableStateOf(false) }
+    val changeLyrics: (() -> Unit)? = if (!song.isLive && song.source.isNotBlank() && song.id.isNotBlank()) {
+        { changeLyricsOpen = true }
+    } else null
+    // 切歌即关闭上一首的核对面板，旧行和撤销按钮不能用于下一首。
+    var playlistSong by remember(song.playlistKey) { mutableStateOf<Song?>(null) }
     // 歌词分享：全屏歌词长按任意一句进选句层，再进分享页；会话是长按那一刻的快照。
     // 电视没有长按手势，入口放在控制条的「分享歌词」；分享页里电视只保留听歌链接。
-    val shareAllowed = true
+    val shareAllowed = state.lyricsKey == song.key && state.lyrics.isNotBlank()
     var share by remember { mutableStateOf<ShareSession?>(null) }
     val pickProbe = remember { LyricPickProbe() }
     // 电视上开着歌词动画面板：直接进环境模式（舞台铺满，草稿画在上面）；其他设备开着面板时不进空闲
-    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen
+    var lyricOffsetOpen by remember(recording) { mutableStateOf(false) }
+    val overlayOpen = sheetOpen || playlistSong != null || state.sourcePickerTrack != null || animationOpen || commentsOpen || loopOpen || lyricOffsetOpen || changeLyricsOpen
     val idle = rememberIdleState(
         holdAwake = overlayOpen || tabletop,
         forceIdle = animationOpen && window.isTv,
@@ -288,46 +298,41 @@ fun PlayerScreen(
         isFavoriteForCurrentPlayback(song, state.current, state.currentTrack?.primarySource?.song, favoriteKeys)
     }
     // 这首（含同一首的其他平台版本）已经在任一自建歌单里：「加到歌单」按钮换成打勾的图标、填上底色
-    val inPlaylists by remember(song.key) { actions.playlistsContaining(song) }.collectAsState(initial = emptySet())
+    val inPlaylists by remember(song.playlistKey) { actions.playlistsContaining(song) }.collectAsState(initial = emptySet())
     val addedToPlaylist = inPlaylists.isNotEmpty()
     val onAddToPlaylist: () -> Unit = { playlistSong = song }
     // 切歌后新歌词取回来之前 state.lyrics 还是上一首的（解析失败跳过、取词慢时会一直挂着）：没对上这首就按“还在取”处理
-    val lyricsReady = state.lyricsKey == song.key
+    val lyricsReady = state.lyricsKey == song.key && state.lyricsDownload == download
     // 解析放在后台；状态不随原文重建，换歌词文字设置时先保留上一份结果，等新原文解析完成再替换。
     val lyricsState = rememberParsedLyrics(if (lyricsReady) state.lyrics else "", state.lyricText)
-    // 这首歌记下的歌词延迟：换歌时先清空再读，避免拿上一首的偏移显示这一首
-    val lyricOffsetState = remember(song.key) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(song.key) {
-        lyricOffsetState.value = if (song.key.isBlank()) 0L else actions.lyricMemory(song.key)?.offsetMs ?: 0L
+    val controller = actions.lyricLoop
+    val loopLyrics by rememberUpdatedState(lyricsState.lyrics.takeIf {
+        lyricsReady && !lyricsState.loading && it.raw == state.lyrics
+    })
+    // 同一曲目的在线与下载录音分别校准，重听使用相同的录音键。
+    var timing by remember(recording) { mutableStateOf<LyricTiming?>(null) }
+    LaunchedEffect(recording) {
+        if (song.source.isNotBlank() && song.id.isNotBlank()) {
+            var previous = actions.lyricMemory(recording)?.offsetMs ?: 0L
+            timing = LyricTiming(previous) { offset ->
+                controller.adjustOffset(song, loopLyrics, previous, offset)
+                previous = offset
+                actions.setLyricOffset(recording, offset)
+            }
+        }
     }
-    val lyricOffsetMs = lyricOffsetState.value ?: 0L
+    val lyricOffsetMs = timing?.offsetMs ?: 0L
     // 延迟只作用在播放页显示的时间轴上，不改原文，也不写回歌词；逐字时间一起移，唱得对得上
     val stageLyrics = remember(lyricsState.lyrics, lyricOffsetMs) { lyricsState.lyrics.offsetBy(lyricOffsetMs) }
     // 经典列表、两行预览只认 translation：按“歌词下面那一行”换成罗马音或两行都要；动画舞台自己按设置取
     val lyrics = remember(stageLyrics, state.lyricStage.subline) { stageLyrics.withSubline(state.lyricStage.subline) }
     val lyricsLoading = lyricsState.loading || !lyricsReady
-    // 歌词延迟调整面板：从更多菜单、电视控制条打开，只改当前这首歌
-    var lyricOffsetOpen by remember(song.key) { mutableStateOf(false) }
-    val offsetScope = rememberCoroutineScope()
-    val adjustLyricOffset: (Long) -> Unit = { delta ->
-        val key = song.key
-        if (key.isNotBlank()) {
-            val current = lyricOffsetState.value
-            if (current == null) {
-                // 记忆还没读回来：先读再改，别把已有的偏移当成 0 覆盖掉
-                offsetScope.launch {
-                    val stored = actions.lyricMemory(key)?.offsetMs ?: 0L
-                    val next = (stored + delta).coerceIn(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS)
-                    if (song.key == key) lyricOffsetState.value = next
-                    actions.setLyricOffset(key, next)
-                }
-            } else {
-                val next = (current + delta).coerceIn(-LYRIC_OFFSET_LIMIT_MS, LYRIC_OFFSET_LIMIT_MS)
-                lyricOffsetState.value = next
-                actions.setLyricOffset(key, next)
-            }
-        }
+    val looping by controller.state.collectAsState()
+    val loop = looping?.takeIf { it.key == song.key }
+    val lines = remember(recording, song.isLive, stageLyrics, loopLyrics, timing) {
+        if (loopLyrics == null || timing == null) emptyList() else loopLines(song, stageLyrics)
     }
+    val openLoop: (() -> Unit)? = { loopOpen = true }.takeIf { lines.isNotEmpty() }
     val director = rememberLyricDirector(song, state.lyricStage, stageLyrics, lyricsLoading, position, state.playing, actions)
     // 正在显示的模式（舞台不预览草稿时就画它）
     val shownMode = director.mode(state.lyricStage)
@@ -403,10 +408,15 @@ fun PlayerScreen(
 
     val haptics = LocalHapticFeedback.current
     val seedColor = LocalSeedColor.current
+    val accounts by actions.model.savedLyrics.accounts.collectAsState(initial = null)
     // 长按和「更多 › 分享歌词」/电视控制条共用一个入口：都按当前句开局，选句层里再增减
     fun openShare(hit: Int? = null) {
+        if (!shareAllowed || lyricsLoading || lyricsState.lyrics.raw != state.lyrics) return
         val lines = pickLines(lyrics.displayLines())
         if (lines.isEmpty()) return
+        // 在平移、替换副行之前取快照，负偏移截到零后无法倒推原句时间。
+        val original = lyricsState.lyrics.displayLines()
+        val owner = accounts?.owner(song.source)
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         share = ShareSession(
             song = song,
@@ -415,6 +425,11 @@ fun PlayerScreen(
             synced = lyrics.synced,
             seed = seedColor,
             initial = initialPick(lines, hit, active.value),
+            saveLyrics = if (owner == null || song.isLive || song.source.isBlank() || song.id.isBlank()) null else { selected ->
+                val indices = selected.map { lines[it].source }
+                check(download != "") { "下载记录冲突" }
+                actions.model.savedLyrics.save(lyricSelection(song, owner, original, indices, download))
+            },
         )
         // 专注栏、标题、底部按钮在压暗层下面淡出
         idle.sleep()
@@ -461,7 +476,7 @@ fun PlayerScreen(
     val commentsEntry = if (!song.isLive && actions.supportsComments(song)) {
         PlayerCommentsEntry { commentsOpen = true }
     } else null
-    val lyricOffsetEntry = PlayerLyricOffsetEntry(lyricOffsetMs, adjustLyricOffset) { lyricOffsetOpen = true }
+    val openLyricOffset: () -> Unit = { lyricOffsetOpen = true }
     val speedEntry = remember(state.playbackSpeed) {
         PlayerSpeedEntry(state.playbackSpeed) { actions.setPlaybackSpeed(it) }
     }
@@ -505,10 +520,8 @@ fun PlayerScreen(
                 focus = TvDockFocus.AddToPlaylist,
                 action = TvDockAction.AddToPlaylist,
             ))
-            // 电视没有长按歌词的手势，分享入口放在控制条上；分享页里只保留听歌链接
-            LocalShareLyricsRequest.current?.let { shareLyrics ->
-                add(TvDockItem(Icons.Filled.Share, "分享歌词", shareLyrics, action = TvDockAction.ShareLyrics))
-            }
+            // 控制条在 CompositionLocalProvider 之外构建，直接复用本页的选句入口。
+            add(TvDockItem(Icons.Filled.Share, "分享歌词", { openShare() }, action = TvDockAction.ShareLyrics))
             add(TvDockItem(Icons.AutoMirrored.Filled.QueueMusic, "播放队列", onOpenQueue, action = TvDockAction.Queue))
             add(TvDockItem(Icons.Filled.GridView, "海报墙", actions::openPosterWall, action = TvDockAction.PosterWall))
             add(TvDockItem(Icons.Filled.SwapHoriz, "换音源", onOpenSource, action = TvDockAction.Source))
@@ -523,7 +536,11 @@ fun PlayerScreen(
             qualityEntry?.let {
                 add(TvDockItem(Icons.Filled.HighQuality, "当前歌曲音质", it.open, action = TvDockAction.Quality))
             }
-            add(TvDockItem(Icons.Filled.Timer, "歌词延迟", lyricOffsetEntry.open, action = TvDockAction.LyricOffset))
+            add(TvDockItem(Icons.Filled.Timer, "歌词延迟", openLyricOffset, action = TvDockAction.LyricOffset))
+            if (openLoop != null) add(TvDockItem(Icons.Filled.Repeat, "歌词循环", openLoop, on = loop != null, action = TvDockAction.LyricLoop))
+            if (changeLyrics != null) {
+                add(TvDockItem(Icons.Filled.Lyrics, "更换歌词", changeLyrics, action = TvDockAction.LyricChoice))
+            }
             if (artist.isNotBlank()) {
                 add(TvDockItem(
                     Icons.Filled.Person,
@@ -640,18 +657,21 @@ fun PlayerScreen(
         // 盖着的这层读屏也不该再读到
         val stageAlpha = animateFloatAsState(if (share != null) 0.2f else 1f, shareFade, label = "shareStageAlpha")
         val stageCover = if (share != null) Modifier.clearAndSetSemantics {} else Modifier
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
+        Column(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
+            LocalLyricLoopRequest provides openLoop,
             LocalPlayerQuality provides qualityEntry,
             LocalPlayerComments provides commentsEntry,
-            LocalPlayerLyricOffset provides lyricOffsetEntry,
+            LocalPlayerLyricOffset provides openLyricOffset,
+            LocalChangeLyrics provides changeLyrics,
             LocalPlayerSpeed provides speedEntry,
             LocalFloatingLyricsLocked provides state.floatingLyricsStyle.locked,
             LocalLyricPickProbe provides pickProbe.takeIf { shareAllowed },
-            LocalShareLyricsRequest provides { openShare() },
+            LocalShareLyricsRequest provides if (shareAllowed) ({ openShare() }) else null,
             LocalStageBackdrop provides stageBackdrop,
             LocalStageLatent provides latentReport,
         ) {
-            when {
+            if (loop != null) LyricLoopBar(loop, openLoop, controller::stop)
+            Box(Modifier.fillMaxSize()) { when {
                 window.isTv -> TvPlayer(
                     song = song,
                     playing = state.playing,
@@ -753,6 +773,8 @@ fun PlayerScreen(
                 )
                 else -> PhonePlayer(
                     song = song,
+                    // 循环条占去一行，小屏沿用横排封面，避免歌词压到进度条上。
+                    short = window.short || (loop != null && window.heightDp < 752),
                     playing = state.playing,
                     duration = state.duration,
                     position = position,
@@ -785,7 +807,7 @@ fun PlayerScreen(
                     addedToPlaylist = addedToPlaylist,
                     onAddToPlaylist = onAddToPlaylist,
                 )
-            }
+            } }
         } }
         HeartBurst(burst, heartBurstPlacement(window.fold, book, tabletop))
         // 记住最后一个会话，淡出时还画它
@@ -842,81 +864,28 @@ fun PlayerScreen(
             RhythmDebugOverlay(pulse, state.rhythmOffsetMs, Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp))
         }
     }
+    if (loopOpen && lines.isNotEmpty()) {
+        LyricLoopDialog(song.key, lines, state.duration, position.value, loop, controller::start) { loopOpen = false }
+    }
+    if (changeLyricsOpen) {
+        LyricChoiceSheet(song, state.lyricVersion.takeIf { lyricsReady }, actions.model) { changeLyricsOpen = false }
+    }
     if (lyricOffsetOpen) {
-        LyricOffsetDialog(lyricOffsetMs, adjustLyricOffset) { lyricOffsetOpen = false }
+        LyricOffsetDialog(
+            timing = timing,
+            lyrics = lyricsState.lyrics.takeIf { !lyricsLoading && it.raw == state.lyrics },
+            position = position,
+            playing = state.playing,
+            currentPosition = { actions.lyricAlignmentPosition(song.key) },
+            onDismiss = { lyricOffsetOpen = false },
+        )
     }
     if (speedOpen) {
         PlaybackSpeedDialog(speedEntry, onDismiss = { speedOpen = false })
     }
 }
 
-/** 歌词延迟调整的入口：更多菜单和电视控制条都从这里打开同一个面板。 */
-internal class PlayerLyricOffsetEntry(val offsetMs: Long, val adjust: (Long) -> Unit, val open: () -> Unit)
-
-internal val LocalPlayerLyricOffset = androidx.compose.runtime.compositionLocalOf<PlayerLyricOffsetEntry?> { null }
-
-/**
- * 当前这首歌的歌词延迟：正值让歌词晚出现、负值提前，每按一下走 0.1 / 0.5 / 1 秒，写进这首歌的记忆里。
- * 只改播放页显示的时间轴，不换歌、不改原文。
- */
-@Composable
-private fun LyricOffsetDialog(offsetMs: Long, adjust: (Long) -> Unit, onDismiss: () -> Unit) {
-    AppAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("歌词延迟") },
-        text = {
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = formatLyricOffset(offsetMs),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "正值让歌词晚一点，负值让歌词早一点。只对这首歌生效。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                OffsetButtons(listOf(-1000L, -500L, -100L), adjust)
-                OffsetButtons(listOf(100L, 500L, 1000L), adjust)
-                TextButton(onClick = { adjust(-offsetMs) }, modifier = Modifier.tvFocusRing(CircleShape), enabled = offsetMs != 0L) { Text("重置") }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss, modifier = Modifier.tvFocusRing(CircleShape)) { Text("完成") } },
-    )
-}
-
-@Composable
-private fun OffsetButtons(deltas: List<Long>, adjust: (Long) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (delta in deltas) {
-            OutlinedButton(
-                onClick = { adjust(delta) },
-                modifier = Modifier.tvFocusRing(CircleShape),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(formatLyricDelta(delta))
-            }
-        }
-    }
-}
-
-private fun formatLyricOffset(offsetMs: Long): String {
-    val sign = if (offsetMs > 0L) "+" else if (offsetMs < 0L) "−" else ""
-    return "$sign${String.format(Locale.ROOT, "%.1f", kotlin.math.abs(offsetMs) / 1000.0)} s"
-}
-
-private fun formatLyricDelta(deltaMs: Long): String {
-    val sign = if (deltaMs > 0L) "+" else "−"
-    return "$sign${String.format(Locale.ROOT, "%.1f", kotlin.math.abs(deltaMs) / 1000.0)}s"
-}
-
-/** 偏移最多调到 ±30 秒，再大基本不是时间轴对不上，而是歌词本来就不对。 */
-private const val LYRIC_OFFSET_LIMIT_MS = 30_000L
+private val LocalPlayerLyricOffset = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
 
 /**
  * [rememberParsedLyrics] 返回的状态持有器：已解析歌词和当前原文是否仍在解析。
@@ -1006,7 +975,7 @@ internal fun PlaybackSpeedDialog(entry: PlayerSpeedEntry, listening: Boolean = f
                     }
                 }
                 Text(
-                    if (listening) "当前账号会记住听书倍速，切回音乐时恢复音乐原来的速度。"
+                    if (listening) "听书和音乐分别记忆倍速。开启听书同步后，同一账号沿用上次手动选择的倍速。"
                     else "所有歌曲都按这个速度播放，声音不变调；切歌后保持。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1047,6 +1016,8 @@ internal fun MoreMenu(
     val quality = LocalPlayerQuality.current
     val comments = LocalPlayerComments.current
     val lyricOffset = LocalPlayerLyricOffset.current
+    val openLoop = LocalLyricLoopRequest.current
+    val changeLyrics = LocalChangeLyrics.current
     val speedEntry = LocalPlayerSpeed.current
     // 开桌面歌词要先有悬浮窗权限：没有就跳系统授权页，回来再开
     val overlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -1070,6 +1041,14 @@ internal fun MoreMenu(
         val itemModifier = Modifier.tvFocusRing(RoundedCornerShape(4.dp))
         AppDropdownMenu(open, onDismissRequest = { open = false }, restoreFocus = triggerFocus, shape = RoundedCornerShape(20.dp)) {
             DropdownMenuItem(text = { Text("全屏歌词") }, leadingIcon = { Icon(Icons.Filled.Lyrics, null) }, onClick = { open = false; onLyricsMode(true) }, modifier = itemModifier)
+            if (openLoop != null) {
+                DropdownMenuItem(
+                    text = { Text("歌词循环") },
+                    leadingIcon = { Icon(Icons.Filled.Repeat, null) },
+                    onClick = { open = false; openLoop() },
+                    modifier = itemModifier,
+                )
+            }
             if (showHarness && harnessState.connected) {
                 DropdownMenuItem(
                     text = { Text("myHarness") },
@@ -1100,11 +1079,19 @@ internal fun MoreMenu(
                     modifier = itemModifier,
                 )
             }
+            if (changeLyrics != null) {
+                DropdownMenuItem(
+                    text = { Text("更换歌词") },
+                    leadingIcon = { Icon(Icons.Filled.Lyrics, null) },
+                    onClick = { open = false; changeLyrics() },
+                    modifier = itemModifier,
+                )
+            }
             if (lyricOffset != null) {
                 DropdownMenuItem(
                     text = { Text("歌词延迟") },
                     leadingIcon = { Icon(Icons.Filled.Timer, null) },
-                    onClick = { open = false; lyricOffset.open() },
+                    onClick = { open = false; lyricOffset() },
                     modifier = itemModifier,
                 )
             }

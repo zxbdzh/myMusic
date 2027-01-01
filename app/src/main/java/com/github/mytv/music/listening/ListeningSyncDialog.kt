@@ -47,7 +47,7 @@ internal fun ListeningSyncDialog(model: MusicViewModel, connect: () -> Unit, clo
                     Button({ close(); connect() }, Modifier.tvFocusRing()) { Text("连接 WebDAV") }
                 } else {
                     Text("${account.hostLabel} / ${account.directory}", style = MaterialTheme.typography.bodySmall)
-                    Text(if (history.signedIn) "只与同一账号共享进度" else "同目录中开启同步的游客将共享收听记录。")
+                    Text(if (history.signedIn) "同一账号共享章节进度和上次手动选择的倍速。" else "同目录中开启同步的游客将共享收听记录和手动选择的倍速。")
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(history.name.ifBlank { "游客空间" }, Modifier.weight(1f))
                         Switch(state.enabled, engine::enable, Modifier.tvFocusRing())

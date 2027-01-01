@@ -239,6 +239,7 @@ class PlaybackService : MediaSessionService() {
         equalizer = app?.equalizer
         equalizer?.let { controller -> attachEqualizer(primary, controller) }
         app?.sleepTimer?.attach(primary)
+        app?.lyricLoop?.attach(primary)
         app?.let {
             crossfade = CrossfadeController(it, ::newPlayer, crossfadeParams) { next, slot -> promoteTo(next, slot) }
                 .also { controller -> controller.attach(primary) }
@@ -461,7 +462,10 @@ class PlaybackService : MediaSessionService() {
         Karaoke.onCurrentMedia(next.currentMediaItem?.mediaId.orEmpty())
         (application as? MyMusicApp)?.rhythmAnalyzer?.useSource(slot)
         equalizer?.let { controller -> attachEqualizer(next, controller) }
-        (application as? MyMusicApp)?.sleepTimer?.attach(next)
+        (application as? MyMusicApp)?.let {
+            it.lyricLoop.attach(next)
+            it.sleepTimer.attach(next)
+        }
         // 这一路的格式事件发生在它还不是会话播放器的时候，换主时补报一次
         publishActualAudio(next, next.audioFormat)
         // 预载那一路是按上一首的倍速起的，换主后按当前设置补写一次
@@ -631,6 +635,7 @@ class PlaybackService : MediaSessionService() {
         handler.removeCallbacks(foregroundGuard)
         crossfade?.release()
         crossfade = null
+        (application as? MyMusicApp)?.lyricLoop?.attach(null)
         (application as? MyMusicApp)?.sleepTimer?.detach()
         equalizer?.detach()
         equalizer = null

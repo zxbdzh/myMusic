@@ -48,7 +48,7 @@ internal fun rememberShareImages(cover: String, picture: Uri?, onPictureFailed: 
     val context = LocalContext.current
     val failed = rememberUpdatedState(onPictureFailed)
     return produceState(ShareImages(), cover, picture) {
-        val art = loadShareBitmap(context, coverUrlAt(cover, SHARE_COVER_PX).takeIf { cover.isNotBlank() }, "$cover#share")
+        val art = loadShareCover(context, cover)
         val artSoft = art?.let { softOf(it) }
         // 先放出封面，自选图慢一点也不耽误预览
         value = ShareImages(art?.asImageBitmap(), artSoft?.asImageBitmap(), ready = picture == null)
@@ -58,6 +58,9 @@ internal fun rememberShareImages(cover: String, picture: Uri?, onPictureFailed: 
         value = ShareImages(art?.asImageBitmap(), artSoft?.asImageBitmap(), chosen?.asImageBitmap(), chosen?.let { softOf(it) }?.asImageBitmap(), ready = true)
     }
 }
+
+internal suspend fun loadShareCover(context: Context, cover: String): Bitmap? =
+    loadShareBitmap(context, coverUrlAt(cover, SHARE_COVER_PX).takeIf { cover.isNotBlank() }, "$cover#share")
 
 /** 软件位图，最长边 [SHARE_IMAGE_PX]；取不到为 null。 */
 private suspend fun loadShareBitmap(context: Context, data: Any?, cacheKey: String): Bitmap? {

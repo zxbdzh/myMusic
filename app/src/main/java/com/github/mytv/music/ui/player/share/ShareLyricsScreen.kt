@@ -277,7 +277,8 @@ private fun ShareLyricsScreen(
     val clipboard = LocalClipboard.current
     val reduceMotion = LocalAppearance.current.reduceMotion || rememberSystemAnimationsOff()
     val song = session.song
-    val isTv = window.isTv
+    // 收藏库快照只有摘句，没有完整歌词，统一使用本地制图出口。
+    val isTv = window.isTv && !session.fromFavorites
 
     // 点了先改本地值再落盘，不等 DataStore 回流
     var prefs by remember { mutableStateOf(initialPrefs) }
@@ -315,7 +316,7 @@ private fun ShareLyricsScreen(
 
     val durationMs = song.duration.coerceAtLeast(0) * 1000L
     // 直播/时长未知的歌做不了整曲或片段分享：没有时长就没有合法的服务端快照
-    val onlineAvailable = prefs.serverUrl.isNotBlank() && durationMs > 0
+    val onlineAvailable = !session.fromFavorites && prefs.serverUrl.isNotBlank() && durationMs > 0
     val sources = remember(session.lines) {
         session.lines.map { line ->
             ShareLyricSource(
@@ -689,7 +690,7 @@ private fun ShareLyricsScreen(
         ShareOptions(
             prefs = prefs,
             session = session,
-            subline = lyricStage.subline,
+            subline = if (session.fromFavorites) LyricSubline.Translation else lyricStage.subline,
             thumbWidth = thumbWidth,
             modifier = modifier,
             thumb = { style ->
@@ -1351,6 +1352,7 @@ private fun ShareOptions(
                 )
             }
         }
+        if (session.fromFavorites) return@Column
         onlineUnavailableNote?.let { note ->
             Text(note, Modifier.padding(top = 12.dp, start = 4.dp), fontSize = 12.sp, color = scheme.onSurfaceVariant)
         }

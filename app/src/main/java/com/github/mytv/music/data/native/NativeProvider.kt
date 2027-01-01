@@ -39,6 +39,11 @@ data class PlayableStream(
 /** 已登录账号的资料，用于账号卡片；拿不到就只显示“已登录”。 */
 data class AccountInfo(val nickname: String = "", val avatar: String = "", val detail: String = "")
 
+// 聚合源内部的歌曲编号只在原平台内唯一，不能按同号跨平台增删。
+internal val Song.playlistKey: String get() = if (source == "mhub") {
+    "mhub:" + extra["platform"].orEmpty().ifBlank { "applemusic" }.lowercase() + ":" + id
+} else key
+
 interface NativeProvider {
     val info: ProviderInfo
     val supportsSearchPagination: Boolean get() = false
@@ -143,6 +148,26 @@ interface NativeProvider {
 
     suspend fun playlistSongs(cookie: String, id: String): List<Song> =
         throw UnsupportedOperationException("${info.name} 暂不支持歌单歌曲")
+
+    /** 有些平台截断长歌单，或分批加载时丢掉失败的批次。未命中必须有独立的总数佐证。 */
+    suspend fun playlistContains(cookie: String, id: String, keys: Set<String>): Boolean? {
+        val songs = playlistSongsForCheck(cookie, id)
+        if (songs.any { it.playlistKey in keys }) return true
+        if (!info.userPlaylists || cookie.isBlank() || songs.any { it.id.isBlank() }) return null
+        val seen = mutableSetOf<String>()
+        var page = 1
+        while (true) {
+            val items = userPlaylists(cookie, page++, 100)
+            val summary = items.firstOrNull { it.id == id }
+            if (summary != null) {
+                val total = summary.trackCount
+                // Playlist 的默认 0 也可能是缺字段。仅信任明确返回了空清单或零首的平台。
+                if (total == 0 && summary.extra["confirmed_empty"] != "1") return null
+                return if (total == songs.size && songs.distinctBy { it.playlistKey }.size == total) false else null
+            }
+            if (items.size < 100 || !seen.addAll(items.map { it.id })) return null
+        }
+    }
 
     /** 只取歌单前 [limit] 首作为候选样本；平台有受限读取接口时应覆盖，避免拉取整张歌单。 */
     suspend fun playlistSamples(cookie: String, id: String, limit: Int): List<Song> =
@@ -262,6 +287,14 @@ interface NativeProvider {
      * 有主题的普通歌单，不能作为 AI 分类的目标。
      */
     fun isFixedPlaylist(playlist: Playlist): Boolean = false
+
+    suspend fun playlistSongsForCheck(cookie: String, id: String): List<Song> = playlistSongs(cookie, id)
+
+    /** 平台明确返回已存在时不能提供删除式撤销。 */
+    suspend fun addCheckedTracks(cookie: String, playlistId: String, songs: List<Song>): Boolean {
+        addPlaylistTracks(cookie, playlistId, songs)
+        return true
+    }
 
     /** 往平台歌单里加歌；[songs] 必须已经是这个平台的曲目。 */
     suspend fun addPlaylistTracks(cookie: String, playlistId: String, songs: List<Song>) {

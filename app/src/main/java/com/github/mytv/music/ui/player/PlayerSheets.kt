@@ -125,6 +125,11 @@ fun formatClock(ms: Long): String {
 
 @Composable
 fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit, targetKey: String? = null) {
+    var batchOpen by remember { mutableStateOf(false) }
+    if (batchOpen) {
+        LyricBatchSheet(state.queue, actions.model) { batchOpen = false }
+        return
+    }
     val currentIndex = state.queue.indexOfFirst { it.key == state.current?.key }
     val queueKeys = remember(state.queue) { distinctKeys(state.queue) { it.key } }
     val tv = LocalAppWindow.current.isTv
@@ -286,13 +291,14 @@ fun QueueSheet(state: MusicUiState, actions: MusicActions, onDismiss: () -> Unit
                     Icon(Icons.Filled.DeleteSweep, "清空播放队列")
                 }
             }
-            if (tv) {
+            if (state.queue.isNotEmpty()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(
+                    TextButton(onClick = { batchOpen = true }) { Text("批量补全歌词") }
+                    if (tv) TextButton(
                         onClick = { editing = true },
                         modifier = Modifier.tvFocusRing(CircleShape),
                         enabled = canEdit,

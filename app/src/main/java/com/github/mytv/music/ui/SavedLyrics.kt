@@ -136,8 +136,10 @@ internal class SavedLyrics(
         lines.filter { it.owner == owners.getOrPut(it.song.source) { active.owner(it.song.source) } }
     }.flowOn(Dispatchers.Default)
 
-    suspend fun owns(line: SavedLyric): Boolean =
-        LyricAccounts(db.sync().accountOnce(), credentials.first(), webDav.value).owner(line.song.source) == line.owner
+    suspend fun owner(source: String): String =
+        LyricAccounts(db.sync().accountOnce(), credentials.first(), webDav.value).owner(source)
+
+    suspend fun owns(line: SavedLyric): Boolean = owner(line.song.source) == line.owner
 
     suspend fun save(lines: List<SavedLyric>) {
         require(lines.isNotEmpty() && lines.all { it.sameRecording(lines.first()) })

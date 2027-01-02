@@ -6,6 +6,7 @@ data class LyricWord(
     val startMs: Long,
     val endMs: Long,
     val text: String,
+    val estimatedEnd: Boolean = false,
 )
 
 data class LyricLine(
@@ -116,7 +117,7 @@ object LyricsParser {    private val lineTimeRegex = Regex("""\[(\d{1,3}):(\d{1,
         }
         if (wordStart >= 0L) {
             val text = content.substring(textStart)
-            if (text.isNotEmpty()) words += LyricWord(wordStart, wordStart + 5_000, text)
+            if (text.isNotEmpty()) words += LyricWord(wordStart, wordStart + 5_000, text, estimatedEnd = true)
         }
         return words
     }
@@ -144,7 +145,7 @@ object LyricsParser {    private val lineTimeRegex = Regex("""\[(\d{1,3}):(\d{1,
             if (text.isBlank()) continue
             val start = starts[i]
             val end = if (i + 1 < timestamps.size) starts[i + 1] else start + 5_000
-            words += LyricWord(start, end.coerceAtLeast(start + 1), text)
+            words += LyricWord(start, end.coerceAtLeast(start + 1), text, estimatedEnd = i == timestamps.lastIndex)
         }
         return words
     }

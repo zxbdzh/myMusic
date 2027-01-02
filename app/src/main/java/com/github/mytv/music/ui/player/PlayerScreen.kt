@@ -273,7 +273,7 @@ fun PlayerScreen(
         forceIdle = animationOpen && window.isTv,
     )
     // 电视环境模式（全屏歌词页）里快退快进的浮层提示：按左右方向键时显示，1.2 秒淡出
-    val seekHint = remember { SeekHint() }
+    val seekHint = remember(recording) { SeekHint() }
     PredictiveBackHandler { events ->
         // 电视上控制栏亮着时，返回键先收起控制栏；已经在环境模式下才退出播放页，和常见视频播放器一致
         val hideControls = window.isTv && !lyricsMode && idle.canAutoHide &&
@@ -409,6 +409,11 @@ fun PlayerScreen(
     val haptics = LocalHapticFeedback.current
     val seedColor = LocalSeedColor.current
     val accounts by actions.model.savedLyrics.accounts.collectAsState(initial = null)
+    val bookmarks by actions.model.savedLyrics.entries.collectAsState(initial = emptyList())
+    val marks = remember(recording, accounts, bookmarks, loopLyrics, timing, lyricOffsetMs, loop, song.isLive) {
+        seekMarks(recording, if (song.isLive || timing == null) null else loopLyrics, lyricOffsetMs,
+            bookmarks, accounts?.owner(song.source), loop)
+    }
     // 长按和「更多 › 分享歌词」/电视控制条共用一个入口：都按当前句开局，选句层里再增减
     fun openShare(hit: Int? = null) {
         if (!shareAllowed || lyricsLoading || lyricsState.lyrics.raw != state.lyrics) return
@@ -658,6 +663,7 @@ fun PlayerScreen(
         val stageAlpha = animateFloatAsState(if (share != null) 0.2f else 1f, shareFade, label = "shareStageAlpha")
         val stageCover = if (share != null) Modifier.clearAndSetSemantics {} else Modifier
         Column(Modifier.fillMaxSize().graphicsLayer { alpha = stageAlpha.value }.then(stageCover)) { CompositionLocalProvider(
+            LocalSeekMarks provides marks,
             LocalLyricLoopRequest provides openLoop,
             LocalPlayerQuality provides qualityEntry,
             LocalPlayerComments provides commentsEntry,

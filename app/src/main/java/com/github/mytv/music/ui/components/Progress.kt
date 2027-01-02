@@ -65,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.mytv.music.ui.formatTime
+import com.github.mytv.music.ui.player.LocalSeekMarks
+import com.github.mytv.music.ui.player.SeekOverlay
 import com.github.mytv.music.ui.theme.LocalAppearance
 import com.github.mytv.music.ui.theme.liquidGlass
 
@@ -93,11 +95,17 @@ fun WavySeekBar(
     live: Boolean = false,
 ) {
     val reduceMotion = LocalAppearance.current.reduceMotion
-    var dragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val marks = LocalSeekMarks.current
+    val recording = marks?.recording
+    var dragging by remember(recording, live, duration) { mutableStateOf(false) }
+    var dragFraction by remember(recording, live, duration) { mutableFloatStateOf(0f) }
+    var jump by remember(recording, live, duration) { mutableStateOf<Long?>(null) }
+    androidx.compose.runtime.LaunchedEffect(jump, recording) {
+        if (jump != null) { kotlinx.coroutines.delay(1500); jump = null }
+    }
     val seek by rememberUpdatedState(onSeek)
     // 只按 10 秒桶让语义/描述重组；拖动时也同样量化，避免每个 move 触发组合
-    val spokenPosition by remember(position, duration) {
+    val spokenPosition by remember(position, duration, live, recording) {
         derivedStateOf {
             val ms = if (dragging) (dragFraction * duration).toLong() else position.value
             spokenPositionBucket(ms)
@@ -139,22 +147,28 @@ fun WavySeekBar(
                 .onKeyEvent { event ->
                     if (live || event.type != KeyEventType.KeyDown || duration <= 0) return@onKeyEvent false
                     when (event.key) {
-                        Key.DirectionLeft -> { seek((position.value - 10_000).coerceAtLeast(0)); true }
-                        Key.DirectionRight -> { seek((position.value + 10_000).coerceAtMost(duration)); true }
+                        Key.DirectionLeft, Key.DirectionRight -> {
+                            val step = if (event.key == Key.DirectionLeft) -10_000L else 10_000L
+                            val target = (position.value + step).coerceIn(0L, duration)
+                            if (marks != null) jump = target
+                            seek(target)
+                            true
+                        }
                         else -> false
                     }
                 }
                 // 不可聚焦的话遥控器既走不到进度条，左右键快进快退也收不到
                 .focusable()
-                .pointerInput(duration) {
+                .pointerInput(duration, live, recording) {
                     // 宽度每次现取：旋转、分屏改变尺寸时不会重启这个协程
                     detectTapGestures { offset ->
                         if (!live && duration > 0) seek(((offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * duration).toLong())
                     }
                 }
-                .pointerInput(duration) {
+                .pointerInput(duration, live, recording) {
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
+                            jump = null
                             dragging = true
                             dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                         },
@@ -192,6 +206,9 @@ fun WavySeekBar(
                     0.dp
                 },
             )
+            if (!live && duration > 0 && marks != null) {
+                SeekOverlay(marks, duration, color, if (dragging) (dragFraction * duration).toLong() else jump)
+            }
         }
         if (showTimes) {
             if (live) {

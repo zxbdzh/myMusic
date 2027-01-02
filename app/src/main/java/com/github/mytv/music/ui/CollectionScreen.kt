@@ -150,6 +150,7 @@ private class CollectionOps(
     val save: () -> Unit,
     val openPlaybackSettings: (() -> Unit)?,
     val shareAlbum: (() -> Unit)?,
+    val showCredits: (() -> Unit)?,
 )
 
 /**
@@ -200,6 +201,10 @@ fun CollectionScreen(
     val allSongs = collection.songs
     var sharingAlbum by rememberSaveable(collection.key) { mutableStateOf(false) }
     val canShare = collection.kind == CollectionKind.Album && !collection.loading && allSongs.isNotEmpty()
+    var creditsOpen by rememberSaveable(collection.key) { mutableStateOf(false) }
+    if (canShare && creditsOpen) {
+        com.github.mytv.music.ui.artist.AlbumCreditsSheet(allSongs, actions.model::albumCreditLyrics) { creditsOpen = false }
+    }
     if (canShare && sharingAlbum) {
         // 搜索只过滤屏幕上的列表，分享图始终按专辑原序取全量曲目。
         AlbumShareSheet(collection, onDismiss = { sharingAlbum = false })
@@ -224,6 +229,7 @@ fun CollectionScreen(
             },
             openPlaybackSettings = openPlaybackSettings.takeIf { collection.kind == CollectionKind.Chart },
             shareAlbum = if (canShare) ({ sharingAlbum = true }) else null,
+            showCredits = if (canShare) ({ creditsOpen = true }) else null,
         )
     }
     val tint = rememberCoverTint(collection.cover, actions)
@@ -285,7 +291,7 @@ fun CollectionScreen(
                 actions = actions,
                 onBack = onBack,
                 onMore = onPosterMore,
-                holdAwake = target != null || pickerOpen || posterSettingsOpen || sharingAlbum,
+                holdAwake = target != null || pickerOpen || posterSettingsOpen || sharingAlbum || creditsOpen,
                 settingsOpen = posterSettingsOpen,
                 onSettingsOpenChange = { posterSettingsOpen = it },
                 onOpenHarness = onOpenHarness,
@@ -414,6 +420,7 @@ private fun CollectionPoster(
         extra = save,
         sourceSettings = ops.openPlaybackSettings,
         shareAlbum = ops.shareAlbum,
+        showCredits = ops.showCredits,
         harness = onOpenHarness,
         message = message,
         resetKey = collection.kind to collection.id,
@@ -586,6 +593,7 @@ private fun PhoneCollection(
                                 VinylCover(collection.cover, collection.title, 208.dp, albumSpinning, tint)
                                 Spacer(Modifier.height(20.dp))
                                 AlbumTitleBlock(collection, actions, large = false, centered = true)
+                                ops.showCredits?.let { TextButton(onClick = it) { Text("查看创作者") } }
                             }
                         } else {
                             Row(
@@ -738,6 +746,7 @@ private fun TwoPaneCollection(
                         VinylCover(collection.cover, collection.title, if (tv) 200.dp else 224.dp, albumSpinning, tint)
                         Spacer(Modifier.height(20.dp))
                         AlbumTitleBlock(collection, actions, large = true, centered = false)
+                        ops.showCredits?.let { TextButton(onClick = it) { Text("查看创作者") } }
                     } else {
                         CollectionCover(collection, large = true)
                         Spacer(Modifier.height(16.dp))

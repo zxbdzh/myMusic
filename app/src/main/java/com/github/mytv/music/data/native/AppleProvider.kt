@@ -917,6 +917,7 @@ class AppleProvider : BaseNativeProvider(APPLE_INFO) {
             ext = "m4a",
             link = attr.url,
             extra = buildMap {
+                attr.composerName?.takeIf { it.isNotBlank() }?.let { put("composer", it) }
                 if (attr.isrc.isNotBlank()) put("isrc", attr.isrc)
                 // adam ID 是分商店的，取歌词子资源时要用同一个商店，否则 404
                 if (storefront.matches(Regex("^[a-z]{2}$"))) put("storefront", storefront)
@@ -1610,6 +1611,7 @@ private data class AppleArtistViews(
 private data class AppleAttributes(
     val name: String = "",
     val artistName: String = "",
+    val composerName: String? = null,
     val albumName: String = "",
     val durationInMillis: Int = 0,
     val artwork: AppleArtwork = AppleArtwork(),

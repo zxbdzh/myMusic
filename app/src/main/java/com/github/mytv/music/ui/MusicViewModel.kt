@@ -8255,6 +8255,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /** 取回来的一首歌词，和顺手补到的封面（公共兜底给的；没有就是空串）。 */
     private class FetchedLyrics(val lyrics: String, val cover: String = "", val version: String = "")
 
+    // 署名只取这首曲目的平台原文，不使用换词选择或跨平台匹配结果。
+    internal suspend fun albumCreditLyrics(song: Song): String {
+        if (song.id.isBlank() || song.isLive || song.isChapter) return ""
+        val provider = NativeProviders.get(song.source)?.takeIf { it.info.lyrics } ?: return ""
+        return provider.lyrics(cookieFor(song.source), song)
+    }
+
     internal fun lyricSources() = enabledProviders().filter { it.lyrics }.bySourceOrder()
 
     internal suspend fun findLyrics(source: String, field: LyricField, query: String, group: Playlist?) =

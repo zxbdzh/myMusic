@@ -48,4 +48,4 @@ internal fun ArtistUiState.collaborations(): Collaborations {
     )
 }
 
-private val unknownArtists = setOf("未知", "未知歌手", "群星", "佚名", "various artists", "unknown", "unknown artist")
+internal val unknownArtists = setOf("未知", "未知歌手", "群星", "佚名", "various artists", "unknown", "unknown artist")

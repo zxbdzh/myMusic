@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ButtonDefaults
@@ -174,6 +175,7 @@ internal fun CollectionPosterView(
     extra: PosterExtraAction? = null,
     sourceSettings: (() -> Unit)? = null,
     shareAlbum: (() -> Unit)? = null,
+    showCredits: (() -> Unit)? = null,
     harness: (() -> Unit)? = null,
     message: (@Composable () -> Unit)? = null,
     resetKey: Any? = null,
@@ -260,6 +262,7 @@ internal fun CollectionPosterView(
             playingHere = playingHere,
             sourceSettings = sourceSettings,
             shareAlbum = shareAlbum,
+            showCredits = showCredits,
             harness = harness,
             onPlayAll = ops.playAll,
             onShuffle = ops.shuffle,
@@ -420,6 +423,7 @@ internal fun CollectionPosterView(
                     onBack = if (chrome.showBack) ops.back else null,
                     onSourceSettings = sourceSettings,
                     onShareAlbum = shareAlbum,
+                    showCredits = showCredits,
                     onHarness = harness,
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -603,6 +607,7 @@ private fun TitlePill(
     modifier: Modifier = Modifier,
     onSourceSettings: (() -> Unit)? = null,
     onShareAlbum: (() -> Unit)? = null,
+    showCredits: (() -> Unit)? = null,
     onHarness: (() -> Unit)? = null,
 ) {
     Surface(
@@ -648,6 +653,11 @@ private fun TitlePill(
                     )
                 }
             }
+            if (showCredits != null) {
+                IconButton(onClick = showCredits, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.People, "查看创作者")
+                }
+            }
             if (onShareAlbum != null) {
                 Spacer(Modifier.width(8.dp))
                 IconButton(onClick = onShareAlbum, modifier = Modifier.size(40.dp)) {
@@ -684,6 +694,7 @@ internal fun collectionWallMenu(
     playingHere: Boolean,
     sourceSettings: (() -> Unit)?,
     shareAlbum: (() -> Unit)? = null,
+    showCredits: (() -> Unit)? = null,
     harness: (() -> Unit)? = null,
     onPlayAll: () -> Unit,
     onShuffle: () -> Unit,
@@ -698,6 +709,7 @@ internal fun collectionWallMenu(
         extra?.let { WallMenuItem(it.icon, it.description, it.onClick, summary = if (it.on) it.stateDescription.orEmpty() else "") },
         if (playingHere) WallMenuItem(Icons.Filled.MyLocation, "回到正在播放", onLocate) else null,
         sourceSettings?.let { WallMenuItem(Icons.Filled.SwapHoriz, "换源设置", it) },
+        showCredits?.let { WallMenuItem(Icons.Filled.People, "查看创作者", it) },
         shareAlbum?.let { WallMenuItem(Icons.Filled.Image, "专辑分享图", it) },
         harness?.let { WallMenuItem(Icons.Filled.AutoAwesome, "问问 myHarness", it) },
         WallMenuItem(Icons.AutoMirrored.Filled.ViewList, "切回列表视图", onList),

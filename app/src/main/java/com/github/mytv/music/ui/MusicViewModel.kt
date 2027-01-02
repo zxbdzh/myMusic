@@ -8358,11 +8358,23 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         return result
     }
 
+    internal val lyricBatch by lazy {
+        LyricBatch(app.database, valid = { target ->
+            val song = target.song
+            target.owner == savedLyrics.owner(song.source) &&
+                target.recording == song.lyricRecording(lyricDownload(song))
+        }, fetch = { defaultLyrics(it, restoring = true).lyrics })
+    }
+
     private suspend fun defaultLyrics(song: Song, restoring: Boolean = false): FetchedLyrics {
         // 下载的歌把歌词存成了同名 .lrc：先从本机读，断网也能出词
         val downloadFile = if (song.source == LOCAL_SOURCE) null else downloadFilePath(song)
         val savedLyrics = downloadFile?.let { withContext(Dispatchers.IO) { LocalLrc.readSidecar(it) } }
-        val nativeLyrics = savedLyrics ?: try {
+        val matched = if (!restoring && savedLyrics == null && !song.isLive) ignoreFailure {
+            val target = MatchTarget(song, song.lyricRecording(lyricDownload(song)), this.savedLyrics.owner(song.source))
+            lyricBatch.cached(target)?.takeIf { this.savedLyrics.owner(song.source) == target.owner }
+        } else null
+        val nativeLyrics = savedLyrics ?: matched ?: try {
             // 本地歌：同名 .lrc 或匹配到的平台的歌词，由本地音乐库决定用哪份
             if (song.source == LOCAL_SOURCE) {
                 app.localLibrary.lyrics(song, settingsState.value.cookies)
@@ -8382,7 +8394,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         val finalLyrics = nativeLyrics.ifBlank { fallback?.lyrics.orEmpty() }
         // 在线播这首下载歌时顺手把歌词补存下来，老下载不用重下也能离线看词
-        if (!restoring && downloadFile != null && savedLyrics == null && finalLyrics.isNotBlank()) {
+        if (!restoring && matched == null && downloadFile != null && savedLyrics == null && finalLyrics.isNotBlank()) {
             withContext(Dispatchers.IO) {
                 // 读不出的原文件或请求期间新放入的歌词也不能覆盖。
                 val siblings = downloadFile.parentFile?.list() ?: return@withContext

@@ -21,6 +21,8 @@ import com.github.mytv.music.data.normalizePublishTime
 import com.github.mytv.music.data.toAlbumSummary
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -1348,6 +1350,7 @@ open class NetEaseProvider internal constructor(
         playlistId: String,
         maxSongs: Int,
         sendCookie: Boolean = true,
+        bound: Boolean = false,
     ): Pair<Playlist, List<Song>> {
         // 只看返回条数会把重复 ID 当成缺失的歌。无法确认时从头重读一次，不拼接两次结果。
         suspend fun read(): Pair<NeteasePlaylistDetail, List<String>>? {
@@ -1369,9 +1372,40 @@ open class NetEaseProvider internal constructor(
         )
         val tracks = if (maxSongs > 0) ids.take(maxSongs) else ids
         val songs = playlistSongsCache.resolve(cookie, tracks) { missing ->
-            missing.chunked(500).flatMap { fetchSongsBatch(cookie, it) }
+            if (bound) fetchBoundSongs(missing) { fetchSongsBatch(cookie, it) }
+            else missing.chunked(500).flatMap { fetchSongsBatch(cookie, it) }
         }
         return playlist to songs
+    }
+
+    override suspend fun boundPlaylistSongs(cookie: String, id: String): List<Song> =
+        fetchPlaylistDetailLimited(cookie, id, 0, bound = true).second
+
+    private suspend fun fetchBoundSongs(
+        requested: List<String>,
+        fetch: suspend (List<String>) -> List<Song>,
+    ): List<Song> {
+        var pending = requested
+        val found = mutableMapOf<String, Song>()
+        // 详情接口即使成功也可能只返回部分歌曲。按 ID 补一次，不能用条数或返回顺序判断。
+        repeat(2) {
+            for (batch in pending.chunked(500)) {
+                currentCoroutineContext().ensureActive()
+                val songs = try {
+                    fetch(batch)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    continue
+                }
+                val expected = batch.toHashSet()
+                for (song in songs) if (song.id in expected && song.name.isNotBlank()) found[song.id] = song
+            }
+            pending = pending.filterNot(found::containsKey)
+        }
+        currentCoroutineContext().ensureActive()
+        check(pending.isEmpty()) { "还有 ${pending.size} 首歌未加载完成" }
+        return requested.map(found::getValue)
     }
 
     private suspend fun fetchSongsBatch(cookie: String, songIds: List<String>): List<Song> {

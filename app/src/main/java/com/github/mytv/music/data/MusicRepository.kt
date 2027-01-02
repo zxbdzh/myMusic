@@ -97,6 +97,9 @@ open class MusicRepository(
     suspend fun searchPlaylists(provider: String, cookie: String, keyword: String): List<Playlist> =
         requireProvider(provider).searchPlaylists(cookie, keyword)
 
+    suspend fun boundPlaylistSongs(provider: String, cookie: String, id: String): List<Song> =
+        requireProvider(provider).boundPlaylistSongs(cookie, id)
+
     suspend fun playlistSongs(provider: String, cookie: String, id: String): List<Song> =
         requireProvider(provider).playlistSongs(cookie, id)
 

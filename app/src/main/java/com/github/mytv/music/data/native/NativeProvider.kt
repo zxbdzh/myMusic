@@ -144,6 +144,8 @@ interface NativeProvider {
     suspend fun searchPlaylists(cookie: String, keyword: String): List<Playlist> =
         throw UnsupportedOperationException("${info.name} 暂不支持歌单搜索")
 
+    suspend fun boundPlaylistSongs(cookie: String, id: String): List<Song> = playlistSongs(cookie, id)
+
     suspend fun playlistSongs(cookie: String, id: String): List<Song> =
         throw UnsupportedOperationException("${info.name} 暂不支持歌单歌曲")
 

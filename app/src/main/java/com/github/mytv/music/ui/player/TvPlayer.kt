@@ -803,9 +803,9 @@ private fun TvClock(fade: State<Float>) {
 @Composable
 private fun TvSeekHint(hint: SeekHint, position: State<Long>, duration: Long, live: Boolean, modifier: Modifier = Modifier) {
     val tick = hint.tick
-    val alpha = remember { Animatable(0f) }
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(tick) {
+    val alpha = remember(hint) { Animatable(0f) }
+    var shown by remember(hint) { mutableStateOf(false) }
+    LaunchedEffect(hint, tick) {
         if (tick == 0L) return@LaunchedEffect
         alpha.snapTo(1f)
         shown = true
@@ -834,6 +834,9 @@ private fun TvSeekHint(hint: SeekHint, position: State<Long>, duration: Long, li
                 tint = MaterialTheme.colorScheme.primary,
             )
             Text("$step 秒", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (duration > 0) LocalSeekMarks.current?.preview(position.value)?.let {
+                Text(it, Modifier.weight(1f, fill = false), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
             // 时长未知（在线流没有 Content-Length）时报不出总长度，只报当前位置
             Text(
                 if (duration > 0) "$elapsed / ${formatTime(duration)}" else elapsed,
